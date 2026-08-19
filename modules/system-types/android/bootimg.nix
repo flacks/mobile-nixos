@@ -16,7 +16,7 @@ let
 in
 pkgs.runCommand name {
   nativeBuildInputs = with buildPackages; [
-    mkbootimg
+    android-tools
     dtbTool
   ];
   inherit kernel;
@@ -37,6 +37,9 @@ pkgs.runCommand name {
   mkbootimg \
     --kernel  $kernel \
     ${optionalString (bootimg.dt != null) "--dt ${bootimg.dt}"} \
+    ${optionalString (bootimg.dtb != null) "--dtb ${bootimg.dtb}"} \
+    ${optionalString (bootimg.dtb_offset != null) "--dtb_offset ${bootimg.dtb_offset}"} \
+    ${optionalString (bootimg.header_version != null) "--header_version ${bootimg.header_version}"} \
     --ramdisk ${initrd} \
     --cmdline       "${cmdline}" \
     --base           ${bootimg.flash.offset_base   } \

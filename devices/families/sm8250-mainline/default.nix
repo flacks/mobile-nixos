@@ -1,0 +1,104 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  kernelPackage = pkgs.callPackage ./kernel { };
+in
+{
+  mobile.hardware.soc = "qualcomm-sm8250";
+
+  mobile.boot.stage-1 = {
+    compression = "xz";
+    kernel = {
+      package = kernelPackage;
+      modular = true;
+      modules = [
+        "msm"
+        "panel_samsung_amb655uv01"
+        "phy_qcom_qmp_ufs"
+        "s6sy761"
+        "tfa9872"
+        "ufs_qcom"
+      ];
+    };
+    bootConfig.storage.internal = "/dev/disk/by-path/platform-1d84000.ufshc";
+  };
+
+  # This kernel keeps the firewall and bridge stacks modular. Mobile NixOS'
+  # generic structured configuration currently promotes these options to
+  # built-ins as a workaround for non-modular kernels; preserve the coherent
+  # upstream module graph instead.
+  mobile.kernel.structuredConfig = [
+    (helpers: with helpers; {
+      BRIDGE = lib.mkForce module;
+      BRIDGE_NETFILTER = lib.mkForce module;
+      DRM_PANEL_SAMSUNG_AMB655UV01 = module;
+      IP6_NF_IPTABLES = lib.mkForce module;
+      IP6_NF_RAW = lib.mkForce module;
+      MEDIA_TUNER = lib.mkForce yes;
+      NETFILTER_XT_MATCH_HASHLIMIT = lib.mkForce module;
+      NETFILTER_XT_MATCH_PHYSDEV = lib.mkForce module;
+      NETFILTER_XT_MATCH_SOCKET = lib.mkForce module;
+      NFT_BRIDGE_META = lib.mkForce module;
+      NFT_BRIDGE_REJECT = lib.mkForce module;
+      NFT_REJECT = lib.mkForce module;
+      NFT_REJECT_IPV4 = lib.mkForce module;
+      NFT_REJECT_IPV6 = lib.mkForce module;
+      NFT_REJECT_NETDEV = lib.mkForce module;
+      NFT_SOCKET = lib.mkForce module;
+      NFT_TPROXY = lib.mkForce module;
+      NF_TABLES_BRIDGE = lib.mkForce module;
+      NF_TPROXY_IPV6 = lib.mkForce module;
+      SND_SOC_TFA9872 = module;
+      TOUCHSCREEN_S6SY761 = module;
+    })
+  ];
+
+  hardware.enableRedistributableFirmware = true;
+  mobile.device.enableFirmware = false;
+
+  mobile.system.type = "android";
+  mobile.system.android = {
+    ab_partitions = true;
+    bootimg = {
+      dtb = "${kernelPackage}/dtbs/qcom/sm8250-oneplus-instantnoodle.dtb";
+      dtb_offset = "0x0000000001f00000";
+      header_version = "2";
+      flash = {
+        offset_base = "0x00000000";
+        offset_kernel = "0x00008000";
+        offset_ramdisk = "0x01000000";
+        offset_second = "0x00000000";
+        offset_tags = "0x00000100";
+        pagesize = "4096";
+      };
+    };
+  };
+
+  boot.kernelParams = [
+    "androidboot.hardware=qcom"
+    "androidboot.memcg=1"
+    "androidboot.usbcontroller=a600000.dwc3"
+    "cgroup.memory=nokmem,nosocket"
+    "loop.max_part=7"
+    "lpm_levels.sleep_disabled=1"
+    "reboot=panic_warm"
+    "service_locator.enable=1"
+    "swiotlb=2048"
+  ];
+
+  mobile.usb = {
+    mode = "gadgetfs";
+    idVendor = "18D1";
+    idProduct = "D001";
+    gadgetfs.functions = {
+      adb = "ffs.adb";
+      mass_storage = "mass_storage.0";
+      rndis = "rndis.usb0";
+    };
+  };
+}
