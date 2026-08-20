@@ -1,4 +1,8 @@
-{ ... }:
+{
+  config,
+  pkgs,
+  ...
+}:
 
 {
   imports = [
@@ -13,8 +17,13 @@
       name = "OnePlus 8 5G";
       manufacturer = "OnePlus";
     };
+    firmware = pkgs.callPackage ./firmware { };
     supportLevel = "best-effort";
   };
+
+  mobile.boot.stage-1.firmware = [
+    config.mobile.device.firmware
+  ];
 
   mobile.hardware = {
     ram = 1024 * 8;

@@ -75,7 +75,6 @@ in
   ];
 
   hardware.enableRedistributableFirmware = true;
-  mobile.device.enableFirmware = false;
 
   mobile.system.type = "android";
   mobile.system.android = {
