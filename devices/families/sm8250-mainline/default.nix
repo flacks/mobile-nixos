@@ -40,6 +40,13 @@ in
       helpers: with helpers; {
         BRIDGE = lib.mkForce module;
         BRIDGE_NETFILTER = lib.mkForce module;
+        CPU_IDLE = yes;
+        CPU_IDLE_GOV_LADDER = yes;
+        CPU_IDLE_GOV_MENU = yes;
+        DT_IDLE_GENPD = yes;
+        DT_IDLE_STATES = yes;
+        ARM_PSCI_CPUIDLE = yes;
+        ARM_PSCI_CPUIDLE_DOMAIN = yes;
         DRM_PANEL_SAMSUNG_AMB655UV01 = module;
         IP6_NF_IPTABLES = lib.mkForce module;
         IP6_NF_RAW = lib.mkForce module;
