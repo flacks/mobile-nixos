@@ -70,6 +70,7 @@ in
       "/nix-path-registration" = lib.mkImageMediaOverride {
         neededForBoot = true;
         device = "/nix/.ro-store/nix-path-registration";
+        fsType = "none";
         options = [ "bind" ];
       };
     };
