@@ -5,6 +5,8 @@
     ../families/sm8250-mainline
   ];
 
+  networking.hostName = "chimera";
+
   mobile.device = {
     name = "oneplus-instantnoodle";
     identity = {
