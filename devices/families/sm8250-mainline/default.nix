@@ -19,7 +19,10 @@ in
       modules = [
         "msm"
         "panel_samsung_amb655uv01"
+        "phy_qcom_qmp_combo"
         "phy_qcom_qmp_ufs"
+        "phy_qcom_snps_femto_v2"
+        "qcom_refgen_regulator"
         "s6sy761"
         "tfa9872"
         "ufs_qcom"
@@ -33,29 +36,31 @@ in
   # built-ins as a workaround for non-modular kernels; preserve the coherent
   # upstream module graph instead.
   mobile.kernel.structuredConfig = [
-    (helpers: with helpers; {
-      BRIDGE = lib.mkForce module;
-      BRIDGE_NETFILTER = lib.mkForce module;
-      DRM_PANEL_SAMSUNG_AMB655UV01 = module;
-      IP6_NF_IPTABLES = lib.mkForce module;
-      IP6_NF_RAW = lib.mkForce module;
-      MEDIA_TUNER = lib.mkForce yes;
-      NETFILTER_XT_MATCH_HASHLIMIT = lib.mkForce module;
-      NETFILTER_XT_MATCH_PHYSDEV = lib.mkForce module;
-      NETFILTER_XT_MATCH_SOCKET = lib.mkForce module;
-      NFT_BRIDGE_META = lib.mkForce module;
-      NFT_BRIDGE_REJECT = lib.mkForce module;
-      NFT_REJECT = lib.mkForce module;
-      NFT_REJECT_IPV4 = lib.mkForce module;
-      NFT_REJECT_IPV6 = lib.mkForce module;
-      NFT_REJECT_NETDEV = lib.mkForce module;
-      NFT_SOCKET = lib.mkForce module;
-      NFT_TPROXY = lib.mkForce module;
-      NF_TABLES_BRIDGE = lib.mkForce module;
-      NF_TPROXY_IPV6 = lib.mkForce module;
-      SND_SOC_TFA9872 = module;
-      TOUCHSCREEN_S6SY761 = module;
-    })
+    (
+      helpers: with helpers; {
+        BRIDGE = lib.mkForce module;
+        BRIDGE_NETFILTER = lib.mkForce module;
+        DRM_PANEL_SAMSUNG_AMB655UV01 = module;
+        IP6_NF_IPTABLES = lib.mkForce module;
+        IP6_NF_RAW = lib.mkForce module;
+        MEDIA_TUNER = lib.mkForce yes;
+        NETFILTER_XT_MATCH_HASHLIMIT = lib.mkForce module;
+        NETFILTER_XT_MATCH_PHYSDEV = lib.mkForce module;
+        NETFILTER_XT_MATCH_SOCKET = lib.mkForce module;
+        NFT_BRIDGE_META = lib.mkForce module;
+        NFT_BRIDGE_REJECT = lib.mkForce module;
+        NFT_REJECT = lib.mkForce module;
+        NFT_REJECT_IPV4 = lib.mkForce module;
+        NFT_REJECT_IPV6 = lib.mkForce module;
+        NFT_REJECT_NETDEV = lib.mkForce module;
+        NFT_SOCKET = lib.mkForce module;
+        NFT_TPROXY = lib.mkForce module;
+        NF_TABLES_BRIDGE = lib.mkForce module;
+        NF_TPROXY_IPV6 = lib.mkForce module;
+        SND_SOC_TFA9872 = module;
+        TOUCHSCREEN_S6SY761 = module;
+      }
+    )
   ];
 
   hardware.enableRedistributableFirmware = true;
