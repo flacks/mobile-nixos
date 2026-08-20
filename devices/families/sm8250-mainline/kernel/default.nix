@@ -1,4 +1,9 @@
-{ buildPackages, fetchFromGitHub, mobile-nixos, ... }:
+{
+  buildPackages,
+  fetchFromGitHub,
+  mobile-nixos,
+  ...
+}:
 
 mobile-nixos.kernel-builder {
   version = "6.16.7";
@@ -13,6 +18,10 @@ mobile-nixos.kernel-builder {
 
   isCompressed = "gz";
   nativeBuildInputs = [ buildPackages.python3 ];
+  postPatch = ''
+    substituteInPlace arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts \
+      --replace-fail 'stride = <(1080 * 4)>;' 'stride = <4352>;'
+  '';
   postInstall = ''
     ${buildPackages.kmod}/bin/depmod -b "$out" "6.16.7"
   '';

@@ -18,6 +18,7 @@ in
       modular = true;
       modules = [
         "fsa4480"
+        "i2c_qcom_geni"
         "msm"
         "panel_samsung_amb655uv01"
         "phy_qcom_qmp_combo"
@@ -25,6 +26,7 @@ in
         "phy_qcom_snps_femto_v2"
         "qcom_pmic_tcpm"
         "qcom_refgen_regulator"
+        "qcom_usb_vbus_regulator"
         "s6sy761"
         "tfa9872"
         "ufs_qcom"
