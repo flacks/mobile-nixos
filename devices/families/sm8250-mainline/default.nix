@@ -17,11 +17,13 @@ in
       package = kernelPackage;
       modular = true;
       modules = [
+        "fsa4480"
         "msm"
         "panel_samsung_amb655uv01"
         "phy_qcom_qmp_combo"
         "phy_qcom_qmp_ufs"
         "phy_qcom_snps_femto_v2"
+        "qcom_pmic_tcpm"
         "qcom_refgen_regulator"
         "s6sy761"
         "tfa9872"
@@ -101,6 +103,7 @@ in
     "lpm_levels.sleep_disabled=1"
     "pd_ignore_unused"
     "reboot=panic_warm"
+    "regulator_ignore_unused"
     "service_locator.enable=1"
     "swiotlb=2048"
   ];
