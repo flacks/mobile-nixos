@@ -73,6 +73,10 @@ in
         # ARCH_HAS_PREEMPT_LAZY is selected. Use the low-latency successor.
         PREEMPT_LAZY = yes;
         PREEMPT_VOLUNTARY = lib.mkForce no;
+        # qcom_pon must probe before its PON power-key child can be populated.
+        # Stage 2 intentionally carries no module tree, so leaving this modular
+        # makes the physical power button disappear from the input subsystem.
+        POWER_RESET_QCOM_PON = lib.mkForce yes;
         SND_SOC_TFA9872 = module;
         TOUCHSCREEN_S6SY761 = module;
       }
