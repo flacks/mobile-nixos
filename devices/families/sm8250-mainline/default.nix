@@ -17,6 +17,14 @@ in
       package = kernelPackage;
       modular = true;
       modules = [
+        # QCA6390 shared power sequencing must bind before the PCIe and UART
+        # consumers. Stage 2 has no module tree, so these roots must be loaded
+        # while the stage-1 closure is still mounted.
+        "pwrseq_qcom_wcn"
+        "pci_pwrctrl_pwrseq"
+        "ath11k_pci"
+        "hci_uart"
+
         "fsa4480"
         "i2c_qcom_geni"
         "msm"
