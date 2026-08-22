@@ -1,0 +1,62 @@
+# OnePlus 8 (instantnoodle) Linux 7.1 baseline
+
+This package pins the Linux stable `v7.1.9` commit
+`ffc82ed665314ccf141abc4710830f3f424d98ea` and applies only the numbered
+local patches in `patches/`.
+
+## Patch derivation
+
+The Xo666 `6.16.7` squash at
+`408762bfe17332622560658f394f9cdbb1c9902e` was compared with pristine Linux
+`v6.16.7`. Its device-specific pieces were then re-derived on pristine Linux
+`v7.1.9`. The baseline retains the device DTS/DTB entry, exact AMB655UV01 panel,
+upstream S6SY761 touch binding/driver use, and the TFA9872/TFA9874 codec needed
+by the retained audio graph. The simple-framebuffer stride fix is folded into
+the DTS patch.
+
+Linux 7.1.9 already has the BQ27xxx `-EBUSY` retry, SM8250 display refgen/reset
+plumbing, and current QDSP6 interfaces, so none is duplicated locally. Rejects,
+editor temporaries, the generic-tree fork delta, and the fork's generated
+configuration are deliberately excluded.
+
+## Configuration normalization
+
+`config.aarch64` is the output of Mobile NixOS `normalizedConfig`, evaluated as
+`aarch64-linux` and built natively on `pyrocene`; it is not hand-edited.
+Relative to the accepted 6.16.7 config, normalization records Linux 7.1 Kconfig
+surface churn and dependency-driven value changes. Notable changes are:
+
+- binutils version metadata follows the current native builder (`2.44` to
+  `2.46`);
+- `BOOTPARAM_HUNG_TASK_PANIC` is represented as integer `0` instead of unset;
+- `CRYPTO_KPP2`, `V4L2_CCI`, and `V4L2_CCI_I2C` normalize from built-in to
+  modules under the 7.1 dependency graph;
+- `IPQ_APSS_PLL`, `MULTIPLEXER`, `PCI_PWRCTRL`, and `POWER_SEQUENCING` normalize
+  built-in because selected 7.1 dependencies require them;
+- `IPV6` normalizes built-in while its firewall leaf graph remains modular;
+- arm64's `ARCH_HAS_PREEMPT_LAZY` makes `PREEMPT_VOLUNTARY` unavailable in
+  Linux 7.1, so the mobile baseline selects `PREEMPT_LAZY`.
+
+The device-scoped structured configuration marks `IP6_NF_RAW` and
+`PREEMPT_VOLUNTARY` off so the generic Mobile NixOS validator does not demand
+symbols unavailable under this Linux 7.1 dependency graph. Critical
+UFS/QMP, MSM DRM/DPU/DSI and panel, S6SY761, USB configfs FunctionFS/RNDIS,
+QCA6390/ATH11K, BQ27411, PMIC Type-C, TFA9874, and suspend options remain
+present in the normalized config.
+
+## Deferred stacks
+
+These are intentionally outside the accepted boot baseline and must arrive as
+separate reviewable changes:
+
+- PM8150B/SMB5 charger support and battery limits (including its prerequisite
+  fixes); no SMB5 code is in this stack;
+- camera (IMX471/eeprom), NFC, and modem endpoint support;
+- additional sensors, haptics, rear cameras, and charge-threshold policy;
+- any further audio adaptation not required to compile the retained DTS and
+  codec path.
+
+Host verification cannot replace a physical rebase acceptance run. Display,
+touch/resume, USB role switching, Wi-Fi, gauge behavior, audio, charging,
+storage integrity, and cold-boot reliability remain hardware risks until the
+existing device acceptance procedure is repeated.

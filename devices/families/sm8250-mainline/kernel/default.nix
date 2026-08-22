@@ -6,23 +6,25 @@
 }:
 
 mobile-nixos.kernel-builder {
-  version = "6.16.7";
+  version = "7.1.9";
   configfile = ./config.aarch64;
 
   src = fetchFromGitHub {
-    owner = "Xo666";
-    repo = "mainline-instantnoodle";
-    rev = "408762bfe17332622560658f394f9cdbb1c9902e";
-    hash = "sha256-GS3v6rxVO4mNnHmbrLQWLgoQrEiUl1LxccukXh8fp9w=";
+    owner = "gregkh";
+    repo = "linux";
+    rev = "ffc82ed665314ccf141abc4710830f3f424d98ea";
+    hash = "sha256-iwctF1cRcwV7+WUTw96F7S9FjvrbeNi5OmIwre3km+0=";
   };
+
+  patches = [
+    ./patches/0001-arm64-dts-qcom-add-minimal-OnePlus-8-support.patch
+    ./patches/0002-drm-panel-add-Samsung-AMB655UV01-support.patch
+    ./patches/0003-ASoC-codecs-add-TFA9872-and-TFA9874-support.patch
+  ];
 
   isCompressed = "gz";
   nativeBuildInputs = [ buildPackages.python3 ];
-  postPatch = ''
-    substituteInPlace arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts \
-      --replace-fail 'stride = <(1080 * 4)>;' 'stride = <4352>;'
-  '';
   postInstall = ''
-    ${buildPackages.kmod}/bin/depmod -b "$out" "6.16.7"
+    ${buildPackages.kmod}/bin/depmod -b "$out" "7.1.9"
   '';
 }

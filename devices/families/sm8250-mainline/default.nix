@@ -53,7 +53,8 @@ in
         ARM_PSCI_CPUIDLE_DOMAIN = yes;
         DRM_PANEL_SAMSUNG_AMB655UV01 = module;
         IP6_NF_IPTABLES = lib.mkForce module;
-        IP6_NF_RAW = lib.mkForce module;
+        # Unavailable with Linux 7.1's non-legacy xtables dependency graph.
+        IP6_NF_RAW = lib.mkForce no;
         MEDIA_TUNER = lib.mkForce yes;
         NETFILTER_XT_MATCH_HASHLIMIT = lib.mkForce module;
         NETFILTER_XT_MATCH_PHYSDEV = lib.mkForce module;
@@ -68,6 +69,10 @@ in
         NFT_TPROXY = lib.mkForce module;
         NF_TABLES_BRIDGE = lib.mkForce module;
         NF_TPROXY_IPV6 = lib.mkForce module;
+        # Linux 7.1 makes PREEMPT_VOLUNTARY unavailable on arm64 because
+        # ARCH_HAS_PREEMPT_LAZY is selected. Use the low-latency successor.
+        PREEMPT_LAZY = yes;
+        PREEMPT_VOLUNTARY = lib.mkForce no;
         SND_SOC_TFA9872 = module;
         TOUCHSCREEN_S6SY761 = module;
       }
