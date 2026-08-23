@@ -21,18 +21,20 @@ semantic_result=$(
         configuration = [];
       };
       modules = evaluation.config.mobile.boot.stage-1.kernel.modules;
+      xzThreads = evaluation.config.mobile.boot.stage-1.xzThreads;
       expectedPrefix = [
         "qcom_pon"
+        "phy_qcom_qmp_pcie"
         "pwrseq_qcom_wcn"
         "pci_pwrctrl_pwrseq"
+        "qrtr_mhi"
         "ath11k_pci"
         "hci_uart"
       ];
-      actualPrefix = builtins.genList (index: builtins.elemAt modules index) 5;
+      actualPrefix = builtins.genList (index: builtins.elemAt modules index) (builtins.length expectedPrefix);
       forbidden = [
         "qcom_q6v5_mss"
         "mhi_pci_generic"
-        "qrtr_mhi"
         "mhi_wwan_ctrl"
         "mhi_net"
         "ipa"
@@ -40,6 +42,7 @@ semantic_result=$(
       forbiddenPresent = builtins.filter (module: builtins.elem module modules) forbidden;
     in
       assert actualPrefix == expectedPrefix;
+      assert xzThreads == 1;
       assert forbiddenPresent == [];
       true
   '
@@ -56,9 +59,10 @@ for required in \
     fail "firmware package does not retain required content: $required"
 done
 
-# Cellular stays outside this hardware-enumeration slice until the external
-# SDX55 power, PCIe/MHI channel, executable-firmware, and EFS boundaries are
-# independently proven. The evaluated-list assertion above prevents comments
+# Cellular stays outside this hardware-enumeration slice. QRTR-over-MHI is
+# required by the QCA6390 Wi-Fi endpoint itself; generic MHI PCI/WWAN, IPA,
+# modem remoteproc, executable modem firmware, and EFS remain forbidden until
+# those boundaries are independently proven. The evaluated-list assertion
 # or alternate valid Nix formatting from hiding a forbidden root.
 
 printf 'PASS: ordered PON and QCA6390 stage-1 roots and firmware contract verified\n'

@@ -172,7 +172,7 @@ let
 
       # The `--check` option is required since the kernel's implementation is minimal.
       # `-e` trades CPU runtime at compression to find the best compression possible.
-      xz = "xz -9 -e --check=crc32";
+      xz = "xz -9 -e --check=crc32${optionalString (stage-1.xzThreads != null) " --threads=${toString stage-1.xzThreads}"}";
     }.${config.mobile.boot.stage-1.compression};
   };
 
@@ -229,6 +229,15 @@ in
 
           This may be set as a default by some devices requiring specific
           compression methods. Most likely to work around size limitations.
+        '';
+      };
+      mobile.boot.stage-1.xzThreads = mkOption {
+        type = types.nullOr types.ints.positive;
+        default = null;
+        description = ''
+          Number of XZ threads used to compress the stage-1 initrd. Null uses
+          the compressor default; one produces a single stream for devices
+          with strict boot-image size limits.
         '';
       };
       mobile.boot.stage-1.tasks = mkOption {

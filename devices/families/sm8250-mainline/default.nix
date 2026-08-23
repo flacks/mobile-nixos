@@ -20,12 +20,14 @@ in
         # qcom_pon populates the PMIC power-key/resin children. Stage 2 has no
         # module tree, so load the parent while the stage-1 closure is mounted.
         "qcom_pon"
+        "phy_qcom_qmp_pcie"
 
-        # QCA6390 shared power sequencing must bind before the PCIe and UART
-        # consumers. Stage 2 has no module tree, so these roots must be loaded
-        # while the stage-1 closure is still mounted.
+        # QCA6390 shared power sequencing, QRTR-over-MHI transport, PCIe,
+        # Wi-Fi, and Bluetooth must bind in dependency order while the stage-1
+        # closure is still mounted; stage 2 deliberately has no module tree.
         "pwrseq_qcom_wcn"
         "pci_pwrctrl_pwrseq"
+        "qrtr_mhi"
         "ath11k_pci"
         "hci_uart"
 

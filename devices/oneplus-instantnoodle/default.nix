@@ -34,4 +34,5 @@
   };
 
   mobile.system.android.device_name = "OnePlus8TMO";
+  mobile.boot.stage-1.xzThreads = 1;
 }
