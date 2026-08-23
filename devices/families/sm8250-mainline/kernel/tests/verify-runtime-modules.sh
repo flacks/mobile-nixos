@@ -22,12 +22,13 @@ semantic_result=$(
       };
       modules = evaluation.config.mobile.boot.stage-1.kernel.modules;
       expectedPrefix = [
+        "qcom_pon"
         "pwrseq_qcom_wcn"
         "pci_pwrctrl_pwrseq"
         "ath11k_pci"
         "hci_uart"
       ];
-      actualPrefix = builtins.genList (index: builtins.elemAt modules index) 4;
+      actualPrefix = builtins.genList (index: builtins.elemAt modules index) 5;
       forbidden = [
         "qcom_q6v5_mss"
         "mhi_pci_generic"
@@ -60,4 +61,4 @@ done
 # independently proven. The evaluated-list assertion above prevents comments
 # or alternate valid Nix formatting from hiding a forbidden root.
 
-printf 'PASS: ordered QCA6390 Wi-Fi/Bluetooth roots and firmware contract verified\n'
+printf 'PASS: ordered PON and QCA6390 stage-1 roots and firmware contract verified\n'
