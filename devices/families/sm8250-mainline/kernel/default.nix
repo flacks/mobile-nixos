@@ -20,6 +20,7 @@ mobile-nixos.kernel-builder {
     ./patches/0001-arm64-dts-qcom-add-minimal-OnePlus-8-support.patch
     ./patches/0002-drm-panel-add-Samsung-AMB655UV01-support.patch
     ./patches/0003-ASoC-codecs-add-TFA9872-and-TFA9874-support.patch
+    ./patches/0004-drm-panel-update-AMB655UV01-command-sequence.patch
   ];
 
   isCompressed = "gz";
