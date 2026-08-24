@@ -29,6 +29,8 @@ mapfile -t sorted_patches < <(printf '%s\n' "${declared_patches[@]}" | LC_ALL=C 
 
 for rel in "${declared_patches[@]}"; do
   [[ -f "$kernel_dir/$rel" ]] || fail "declared patch missing: $rel"
+  git apply --numstat "$kernel_dir/$rel" >/dev/null 2>&1 ||
+    fail "declared patch is malformed: $rel"
 done
 mapfile -t disk_patches < <(find "$patch_dir" -maxdepth 1 -type f -name '*.patch' -printf 'patches/%f\n' | LC_ALL=C sort)
 [[ "${declared_patches[*]}" == "${disk_patches[*]}" ]] || fail 'patch directory and declared patch list differ'
@@ -46,6 +48,17 @@ require_literal 'samsung,amb655uv01' "$combined"
 require_literal 'panel-samsung-amb655uv01' "$combined"
 require_literal 'samsung,s6sy761' "$combined"
 require_literal 'nxp,tfa9874' "$combined"
+
+smb5_patch="$patch_dir/0005-power-supply-qcom-smbx-add-pm8150b-smb5.patch"
+[[ -f "$smb5_patch" ]] || fail 'explicit PM8150B SMB5 backport patch missing'
+require_literal 'qcom,pm8150b-charger' "$smb5_patch"
+require_literal 'int (*init)(struct power_supply *psy);' "$smb5_patch"
+for rel in "${declared_patches[@]}"; do
+  [[ $rel == 'patches/0005-power-supply-qcom-smbx-add-pm8150b-smb5.patch' ]] && continue
+  if grep -Fq -- 'qcom_smbx' "$kernel_dir/$rel"; then
+    fail "charger code escaped explicit SMB5 backport patch: $rel"
+  fi
+done
 
 for required_config in \
   'CONFIG_PREEMPT_LAZY=y' \
@@ -72,8 +85,7 @@ for forbidden in \
   'drivers/regulator/qcom-refgen-regulator.c' \
   'sound/soc/qcom/qdsp6/' \
   'sony,imx471' \
-  'nxp,nxp-nci-i2c' \
-  'qcom_smbx'; do
+  'nxp,nxp-nci-i2c'; do
   if grep -Fq -- "$forbidden" "$combined"; then
     fail "patch stack carries forbidden upstream/deferred content: $forbidden"
   fi

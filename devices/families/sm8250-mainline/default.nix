@@ -39,6 +39,7 @@ in
         "phy_qcom_qmp_ufs"
         "phy_qcom_snps_femto_v2"
         "qcom_pmic_tcpm"
+        "qcom_smbx"
         "qcom_refgen_regulator"
         "qcom_usb_vbus_regulator"
         "s6sy761"
@@ -58,6 +59,7 @@ in
       helpers: with helpers; {
         BRIDGE = lib.mkForce module;
         BRIDGE_NETFILTER = lib.mkForce module;
+        CHARGER_QCOM_SMB2 = module;
         CPU_IDLE = yes;
         CPU_IDLE_GOV_LADDER = yes;
         CPU_IDLE_GOV_MENU = yes;
