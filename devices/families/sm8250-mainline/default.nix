@@ -20,6 +20,11 @@ in
         # qcom_pon populates the PMIC power-key/resin children. Stage 2 has no
         # module tree, so load the parent while the stage-1 closure is mounted.
         "qcom_pon"
+
+        # qcom-cpufreq-hw is built in and waits for the modular EPSS-L3
+        # interconnect provider. Load it before consumers while the stage-1
+        # module tree is available; stage 2 deliberately has no module tree.
+        "icc_osm_l3"
         "phy_qcom_qmp_pcie"
 
         # QCA6390 shared power sequencing, QRTR-over-MHI transport, PCIe,

@@ -24,6 +24,7 @@ semantic_result=$(
       xzThreads = evaluation.config.mobile.boot.stage-1.xzThreads;
       expectedPrefix = [
         "qcom_pon"
+        "icc_osm_l3"
         "phy_qcom_qmp_pcie"
         "pwrseq_qcom_wcn"
         "pci_pwrctrl_pwrseq"
