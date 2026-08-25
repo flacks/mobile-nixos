@@ -91,6 +91,9 @@ in
         PREEMPT_VOLUNTARY = lib.mkForce no;
         SND_SOC_TFA9872 = module;
         TOUCHSCREEN_S6SY761 = module;
+        # Docked builder mode uses USB 3 SSD enclosures. Keep bulk-only
+        # usb-storage as a fallback while enabling queued UAS transport.
+        USB_UAS = module;
       }
     )
   ];

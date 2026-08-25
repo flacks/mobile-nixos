@@ -33,6 +33,12 @@
     };
   };
 
-  mobile.system.android.device_name = "OnePlus8TMO";
+  # instantnoodle has dedicated recovery_a/recovery_b partitions. Treating every
+  # A/B device as "boot as recovery" makes normal boots stop at the recovery
+  # generation chooser whenever the Android cmdline lacks skip_initramfs.
+  mobile.system.android = {
+    device_name = "OnePlus8TMO";
+    boot_as_recovery = false;
+  };
   mobile.boot.stage-1.xzThreads = 1;
 }
