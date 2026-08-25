@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Tue, 25 Aug 2026 00:00:00 -0400
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: fix docked USB data host
+
+Keep the docked profile as a USB data host while allowing it to negotiate
+sink power from a pass-through PD hub. The ordinary phone profile does not
+apply this patch and retains dual-role/ADB behavior.
+---
+ arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+index 000000000000..111111111111 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -1285,8 +1285,9 @@
+ 		compatible = "usb-c-connector";
+ 
+ 		op-sink-microwatt = <10000000>;
+ 		power-role = "dual";
+-		data-role = "dual";
++		try-power-role = "sink";
++		data-role = "host";
+ 		self-powered;
+ 
+ 		source-pdos = <PDO_FIXED(5000, 3000,
+-- 
+2.51.0
