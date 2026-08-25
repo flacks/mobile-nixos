@@ -42,6 +42,10 @@ in
         "qcom_smbx"
         "qcom_refgen_regulator"
         "qcom_usb_vbus_regulator"
+        # Stage 2 intentionally has no kernel module tree. Preload UAS so a
+        # docked USB 3 SSD can bind after switch-root; bulk-only usb-storage is
+        # built in and remains the enclosure fallback.
+        "uas"
         "s6sy761"
         "tfa9872"
         "ufs_qcom"
