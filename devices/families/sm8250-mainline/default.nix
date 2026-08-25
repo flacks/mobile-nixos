@@ -6,7 +6,9 @@
 }:
 
 let
-  kernelPackage = pkgs.callPackage ./kernel { };
+  kernelPackage = pkgs.callPackage ./kernel {
+    dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
+  };
 in
 {
   mobile.hardware.soc = "qualcomm-sm8250";

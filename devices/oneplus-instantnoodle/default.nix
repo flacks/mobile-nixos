@@ -7,6 +7,7 @@
 {
   imports = [
     ../families/sm8250-mainline
+    ./usb-data-role.nix
   ];
 
   networking.hostName = "chimera";

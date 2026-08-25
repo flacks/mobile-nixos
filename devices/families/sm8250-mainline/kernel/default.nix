@@ -1,6 +1,8 @@
 {
   buildPackages,
+  dockedDataHost ? false,
   fetchFromGitHub,
+  lib,
   mobile-nixos,
   ...
 }:
@@ -26,6 +28,10 @@ mobile-nixos.kernel-builder {
 
   isCompressed = "gz";
   nativeBuildInputs = [ buildPackages.python3 ];
+  postPatch = lib.optionalString dockedDataHost ''
+    substituteInPlace arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts \
+      --replace-fail 'data-role = "dual";' 'try-power-role = "sink";\n\t\tdata-role = "host";'
+  '';
   postInstall = ''
     ${buildPackages.kmod}/bin/depmod -b "$out" "7.1.9"
   '';
