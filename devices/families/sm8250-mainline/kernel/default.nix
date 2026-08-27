@@ -28,6 +28,7 @@ kernelBuilder ({
     ./patches/0007-drm-msm-dpu-instrument-inherited-handoff.patch
     ./patches/0008-drm-msm-dsi-instrument-pll-handoff.patch
     ./patches/0009-drm-msm-preserve-mdss-handoff-state.patch
+    ./patches/0010-drm-msm-dsi-bracket-pll-clock-registration.patch
   ]
   ++ lib.optional dockedDataHost ./patches/0006-arm64-dts-qcom-instantnoodle-docked-data-host.patch;
 

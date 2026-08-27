@@ -1,0 +1,68 @@
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index 9463446..dbaf22e 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -776,6 +776,7 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
+ 	ret = devm_clk_hw_register(dev, &pll_7nm->clk_hw);
+ 	if (ret)
+ 		return ret;
++	__dsi_7nm_handoff_dump(pll_7nm, "register_vco");
+ 
+ 	snprintf(clk_name, sizeof(clk_name), "dsi%d_pll_out_div_clk", pll_7nm->phy->id);
+ 
+@@ -788,6 +789,7 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
+ 		ret = PTR_ERR(pll_out_div);
+ 		goto fail;
+ 	}
++	__dsi_7nm_handoff_dump(pll_7nm, "register_outdiv");
+ 
+ 	snprintf(clk_name, sizeof(clk_name), "dsi%d_pll_bit_clk", pll_7nm->phy->id);
+ 
+@@ -800,6 +802,7 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
+ 		ret = PTR_ERR(pll_bit);
+ 		goto fail;
+ 	}
++	__dsi_7nm_handoff_dump(pll_7nm, "register_bitdiv");
+ 
+ 	snprintf(clk_name, sizeof(clk_name), "dsi%d_phy_pll_out_byteclk", pll_7nm->phy->id);
+ 
+@@ -813,6 +816,7 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
+ 	}
+ 
+ 	provided_clocks[DSI_BYTE_PLL_CLK] = hw;
++	__dsi_7nm_handoff_dump(pll_7nm, "register_byteclk");
+ 
+ 	snprintf(clk_name, sizeof(clk_name), "dsi%d_pll_by_2_bit_clk", pll_7nm->phy->id);
+ 
+@@ -822,6 +826,7 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
+ 		ret = PTR_ERR(pll_by_2_bit);
+ 		goto fail;
+ 	}
++	__dsi_7nm_handoff_dump(pll_7nm, "register_by2");
+ 
+ 	snprintf(clk_name, sizeof(clk_name), "dsi%d_pll_post_out_div_clk", pll_7nm->phy->id);
+ 
+@@ -835,6 +840,7 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
+ 		ret = PTR_ERR(pll_post_out_div);
+ 		goto fail;
+ 	}
++	__dsi_7nm_handoff_dump(pll_7nm, "register_postdiv");
+ 
+ 	/* in CPHY mode, pclk_mux will always have post_out_div as parent
+ 	 * don't register a pclk_mux clock and just use post_out_div instead
+@@ -861,6 +867,7 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
+ 
+ 		phy_pll_out_dsi_parent = hw;
+ 	}
++	__dsi_7nm_handoff_dump(pll_7nm, "register_pclk_mux");
+ 
+ 	snprintf(clk_name, sizeof(clk_name), "dsi%d_phy_pll_out_dsiclk", pll_7nm->phy->id);
+ 
+@@ -875,6 +882,7 @@ static int pll_7nm_register(struct dsi_pll_7nm *pll_7nm, struct clk_hw **provide
+ 	}
+ 
+ 	provided_clocks[DSI_PIXEL_PLL_CLK] = hw;
++	__dsi_7nm_handoff_dump(pll_7nm, "register_dsiclk");
+ 
+ 	return 0;
+ 
