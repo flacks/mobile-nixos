@@ -2,12 +2,13 @@
   buildPackages,
   dockedDataHost ? false,
   fetchFromGitHub,
+  kernelBuilder,
   lib,
-  mobile-nixos,
+  useCcache ? false,
   ...
 }:
 
-mobile-nixos.kernel-builder {
+kernelBuilder ({
   version = "7.1.9";
   configfile = ./config.aarch64;
 
@@ -33,3 +34,9 @@ mobile-nixos.kernel-builder {
     ${buildPackages.kmod}/bin/depmod -b "$out" "7.1.9"
   '';
 }
+// lib.optionalAttrs useCcache {
+  # Nixpkgs normally derives this seed from the output path. That changes for
+  # every source patch and defeats cross-derivation ccache hits. Keep one
+  # deterministic seed across this exact kernel/toolchain's development builds.
+  NIX_OUTPATH_USED_AS_RANDOM_SEED = "0330b62srs";
+})

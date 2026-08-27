@@ -6,8 +6,17 @@
 }:
 
 let
+  useCcache = pkgs ? kernelCcacheStdenv;
+  kernelBuilder =
+    if useCcache then
+      pkgs.mobile-nixos.kernel-builder.override {
+        stdenv = pkgs.kernelCcacheStdenv;
+      }
+    else
+      pkgs.mobile-nixos.kernel-builder;
   kernelPackage = pkgs.callPackage ./kernel {
     dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
+    inherit kernelBuilder useCcache;
   };
 in
 {
