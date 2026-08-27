@@ -1,0 +1,217 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 35f7af4..1d960c7 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -11,6 +11,7 @@
+ 
+ #include <linux/debugfs.h>
+ #include <linux/dma-buf.h>
++#include <linux/iommu.h>
+ #include <linux/of_irq.h>
+ #include <linux/pm_opp.h>
+ 
+@@ -55,6 +56,180 @@
+ bool dpu_use_virtual_planes = true;
+ module_param(dpu_use_virtual_planes, bool, 0);
+ 
++static bool dpu_handoff_debug;
++module_param_named(handoff_debug, dpu_handoff_debug, bool, 0600);
++MODULE_PARM_DESC(handoff_debug,
++		 "dump inherited DPU state at probe boundaries");
++
++#define HANDOFF_CTL_TOP			0x014
++#define HANDOFF_CTL_FLUSH		0x018
++#define HANDOFF_CTL_DSC_ACTIVE		0x0e8
++#define HANDOFF_CTL_INTF_ACTIVE		0x0f4
++#define HANDOFF_CTL_PIPE_ACTIVE		0x12c
++#define HANDOFF_CTL_LAYER_ACTIVE	0x130
++
++#define HANDOFF_SSPP_SRC_SIZE		0x000
++#define HANDOFF_SSPP_SRC_XY		0x008
++#define HANDOFF_SSPP_OUT_SIZE		0x00c
++#define HANDOFF_SSPP_OUT_XY		0x010
++#define HANDOFF_SSPP_SRC0_ADDR		0x014
++#define HANDOFF_SSPP_YSTRIDE0		0x024
++#define HANDOFF_SSPP_SRC_FORMAT		0x030
++#define HANDOFF_SSPP_SRC_OP_MODE	0x038
++#define HANDOFF_SSPP_UBWC_STATIC_CTRL	0x044
++#define HANDOFF_SSPP_FETCH_CONFIG	0x048
++#define HANDOFF_SSPP_MULTIRECT_OPMODE	0x170
++
++#define HANDOFF_PP_TEAR_CHECK_EN	0x000
++#define HANDOFF_PP_LINE_COUNT		0x02c
++#define HANDOFF_PP_AUTOREFRESH_CONFIG	0x030
++#define HANDOFF_PP_DSC_MODE		0x0a0
++
++#define HANDOFF_DSC_COMMON_MODE		0x000
++#define HANDOFF_DSC_ENC			0x004
++#define HANDOFF_DSC_PICTURE		0x008
++#define HANDOFF_DSC_SLICE		0x00c
++
++#define HANDOFF_INTF_TIMING_ENGINE_EN	0x000
++#define HANDOFF_INTF_CONFIG		0x004
++#define HANDOFF_INTF_CONFIG2		0x060
++#define HANDOFF_INTF_CMD_TRIGGER_EN	0x084
++#define HANDOFF_INTF_STATUS		0x26c
++#define HANDOFF_INTF_TEAR_CHECK_EN	0x284
++#define HANDOFF_INTF_TEAR_LINE_COUNT	0x2b0
++#define HANDOFF_INTF_AUTOREFRESH_CONFIG	0x2b4
++
++static u32 dpu_handoff_read(struct dpu_kms *dpu_kms, u32 base, u32 offset)
++{
++	return readl_relaxed(dpu_kms->mmio + base + offset);
++}
++
++static u32 dpu_handoff_read_block(struct dpu_kms *dpu_kms, u32 base,
++				  u32 len, u32 offset)
++{
++	if (offset > len || len - offset < sizeof(u32))
++		return 0;
++
++	return dpu_handoff_read(dpu_kms, base, offset);
++}
++
++static void dpu_handoff_dump(struct dpu_kms *dpu_kms, const char *stage)
++{
++	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
++	struct iommu_domain *domain;
++	unsigned int i;
++
++	if (!dpu_handoff_debug || !cat)
++		return;
++
++	domain = iommu_get_domain_for_dev(dpu_kms->dev->dev->parent);
++
++	dev_info(&dpu_kms->pdev->dev,
++		 "DPU_HANDOFF[%s] runtime_active=%d domain=%p core_clk=%lu\n",
++		 stage, pm_runtime_active(&dpu_kms->pdev->dev), domain,
++		 dpu_kms_get_clk_rate(dpu_kms, "core"));
++
++	for (i = 0; i < cat->ctl_count; i++) {
++		const struct dpu_ctl_cfg *ctl = &cat->ctl[i];
++
++		dev_info(&dpu_kms->pdev->dev,
++			 "DPU_HANDOFF[%s] CTL id=%u base=%#x top=%08x flush=%08x layer=%08x/%08x/%08x/%08x/%08x/%08x dsc=%08x intf=%08x pipe=%08x lm=%08x\n",
++			 stage, ctl->id, ctl->base,
++			 dpu_handoff_read(dpu_kms, ctl->base, HANDOFF_CTL_TOP),
++			 dpu_handoff_read(dpu_kms, ctl->base, HANDOFF_CTL_FLUSH),
++			 dpu_handoff_read(dpu_kms, ctl->base, 0x000),
++			 dpu_handoff_read(dpu_kms, ctl->base, 0x004),
++			 dpu_handoff_read(dpu_kms, ctl->base, 0x008),
++			 dpu_handoff_read(dpu_kms, ctl->base, 0x00c),
++			 dpu_handoff_read(dpu_kms, ctl->base, 0x010),
++			 dpu_handoff_read(dpu_kms, ctl->base, 0x024),
++			 dpu_handoff_read(dpu_kms, ctl->base, HANDOFF_CTL_DSC_ACTIVE),
++			 dpu_handoff_read(dpu_kms, ctl->base, HANDOFF_CTL_INTF_ACTIVE),
++			 dpu_handoff_read(dpu_kms, ctl->base, HANDOFF_CTL_PIPE_ACTIVE),
++			 dpu_handoff_read(dpu_kms, ctl->base, HANDOFF_CTL_LAYER_ACTIVE));
++	}
++
++	for (i = 0; i < cat->sspp_count; i++) {
++		const struct dpu_sspp_cfg *sspp = &cat->sspp[i];
++		u32 src0 = dpu_handoff_read(dpu_kms, sspp->base,
++					     HANDOFF_SSPP_SRC0_ADDR);
++		phys_addr_t phys = domain && src0 ?
++			iommu_iova_to_phys(domain, src0) : 0;
++
++		dev_info(&dpu_kms->pdev->dev,
++			 "DPU_HANDOFF[%s] SSPP id=%u base=%#x src_size=%08x src_xy=%08x out_size=%08x out_xy=%08x addr=%08x phys=%pa stride=%08x format=%08x op=%08x ubwc=%08x fetch=%08x multirect=%08x\n",
++			 stage, sspp->id, sspp->base,
++			 dpu_handoff_read(dpu_kms, sspp->base, HANDOFF_SSPP_SRC_SIZE),
++			 dpu_handoff_read(dpu_kms, sspp->base, HANDOFF_SSPP_SRC_XY),
++			 dpu_handoff_read(dpu_kms, sspp->base, HANDOFF_SSPP_OUT_SIZE),
++			 dpu_handoff_read(dpu_kms, sspp->base, HANDOFF_SSPP_OUT_XY),
++			 src0, &phys,
++			 dpu_handoff_read(dpu_kms, sspp->base, HANDOFF_SSPP_YSTRIDE0),
++			 dpu_handoff_read(dpu_kms, sspp->base, HANDOFF_SSPP_SRC_FORMAT),
++			 dpu_handoff_read(dpu_kms, sspp->base, HANDOFF_SSPP_SRC_OP_MODE),
++			 dpu_handoff_read(dpu_kms, sspp->base,
++					  HANDOFF_SSPP_UBWC_STATIC_CTRL),
++			 dpu_handoff_read(dpu_kms, sspp->base, HANDOFF_SSPP_FETCH_CONFIG),
++			 dpu_handoff_read(dpu_kms, sspp->base,
++					  HANDOFF_SSPP_MULTIRECT_OPMODE));
++	}
++
++	for (i = 0; i < cat->pingpong_count; i++) {
++		const struct dpu_pingpong_cfg *pp = &cat->pingpong[i];
++
++		dev_info(&dpu_kms->pdev->dev,
++			 "DPU_HANDOFF[%s] PP id=%u base=%#x tear=%08x line=%08x autorefresh=%08x dsc=%08x\n",
++			 stage, pp->id, pp->base,
++			 dpu_handoff_read(dpu_kms, pp->base, HANDOFF_PP_TEAR_CHECK_EN),
++			 dpu_handoff_read(dpu_kms, pp->base, HANDOFF_PP_LINE_COUNT),
++			 dpu_handoff_read(dpu_kms, pp->base,
++					  HANDOFF_PP_AUTOREFRESH_CONFIG),
++			 dpu_handoff_read(dpu_kms, pp->base, HANDOFF_PP_DSC_MODE));
++	}
++
++	for (i = 0; i < cat->dsc_count; i++) {
++		const struct dpu_dsc_cfg *dsc = &cat->dsc[i];
++
++		dev_info(&dpu_kms->pdev->dev,
++			 "DPU_HANDOFF[%s] DSC id=%u base=%#x common=%08x enc=%08x picture=%08x slice=%08x\n",
++			 stage, dsc->id, dsc->base,
++			 dpu_handoff_read(dpu_kms, dsc->base, HANDOFF_DSC_COMMON_MODE),
++			 dpu_handoff_read(dpu_kms, dsc->base, HANDOFF_DSC_ENC),
++			 dpu_handoff_read(dpu_kms, dsc->base, HANDOFF_DSC_PICTURE),
++			 dpu_handoff_read(dpu_kms, dsc->base, HANDOFF_DSC_SLICE));
++	}
++
++	for (i = 0; i < cat->intf_count; i++) {
++		const struct dpu_intf_cfg *intf = &cat->intf[i];
++		u32 tear = 0, line = 0, autorefresh = 0;
++
++		if (intf->type == INTF_DSI) {
++			tear = dpu_handoff_read_block(dpu_kms, intf->base,
++						      intf->len,
++						      HANDOFF_INTF_TEAR_CHECK_EN);
++			line = dpu_handoff_read_block(dpu_kms, intf->base,
++						      intf->len,
++						      HANDOFF_INTF_TEAR_LINE_COUNT);
++			autorefresh = dpu_handoff_read_block(dpu_kms, intf->base,
++							     intf->len,
++							     HANDOFF_INTF_AUTOREFRESH_CONFIG);
++		}
++
++		dev_info(&dpu_kms->pdev->dev,
++			 "DPU_HANDOFF[%s] INTF id=%u base=%#x type=%u ctrl=%u timing=%08x cfg=%08x cfg2=%08x cmd=%08x status=%08x tear=%08x line=%08x autorefresh=%08x\n",
++			 stage, intf->id, intf->base, intf->type,
++			 intf->controller_id,
++			 dpu_handoff_read(dpu_kms, intf->base,
++					  HANDOFF_INTF_TIMING_ENGINE_EN),
++			 dpu_handoff_read(dpu_kms, intf->base, HANDOFF_INTF_CONFIG),
++			 dpu_handoff_read(dpu_kms, intf->base, HANDOFF_INTF_CONFIG2),
++			 dpu_handoff_read(dpu_kms, intf->base,
++					  HANDOFF_INTF_CMD_TRIGGER_EN),
++			 dpu_handoff_read(dpu_kms, intf->base, HANDOFF_INTF_STATUS),
++			 tear, line, autorefresh);
++	}
++}
++
+ static int dpu_kms_hw_init(struct msm_kms *kms);
+ static void _dpu_kms_mmu_destroy(struct dpu_kms *dpu_kms);
+ 
+@@ -1173,6 +1348,7 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
+ 		rc = -EINVAL;
+ 		goto err_pm_put;
+ 	}
++	dpu_handoff_dump(dpu_kms, "pre_mmu");
+ 
+ 	/*
+ 	 * Now we need to read the HW catalog and initialize resources such as
+@@ -1183,6 +1359,7 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
+ 		DPU_ERROR("dpu_kms_mmu_init failed: %d\n", rc);
+ 		goto err_pm_put;
+ 	}
++	dpu_handoff_dump(dpu_kms, "post_mmu");
+ 
+ 	dpu_kms->mdss = qcom_ubwc_config_get_data();
+ 	if (IS_ERR(dpu_kms->mdss)) {
+@@ -1278,6 +1455,7 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
+ 	}
+ 
+ 	dpu_vbif_init_memtypes(dpu_kms);
++	dpu_handoff_dump(dpu_kms, "pre_pm_put");
+ 
+ 	pm_runtime_put_sync(&dpu_kms->pdev->dev);
+ 
