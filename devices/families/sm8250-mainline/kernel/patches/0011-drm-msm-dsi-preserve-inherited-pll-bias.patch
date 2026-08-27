@@ -1,0 +1,29 @@
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index dbaf22e..81554fe 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -603,8 +603,13 @@ static unsigned long dsi_pll_7nm_vco_recalc_rate(struct clk_hw *hw,
+ 	u32 frac;
+ 	u32 dec;
+ 	u64 pll_freq, tmp64;
++	bool preserve_inherited_bias;
+ 
+-	dsi_pll_enable_pll_bias(pll_7nm);
++	preserve_inherited_bias = msm_handoff_preserve &&
++		(readl(pll_7nm->phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0) &
++		 DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB);
++	if (!preserve_inherited_bias)
++		dsi_pll_enable_pll_bias(pll_7nm);
+ 	dec = readl(base + REG_DSI_7nm_PHY_PLL_DECIMAL_DIV_START_1);
+ 	dec &= 0xff;
+ 
+@@ -629,7 +634,8 @@ static unsigned long dsi_pll_7nm_vco_recalc_rate(struct clk_hw *hw,
+ 	DBG("DSI PLL%d returning vco rate = %lu, dec = %x, frac = %x",
+ 	    pll_7nm->phy->id, (unsigned long)vco_rate, dec, frac);
+ 
+-	dsi_pll_disable_pll_bias(pll_7nm);
++	if (!preserve_inherited_bias)
++		dsi_pll_disable_pll_bias(pll_7nm);
+ 
+ 	return (unsigned long)vco_rate;
+ }
