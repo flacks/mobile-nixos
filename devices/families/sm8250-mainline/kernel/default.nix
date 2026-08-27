@@ -30,6 +30,7 @@ kernelBuilder ({
     ./patches/0009-drm-msm-preserve-mdss-handoff-state.patch
     ./patches/0010-drm-msm-dsi-bracket-pll-clock-registration.patch
     ./patches/0011-drm-msm-dsi-preserve-inherited-pll-bias.patch
+    ./patches/0012-drm-msm-dsi-preserve-pll-bias-during-state-save.patch
   ]
   ++ lib.optional dockedDataHost ./patches/0006-arm64-dts-qcom-instantnoodle-docked-data-host.patch;
 

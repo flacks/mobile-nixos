@@ -1,0 +1,29 @@
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index 81554fe..8546901 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -669,8 +669,13 @@ static void dsi_7nm_pll_save_state(struct msm_dsi_phy *phy)
+ 	struct pll_7nm_cached_state *cached = &pll_7nm->cached_state;
+ 	void __iomem *phy_base = pll_7nm->phy->base;
+ 	u32 cmn_clk_cfg0, cmn_clk_cfg1;
++	bool preserve_inherited_bias;
+ 
+-	dsi_pll_enable_pll_bias(pll_7nm);
++	preserve_inherited_bias = msm_handoff_preserve &&
++		(readl(phy_base + REG_DSI_7nm_PHY_CMN_CTRL_0) &
++		 DSI_7nm_PHY_CMN_CTRL_0_PLL_SHUTDOWNB);
++	if (!preserve_inherited_bias)
++		dsi_pll_enable_pll_bias(pll_7nm);
+ 	cached->pll_out_div = readl(pll_7nm->phy->pll_base +
+ 			REG_DSI_7nm_PHY_PLL_PLL_OUTDIV_RATE);
+ 	cached->pll_out_div &= 0x3;
+@@ -682,7 +687,8 @@ static void dsi_7nm_pll_save_state(struct msm_dsi_phy *phy)
+ 	cmn_clk_cfg1 = readl(phy_base + REG_DSI_7nm_PHY_CMN_CLK_CFG1);
+ 	cached->pll_mux = FIELD_GET(DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL__MASK, cmn_clk_cfg1);
+ 
+-	dsi_pll_disable_pll_bias(pll_7nm);
++	if (!preserve_inherited_bias)
++		dsi_pll_disable_pll_bias(pll_7nm);
+ 	DBG("DSI PLL%d outdiv %x bit_clk_div %x pix_clk_div %x pll_mux %x",
+ 	    pll_7nm->phy->id, cached->pll_out_div, cached->bit_clk_div,
+ 	    cached->pix_clk_div, cached->pll_mux);
