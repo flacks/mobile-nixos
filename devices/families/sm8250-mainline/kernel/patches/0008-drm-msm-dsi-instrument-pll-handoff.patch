@@ -1,0 +1,158 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 1d960c7..6ede521 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -56,11 +56,6 @@
+ bool dpu_use_virtual_planes = true;
+ module_param(dpu_use_virtual_planes, bool, 0);
+ 
+-static bool dpu_handoff_debug;
+-module_param_named(handoff_debug, dpu_handoff_debug, bool, 0600);
+-MODULE_PARM_DESC(handoff_debug,
+-		 "dump inherited DPU state at probe boundaries");
+-
+ #define HANDOFF_CTL_TOP			0x014
+ #define HANDOFF_CTL_FLUSH		0x018
+ #define HANDOFF_CTL_DSC_ACTIVE		0x0e8
+@@ -119,7 +114,7 @@ static void dpu_handoff_dump(struct dpu_kms *dpu_kms, const char *stage)
+ 	struct iommu_domain *domain;
+ 	unsigned int i;
+ 
+-	if (!dpu_handoff_debug || !cat)
++	if (!msm_handoff_debug || !cat)
+ 		return;
+ 
+ 	domain = iommu_get_domain_for_dev(dpu_kms->dev->dev->parent);
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+index c59375a..e9ce042 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+@@ -699,12 +699,18 @@ static int dsi_phy_driver_probe(struct platform_device *pdev)
+ 			return dev_err_probe(dev, ret,
+ 					     "PLL init failed; need separate clk driver\n");
+ 	}
++	if (phy->cfg->ops.handoff_dump)
++		phy->cfg->ops.handoff_dump(phy, "post_pll_init");
+ 
++	if (phy->cfg->ops.handoff_dump)
++		phy->cfg->ops.handoff_dump(phy, "pre_clk_provider");
+ 	ret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,
+ 				     phy->provided_clocks);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret,
+ 				     "Failed to register clk provider\n");
++	if (phy->cfg->ops.handoff_dump)
++		phy->cfg->ops.handoff_dump(phy, "post_clk_provider");
+ 
+ 	return 0;
+ }
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+index c01784c..e9198f9 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+@@ -20,6 +20,7 @@ struct msm_dsi_phy_ops {
+ 	void (*disable)(struct msm_dsi_phy *phy);
+ 	void (*save_pll_state)(struct msm_dsi_phy *phy);
+ 	int (*restore_pll_state)(struct msm_dsi_phy *phy);
++	void (*handoff_dump)(struct msm_dsi_phy *phy, const char *stage);
+ 	bool (*set_continuous_clock)(struct msm_dsi_phy *phy, bool enable);
+ 	int (*parse_dt_properties)(struct msm_dsi_phy *phy);
+ };
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index 8f4b037..9463446 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -110,6 +110,35 @@ struct dsi_pll_7nm {
+  */
+ static struct dsi_pll_7nm *pll_7nm_list[DSI_MAX];
+ 
++static void __dsi_7nm_handoff_dump(struct dsi_pll_7nm *pll,
++				   const char *stage)
++{
++	struct msm_dsi_phy *phy = pll->phy;
++
++	if (!msm_handoff_debug)
++		return;
++
++	dev_info(&phy->pdev->dev,
++		 "DSI_HANDOFF[%s] id=%d ctrl0=%08x pll_ctrl=%08x clk0=%08x clk1=%08x status=%08x outdiv=%08x muxes=%08x pll_on=%d enable_count=%d\n",
++		 stage, phy->id,
++		 readl(phy->base + REG_DSI_7nm_PHY_CMN_CTRL_0),
++		 readl(phy->base + REG_DSI_7nm_PHY_CMN_PLL_CNTRL),
++		 readl(phy->base + REG_DSI_7nm_PHY_CMN_CLK_CFG0),
++		 readl(phy->base + REG_DSI_7nm_PHY_CMN_CLK_CFG1),
++		 readl(phy->pll_base + REG_DSI_7nm_PHY_PLL_COMMON_STATUS_ONE),
++		 readl(phy->pll_base + REG_DSI_7nm_PHY_PLL_PLL_OUTDIV_RATE),
++		 readl(phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES),
++		 phy->pll_on, pll->pll_enable_cnt);
++}
++
++static void dsi_7nm_handoff_dump(struct msm_dsi_phy *phy, const char *stage)
++{
++	if (!phy->vco_hw)
++		return;
++
++	__dsi_7nm_handoff_dump(to_pll_7nm(phy->vco_hw), stage);
++}
++
+ static void dsi_pll_enable_pll_bias(struct dsi_pll_7nm *pll);
+ static void dsi_pll_disable_pll_bias(struct dsi_pll_7nm *pll);
+ 
+@@ -873,17 +902,21 @@ static int dsi_pll_7nm_init(struct msm_dsi_phy *phy)
+ 	spin_lock_init(&pll_7nm->pll_enable_lock);
+ 
+ 	pll_7nm->phy = phy;
++	__dsi_7nm_handoff_dump(pll_7nm, "pre_register");
+ 
+ 	ret = pll_7nm_register(pll_7nm, phy->provided_clocks->hws);
+ 	if (ret) {
+ 		DRM_DEV_ERROR(&pdev->dev, "failed to register PLL: %d\n", ret);
+ 		return ret;
+ 	}
++	__dsi_7nm_handoff_dump(pll_7nm, "post_register");
+ 
+ 	phy->vco_hw = &pll_7nm->clk_hw;
+ 
+ 	/* TODO: Remove this when we have proper display handover support */
++	__dsi_7nm_handoff_dump(pll_7nm, "pre_save");
+ 	msm_dsi_phy_pll_save_state(phy);
++	__dsi_7nm_handoff_dump(pll_7nm, "post_save");
+ 	/*
+ 	 * Store also proper vco_current_rate, because its value will be used in
+ 	 * dsi_7nm_pll_restore_state().
+@@ -1270,6 +1303,7 @@ const struct msm_dsi_phy_cfg dsi_phy_7nm_cfgs = {
+ 		.pll_init = dsi_pll_7nm_init,
+ 		.save_pll_state = dsi_7nm_pll_save_state,
+ 		.restore_pll_state = dsi_7nm_pll_restore_state,
++		.handoff_dump = dsi_7nm_handoff_dump,
+ 		.set_continuous_clock = dsi_7nm_set_continuous_clock,
+ 	},
+ 	.min_pll_rate = 600000000UL,
+diff --git a/drivers/gpu/drm/msm/msm_drv.c b/drivers/gpu/drm/msm/msm_drv.c
+index cc2bcd1..f1ea6cc 100644
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -50,6 +50,11 @@ bool dumpstate;
+ MODULE_PARM_DESC(dumpstate, "Dump KMS state on errors");
+ module_param(dumpstate, bool, 0600);
+ 
++bool msm_handoff_debug;
++MODULE_PARM_DESC(handoff_debug,
++		 "Dump inherited DPU and DSI state at probe boundaries");
++module_param_named(handoff_debug, msm_handoff_debug, bool, 0600);
++
+ static bool modeset = true;
+ MODULE_PARM_DESC(modeset, "Use kernel modesetting [KMS] (1=on (default), 0=disable)");
+ module_param(modeset, bool, 0600);
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index 617b3c4..9e5175f 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -36,6 +36,7 @@
+ 
+ extern struct fault_attr fail_gem_alloc;
+ extern struct fault_attr fail_gem_iova;
++extern bool msm_handoff_debug;
+ 
+ struct drm_fb_helper;
+ struct drm_fb_helper_surface_size;

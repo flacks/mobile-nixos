@@ -26,6 +26,7 @@ kernelBuilder ({
     ./patches/0004-drm-panel-update-AMB655UV01-command-sequence.patch
     ./patches/0005-power-supply-qcom-smbx-add-pm8150b-smb5.patch
     ./patches/0007-drm-msm-dpu-instrument-inherited-handoff.patch
+    ./patches/0008-drm-msm-dsi-instrument-pll-handoff.patch
   ]
   ++ lib.optional dockedDataHost ./patches/0006-arm64-dts-qcom-instantnoodle-docked-data-host.patch;
 
