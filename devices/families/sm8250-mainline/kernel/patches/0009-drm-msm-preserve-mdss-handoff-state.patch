@@ -1,0 +1,50 @@
+diff --git a/drivers/gpu/drm/msm/msm_drv.c b/drivers/gpu/drm/msm/msm_drv.c
+index f1ea6cc..e095d88 100644
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -55,6 +55,11 @@ MODULE_PARM_DESC(handoff_debug,
+ 		 "Dump inherited DPU and DSI state at probe boundaries");
+ module_param_named(handoff_debug, msm_handoff_debug, bool, 0600);
+ 
++bool msm_handoff_preserve;
++MODULE_PARM_DESC(handoff_preserve,
++		 "Skip parent MDSS reset to preserve inherited display state");
++module_param_named(handoff_preserve, msm_handoff_preserve, bool, 0600);
++
+ static bool modeset = true;
+ MODULE_PARM_DESC(modeset, "Use kernel modesetting [KMS] (1=on (default), 0=disable)");
+ module_param(modeset, bool, 0600);
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index 9e5175f..dde5e8a 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -37,6 +37,7 @@
+ extern struct fault_attr fail_gem_alloc;
+ extern struct fault_attr fail_gem_iova;
+ extern bool msm_handoff_debug;
++extern bool msm_handoff_preserve;
+ 
+ struct drm_fb_helper;
+ struct drm_fb_helper_surface_size;
+diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+index 4a6acd4..84e2bcc 100644
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -382,9 +382,14 @@ static struct msm_mdss *msm_mdss_init(struct platform_device *pdev, bool is_mdp5
+ 	int ret;
+ 	int irq;
+ 
+-	ret = msm_mdss_reset(&pdev->dev);
+-	if (ret)
+-		return ERR_PTR(ret);
++	if (msm_handoff_preserve) {
++		dev_info(&pdev->dev,
++			 "MSM_HANDOFF: preserving inherited state; parent MDSS reset skipped\n");
++	} else {
++		ret = msm_mdss_reset(&pdev->dev);
++		if (ret)
++			return ERR_PTR(ret);
++	}
+ 
+ 	msm_mdss = devm_kzalloc(&pdev->dev, sizeof(*msm_mdss), GFP_KERNEL);
+ 	if (!msm_mdss)
