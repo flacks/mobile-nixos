@@ -44,8 +44,6 @@ in
 
         "fsa4480"
         "i2c_qcom_geni"
-        "msm"
-        "panel_samsung_amb655uv01"
         "phy_qcom_qmp_combo"
         "phy_qcom_qmp_ufs"
         "phy_qcom_snps_femto_v2"
@@ -72,8 +70,10 @@ in
   mobile.kernel.structuredConfig = [
     (
       helpers: with helpers; {
+        BACKLIGHT_CLASS_DEVICE = lib.mkForce yes;
         BRIDGE = lib.mkForce module;
         BRIDGE_NETFILTER = lib.mkForce module;
+        CEC_CORE = lib.mkForce yes;
         CHARGER_QCOM_SMB2 = module;
         CPU_IDLE = yes;
         CPU_IDLE_GOV_LADDER = yes;
@@ -82,7 +82,18 @@ in
         DT_IDLE_STATES = yes;
         ARM_PSCI_CPUIDLE = yes;
         ARM_PSCI_CPUIDLE_DOMAIN = yes;
-        DRM_PANEL_SAMSUNG_AMB655UV01 = module;
+        DRM = lib.mkForce yes;
+        DRM_CLIENT_LIB = lib.mkForce yes;
+        DRM_CLIENT_SELECTION = lib.mkForce yes;
+        DRM_DISPLAY_DP_AUX_BUS = lib.mkForce yes;
+        DRM_DISPLAY_HELPER = lib.mkForce yes;
+        DRM_EXEC = lib.mkForce yes;
+        DRM_GPUVM = lib.mkForce yes;
+        DRM_KMS_HELPER = lib.mkForce yes;
+        DRM_MSM = lib.mkForce yes;
+        DRM_PANEL_SAMSUNG_AMB655UV01 = lib.mkForce yes;
+        DRM_PANEL_ORIENTATION_QUIRKS = lib.mkForce yes;
+        DRM_SCHED = lib.mkForce yes;
         IP6_NF_IPTABLES = lib.mkForce module;
         # Unavailable with Linux 7.1's non-legacy xtables dependency graph.
         IP6_NF_RAW = lib.mkForce no;
@@ -104,6 +115,11 @@ in
         # ARCH_HAS_PREEMPT_LAZY is selected. Use the low-latency successor.
         PREEMPT_LAZY = yes;
         PREEMPT_VOLUNTARY = lib.mkForce no;
+        QCOM_LLCC = lib.mkForce yes;
+        QCOM_MDT_LOADER = lib.mkForce yes;
+        QCOM_OCMEM = lib.mkForce yes;
+        QCOM_UBWC_CONFIG = lib.mkForce yes;
+        SND_SOC_HDMI_CODEC = lib.mkForce yes;
         SND_SOC_TFA9872 = module;
         TOUCHSCREEN_S6SY761 = module;
         # Docked builder mode uses USB 3 SSD enclosures. Keep bulk-only
