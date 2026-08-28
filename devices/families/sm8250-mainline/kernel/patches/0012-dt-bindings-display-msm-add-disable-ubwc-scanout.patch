@@ -1,0 +1,17 @@
+diff --git a/Documentation/devicetree/bindings/display/msm/qcom,sm8250-mdss.yaml b/Documentation/devicetree/bindings/display/msm/qcom,sm8250-mdss.yaml
+index 51368cd..207f25e 100644
+--- a/Documentation/devicetree/bindings/display/msm/qcom,sm8250-mdss.yaml
++++ b/Documentation/devicetree/bindings/display/msm/qcom,sm8250-mdss.yaml
+@@ -52,6 +52,12 @@ patternProperties:
+       compatible:
+         const: qcom,sm8250-dpu
+ 
++      qcom,disable-ubwc-scanout:
++        type: boolean
++        description:
++          Disable UBWC framebuffer modifiers when compressed scanout is not
++          reliable on a board.
++
+   "^displayport-controller@[0-9a-f]+$":
+     type: object
+     additionalProperties: true

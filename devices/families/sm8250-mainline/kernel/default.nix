@@ -25,19 +25,11 @@ kernelBuilder ({
     ./patches/0003-ASoC-codecs-add-TFA9872-and-TFA9874-support.patch
     ./patches/0004-drm-panel-update-AMB655UV01-command-sequence.patch
     ./patches/0005-power-supply-qcom-smbx-add-pm8150b-smb5.patch
-    ./patches/0007-drm-msm-dpu-instrument-inherited-handoff.patch
-    ./patches/0008-drm-msm-dsi-instrument-pll-handoff.patch
-    ./patches/0009-drm-msm-preserve-mdss-handoff-state.patch
-    ./patches/0010-drm-msm-dsi-bracket-pll-clock-registration.patch
-    ./patches/0011-drm-msm-dsi-preserve-inherited-pll-bias.patch
-    ./patches/0012-drm-msm-dsi-preserve-pll-bias-during-state-save.patch
-    ./patches/0013-drm-msm-dsi-bracket-vco-prepare-unprepare.patch
-    ./patches/0014-drm-msm-dsi-preserve-provider-balance-unprepare.patch
-    ./patches/0015-drm-msm-dpu-map-inherited-framebuffer.patch
-    ./patches/0016-arm64-dts-qcom-match-inherited-framebuffer-stride.patch
-    ./patches/0017-video-simplefb-clear-inherited-framebuffer.patch
-    ./patches/0018-drm-msm-dpu-wait-inherited-frame-boundary.patch
-    ./patches/0019-drm-msm-defer-mdss-reset-on-stopped-handoff.patch
+    ./patches/0007-drm-msm-preserve-command-mode-handoff.patch
+    ./patches/0008-arm64-dts-qcom-disable-displayport.patch
+    ./patches/0009-arm64-dts-qcom-match-inherited-framebuffer-stride.patch
+    ./patches/0012-dt-bindings-display-msm-add-disable-ubwc-scanout.patch
+    ./patches/0013-drm-msm-disable-ubwc-scanout-on-instantnoodle.patch
   ]
   ++ lib.optional dockedDataHost ./patches/0006-arm64-dts-qcom-instantnoodle-docked-data-host.patch;
 

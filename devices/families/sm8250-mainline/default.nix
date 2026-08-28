@@ -157,6 +157,7 @@ in
     "clk_ignore_unused"
     "loop.max_part=7"
     "lpm_levels.sleep_disabled=1"
+    "msm.handoff_preserve=1"
     "pd_ignore_unused"
     "reboot=panic_warm"
     "regulator_ignore_unused"
