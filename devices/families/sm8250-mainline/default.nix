@@ -1,0 +1,178 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  useCcache = pkgs ? kernelCcacheStdenv;
+  kernelBuilder =
+    if useCcache then
+      pkgs.mobile-nixos.kernel-builder.override {
+        stdenv = pkgs.kernelCcacheStdenv;
+      }
+    else
+      pkgs.mobile-nixos.kernel-builder;
+  kernelPackage = pkgs.callPackage ./kernel {
+    dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
+    inherit kernelBuilder useCcache;
+  };
+in
+{
+  mobile.hardware.soc = "qualcomm-sm8250";
+
+  mobile.boot.stage-1 = {
+    compression = "xz";
+    kernel = {
+      package = kernelPackage;
+      modular = true;
+      modules = [
+        # qcom_pon populates the PMIC power-key/resin children. Stage 2 has no
+        # module tree, so load the parent while the stage-1 closure is mounted.
+        "qcom_pon"
+        "phy_qcom_qmp_pcie"
+
+        # QCA6390 shared power sequencing, QRTR-over-MHI transport, PCIe,
+        # Wi-Fi, and Bluetooth must bind in dependency order while the stage-1
+        # closure is still mounted; stage 2 deliberately has no module tree.
+        "pwrseq_qcom_wcn"
+        "pci_pwrctrl_pwrseq"
+        "qrtr_mhi"
+        "ath11k_pci"
+        "hci_uart"
+
+        "fsa4480"
+        "i2c_qcom_geni"
+        "phy_qcom_qmp_combo"
+        "phy_qcom_qmp_ufs"
+        "phy_qcom_snps_femto_v2"
+        "qcom_pmic_tcpm"
+        "qcom_smbx"
+        "qcom_refgen_regulator"
+        "qcom_usb_vbus_regulator"
+        # Stage 2 intentionally has no kernel module tree. Preload UAS so a
+        # docked USB 3 SSD can bind after switch-root; bulk-only usb-storage is
+        # built in and remains the enclosure fallback.
+        "uas"
+        "s6sy761"
+        "tfa9872"
+        "ufs_qcom"
+      ];
+    };
+    bootConfig.storage.internal = "/dev/disk/by-path/platform-1d84000.ufshc";
+  };
+
+  # This kernel keeps the firewall and bridge stacks modular. Mobile NixOS'
+  # generic structured configuration currently promotes these options to
+  # built-ins as a workaround for non-modular kernels; preserve the coherent
+  # upstream module graph instead.
+  mobile.kernel.structuredConfig = [
+    (
+      helpers: with helpers; {
+        BACKLIGHT_CLASS_DEVICE = lib.mkForce yes;
+        BRIDGE = lib.mkForce module;
+        BRIDGE_NETFILTER = lib.mkForce module;
+        CEC_CORE = lib.mkForce yes;
+        CHARGER_QCOM_SMB2 = module;
+        CPU_IDLE = yes;
+        CPU_IDLE_GOV_LADDER = yes;
+        CPU_IDLE_GOV_MENU = yes;
+        DT_IDLE_GENPD = yes;
+        DT_IDLE_STATES = yes;
+        ARM_PSCI_CPUIDLE = yes;
+        ARM_PSCI_CPUIDLE_DOMAIN = yes;
+        DRM = lib.mkForce yes;
+        DRM_CLIENT_LIB = lib.mkForce yes;
+        DRM_CLIENT_SELECTION = lib.mkForce yes;
+        DRM_DISPLAY_DP_AUX_BUS = lib.mkForce yes;
+        DRM_DISPLAY_HELPER = lib.mkForce yes;
+        DRM_EXEC = lib.mkForce yes;
+        DRM_GPUVM = lib.mkForce yes;
+        DRM_KMS_HELPER = lib.mkForce yes;
+        DRM_MSM = lib.mkForce yes;
+        DRM_PANEL_SAMSUNG_AMB655UV01 = lib.mkForce yes;
+        DRM_PANEL_ORIENTATION_QUIRKS = lib.mkForce yes;
+        DRM_SCHED = lib.mkForce yes;
+        IP6_NF_IPTABLES = lib.mkForce module;
+        # Unavailable with Linux 7.1's non-legacy xtables dependency graph.
+        IP6_NF_RAW = lib.mkForce no;
+        MEDIA_TUNER = lib.mkForce yes;
+        NETFILTER_XT_MATCH_HASHLIMIT = lib.mkForce module;
+        NETFILTER_XT_MATCH_PHYSDEV = lib.mkForce module;
+        NETFILTER_XT_MATCH_SOCKET = lib.mkForce module;
+        NFT_BRIDGE_META = lib.mkForce module;
+        NFT_BRIDGE_REJECT = lib.mkForce module;
+        NFT_REJECT = lib.mkForce module;
+        NFT_REJECT_IPV4 = lib.mkForce module;
+        NFT_REJECT_IPV6 = lib.mkForce module;
+        NFT_REJECT_NETDEV = lib.mkForce module;
+        NFT_SOCKET = lib.mkForce module;
+        NFT_TPROXY = lib.mkForce module;
+        NF_TABLES_BRIDGE = lib.mkForce module;
+        NF_TPROXY_IPV6 = lib.mkForce module;
+        # Linux 7.1 makes PREEMPT_VOLUNTARY unavailable on arm64 because
+        # ARCH_HAS_PREEMPT_LAZY is selected. Use the low-latency successor.
+        PREEMPT_LAZY = yes;
+        PREEMPT_VOLUNTARY = lib.mkForce no;
+        QCOM_LLCC = lib.mkForce yes;
+        QCOM_MDT_LOADER = lib.mkForce yes;
+        QCOM_OCMEM = lib.mkForce yes;
+        QCOM_UBWC_CONFIG = lib.mkForce yes;
+        SND_SOC_HDMI_CODEC = lib.mkForce yes;
+        SND_SOC_TFA9872 = module;
+        TOUCHSCREEN_S6SY761 = module;
+        # Docked builder mode uses USB 3 SSD enclosures. Keep bulk-only
+        # usb-storage as a fallback while enabling queued UAS transport.
+        USB_UAS = module;
+      }
+    )
+  ];
+
+  hardware.enableRedistributableFirmware = true;
+
+  mobile.system.type = "android";
+  mobile.system.android = {
+    ab_partitions = true;
+    bootimg = {
+      dtb = "${kernelPackage}/dtbs/qcom/sm8250-oneplus-instantnoodle.dtb";
+      dtb_offset = "0x0000000001f00000";
+      header_version = "2";
+      flash = {
+        offset_base = "0x00000000";
+        offset_kernel = "0x00008000";
+        offset_ramdisk = "0x01000000";
+        offset_second = "0x00000000";
+        offset_tags = "0x00000100";
+        pagesize = "4096";
+      };
+    };
+  };
+
+  boot.kernelParams = [
+    "androidboot.hardware=qcom"
+    "androidboot.memcg=1"
+    "androidboot.usbcontroller=a600000.dwc3"
+    "cgroup.memory=nokmem,nosocket"
+    "clk_ignore_unused"
+    "loop.max_part=7"
+    "lpm_levels.sleep_disabled=1"
+    "msm.handoff_preserve=1"
+    "pd_ignore_unused"
+    "reboot=panic_warm"
+    "regulator_ignore_unused"
+    "service_locator.enable=1"
+    "swiotlb=2048"
+  ];
+
+  mobile.usb = {
+    mode = "gadgetfs";
+    idVendor = "18D1";
+    idProduct = "D001";
+    gadgetfs.functions = {
+      adb = "ffs.adb";
+      mass_storage = "mass_storage.0";
+      rndis = "rndis.usb0";
+    };
+  };
+}

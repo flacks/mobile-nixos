@@ -1,9 +1,10 @@
-{ stdenv
-, fetchFromGitHub
-, libconfig
-, libusbgx
-, cmake
-, pkg-config
+{
+  stdenv,
+  fetchFromGitHub,
+  libconfig,
+  libusbgx,
+  cmake,
+  pkg-config,
 }:
 
 stdenv.mkDerivation rec {
@@ -13,6 +14,7 @@ stdenv.mkDerivation rec {
     cmake
     pkg-config
   ];
+  cmakeFlags = [ "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" ];
   buildInputs = [
     libconfig
     libusbgx

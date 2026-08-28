@@ -18,7 +18,7 @@ let
     inherit cmdline;
     inherit (config.mobile.outputs) initrd;
     name = "mobile-nixos_${device.name}_${bootimg.name}";
-    kernel = "${kernelPackage}/${kernelPackage.file}";
+    kernel = "${kernelPackage}/${if kernelPackage ? file then kernelPackage.file else kernelPackage.target}";
     inherit (config.mobile.system.android) appendDTB;
   };
 
@@ -154,6 +154,27 @@ in
           internal = true;
         };
 
+        dtb = lib.mkOption {
+          type = types.nullOr (types.oneOf [ types.path types.str ]);
+          default = null;
+          description = "Path to a flattened device tree to pass as --dtb to mkbootimg.";
+          internal = true;
+        };
+
+        dtb_offset = lib.mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Device tree load offset for Android boot image header version 2.";
+          internal = true;
+        };
+
+        header_version = lib.mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          description = "Android boot image header version.";
+          internal = true;
+        };
+
         flash = lib.attrsets.genAttrs [
           "offset_base"
           "offset_kernel"
@@ -220,6 +241,8 @@ in
       ];
 
       mobile.documentation.systemTypeFargment = ./. + "/device-notes.${flashingMethod}.adoc.erb";
+
+      hardware.deviceTree.enable = false;
 
       assertions = [
         {

@@ -1,0 +1,60 @@
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+index 4d7281d..4fb5830 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -942,2 +942,6 @@
+ 
++&mdss_mdp {
++	qcom,disable-ubwc-scanout;
++};
++
+ &mdss_dp {
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index 3c315d5..36565b6 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -11,2 +11,3 @@
+ #include <linux/dma-buf.h>
++#include <linux/of.h>
+ 
+@@ -87,2 +88,3 @@ struct dpu_plane {
+ 	bool is_rt_pipe;
++	bool disable_ubwc;
+ 	const struct dpu_mdss_cfg *catalog;
+@@ -96,2 +98,7 @@ static const uint64_t supported_format_modifiers[] = {
+ 
++static const u64 linear_format_modifiers[] = {
++	DRM_FORMAT_MOD_LINEAR,
++	DRM_FORMAT_MOD_INVALID
++};
++
+ #define to_dpu_plane(x) container_of(x, struct dpu_plane, base)
+@@ -1789,2 +1796,5 @@ static bool dpu_plane_format_mod_supported(struct drm_plane *plane,
+ 
++	if (to_dpu_plane(plane)->disable_ubwc)
++		return false;
++
+ 	if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED && !has_no_ubwc)
+@@ -1833,2 +1843,3 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
+ 	struct dpu_kms *kms = to_dpu_kms(priv->kms);
++	const u64 *format_modifiers = supported_format_modifiers;
+ 	uint32_t supported_rotations;
+@@ -1836,2 +1847,6 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
+ 
++	if (of_property_read_bool(kms->pdev->dev.of_node,
++				  "qcom,disable-ubwc-scanout"))
++		format_modifiers = linear_format_modifiers;
++
+ 	pdpu = drmm_universal_plane_alloc(dev, struct dpu_plane, base,
+@@ -1839,3 +1854,3 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
+ 				format_list, num_formats,
+-				supported_format_modifiers, type, NULL);
++				format_modifiers, type, NULL);
+ 	if (IS_ERR(pdpu))
+@@ -1844,5 +1859,6 @@ static struct drm_plane *dpu_plane_init_common(struct drm_device *dev,
+ 	/* cache local stuff for later */
+ 	plane = &pdpu->base;
+ 	pdpu->pipe = pipe;
++	pdpu->disable_ubwc = format_modifiers == linear_format_modifiers;
+ 
+ 	pdpu->catalog = kms->catalog;
