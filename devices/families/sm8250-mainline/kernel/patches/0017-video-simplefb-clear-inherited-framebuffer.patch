@@ -1,0 +1,51 @@
+diff --git a/drivers/video/fbdev/simplefb.c b/drivers/video/fbdev/simplefb.c
+index 60e5dce..ef76757 100644
+--- a/drivers/video/fbdev/simplefb.c
++++ b/drivers/video/fbdev/simplefb.c
+@@ -125,6 +125,11 @@ static const struct fb_ops simplefb_ops = {
+ 
+ static struct simplefb_format simplefb_formats[] = SIMPLEFB_FORMATS;
+ 
++static bool clear_on_init;
++module_param(clear_on_init, bool, 0600);
++MODULE_PARM_DESC(clear_on_init,
++		 "Clear visible framebuffer after acquiring ownership");
++
+ struct simplefb_params {
+ 	u32 width;
+ 	u32 height;
+@@ -532,6 +537,7 @@ static int simplefb_attach_genpds(struct simplefb_par *par,
+ static int simplefb_probe(struct platform_device *pdev)
+ {
+ 	int ret;
++	u64 visible_size;
+ 	struct simplefb_params params;
+ 	struct fb_info *info;
+ 	struct simplefb_par *par;
+@@ -605,6 +611,7 @@ static int simplefb_probe(struct platform_device *pdev)
+ 		ret = -ENOMEM;
+ 		goto error_fb_release;
+ 	}
++
+ 	info->pseudo_palette = par->palette;
+ 
+ 	ret = simplefb_clocks_get(par, pdev);
+@@ -637,6 +644,18 @@ static int simplefb_probe(struct platform_device *pdev)
+ 		dev_err(&pdev->dev, "Unable to acquire aperture: %d\n", ret);
+ 		goto error_genpds;
+ 	}
++
++	if (clear_on_init) {
++		visible_size = (u64)info->fix.line_length * info->var.yres;
++		if (visible_size > info->fix.smem_len) {
++			ret = -EINVAL;
++			goto error_genpds;
++		}
++		memset_io(info->screen_base, 0, visible_size);
++		wmb(); /* Ensure the clear reaches scanout before fbcon starts. */
++		dev_info(&pdev->dev, "cleared %#llx visible framebuffer bytes\n",
++			 visible_size);
++	}
+ 	ret = register_framebuffer(info);
+ 	if (ret < 0) {
+ 		dev_err(&pdev->dev, "Unable to register simplefb: %d\n", ret);

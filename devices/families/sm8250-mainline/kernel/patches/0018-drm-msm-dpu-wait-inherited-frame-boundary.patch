@@ -1,0 +1,67 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index d36161a..898e88d 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -12,6 +12,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/dma-buf.h>
+ #include <linux/iommu.h>
++#include <linux/iopoll.h>
+ #include <linux/of_irq.h>
+ #include <linux/pm_opp.h>
+ 
+@@ -111,6 +112,46 @@ static u32 dpu_handoff_read_block(struct dpu_kms *dpu_kms, u32 base,
+ 	return dpu_handoff_read(dpu_kms, base, offset);
+ }
+ 
++static void dpu_handoff_wait_frame_boundary(struct dpu_kms *dpu_kms)
++{
++	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
++	unsigned int i;
++
++	if (!msm_handoff_preserve || !cat)
++		return;
++
++	for (i = 0; i < cat->intf_count; i++) {
++		const struct dpu_intf_cfg *intf = &cat->intf[i];
++		void __iomem *line_addr;
++		u32 autorefresh, line, start;
++		int ret = 0;
++
++		if (intf->type != INTF_DSI ||
++		    intf->len < HANDOFF_INTF_AUTOREFRESH_CONFIG ||
++		    intf->len - HANDOFF_INTF_AUTOREFRESH_CONFIG < sizeof(u32))
++			continue;
++
++		autorefresh = dpu_handoff_read_block(dpu_kms, intf->base,
++						     intf->len,
++						     HANDOFF_INTF_AUTOREFRESH_CONFIG);
++		if (!(autorefresh & BIT(31)))
++			continue;
++
++		line_addr = dpu_kms->mmio + intf->base +
++			HANDOFF_INTF_TEAR_LINE_COUNT;
++		start = readl_relaxed(line_addr);
++		line = start;
++		if (start)
++			ret = readl_poll_timeout_atomic(line_addr, line,
++							line < start, 2, 20000);
++
++		dev_info(&dpu_kms->pdev->dev,
++			 "DPU_HANDOFF: frame boundary INTF%u start=%#x end=%#x ret=%d\n",
++			 intf->id, start, line, ret);
++		return;
++	}
++}
++
+ static void dpu_handoff_dump(struct dpu_kms *dpu_kms, const char *stage)
+ {
+ 	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
+@@ -1394,6 +1435,7 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
+ 		goto err_pm_put;
+ 	}
+ 	dpu_handoff_dump(dpu_kms, "pre_mmu");
++	dpu_handoff_wait_frame_boundary(dpu_kms);
+ 
+ 	/*
+ 	 * Now we need to read the HW catalog and initialize resources such as

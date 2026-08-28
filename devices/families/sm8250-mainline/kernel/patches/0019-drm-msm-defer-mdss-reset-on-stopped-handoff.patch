@@ -1,0 +1,103 @@
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 898e88d..f6621af 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -112,13 +112,13 @@ static u32 dpu_handoff_read_block(struct dpu_kms *dpu_kms, u32 base,
+ 	return dpu_handoff_read(dpu_kms, base, offset);
+ }
+ 
+-static void dpu_handoff_wait_frame_boundary(struct dpu_kms *dpu_kms)
++static int dpu_handoff_wait_frame_boundary(struct dpu_kms *dpu_kms)
+ {
+ 	const struct dpu_mdss_cfg *cat = dpu_kms->catalog;
+ 	unsigned int i;
+ 
+ 	if (!msm_handoff_preserve || !cat)
+-		return;
++		return 0;
+ 
+ 	for (i = 0; i < cat->intf_count; i++) {
+ 		const struct dpu_intf_cfg *intf = &cat->intf[i];
+@@ -148,8 +148,10 @@ static void dpu_handoff_wait_frame_boundary(struct dpu_kms *dpu_kms)
+ 		dev_info(&dpu_kms->pdev->dev,
+ 			 "DPU_HANDOFF: frame boundary INTF%u start=%#x end=%#x ret=%d\n",
+ 			 intf->id, start, line, ret);
+-		return;
++		return ret;
+ 	}
++
++	return 0;
+ }
+ 
+ static void dpu_handoff_dump(struct dpu_kms *dpu_kms, const char *stage)
+@@ -1435,7 +1437,16 @@ static int dpu_kms_hw_init(struct msm_kms *kms)
+ 		goto err_pm_put;
+ 	}
+ 	dpu_handoff_dump(dpu_kms, "pre_mmu");
+-	dpu_handoff_wait_frame_boundary(dpu_kms);
++	rc = dpu_handoff_wait_frame_boundary(dpu_kms);
++	if (rc) {
++		rc = msm_mdss_reset(dpu_kms->dev->dev->parent);
++		if (rc) {
++			DPU_ERROR("deferred MDSS reset failed: %d\n", rc);
++			goto err_pm_put;
++		}
++		dev_info(&dpu_kms->pdev->dev,
++			 "DPU_HANDOFF: deferred MDSS reset after stopped inherited frame\n");
++	}
+ 
+ 	/*
+ 	 * Now we need to read the HW catalog and initialize resources such as
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index dde5e8a..327b9d1 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -38,6 +38,7 @@ extern struct fault_attr fail_gem_alloc;
+ extern struct fault_attr fail_gem_iova;
+ extern bool msm_handoff_debug;
+ extern bool msm_handoff_preserve;
++int msm_mdss_reset(struct device *dev);
+ 
+ struct drm_fb_helper;
+ struct drm_fb_helper_surface_size;
+diff --git a/drivers/gpu/drm/msm/msm_mdss.c b/drivers/gpu/drm/msm/msm_mdss.c
+index 84e2bcc..a40042f 100644
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -319,9 +319,10 @@ static void msm_mdss_destroy(struct msm_mdss *msm_mdss)
+ 	irq_set_chained_handler_and_data(irq, NULL, NULL);
+ }
+ 
+-static int msm_mdss_reset(struct device *dev)
++int msm_mdss_reset(struct device *dev)
+ {
+ 	struct reset_control *reset;
++	int ret;
+ 
+ 	reset = reset_control_get_optional_exclusive(dev, NULL);
+ 	if (!reset) {
+@@ -332,17 +333,21 @@ static int msm_mdss_reset(struct device *dev)
+ 				     "failed to acquire mdss reset\n");
+ 	}
+ 
+-	reset_control_assert(reset);
++	ret = reset_control_assert(reset);
++	if (ret)
++		goto out_put;
++
+ 	/*
+ 	 * Tests indicate that reset has to be held for some period of time,
+ 	 * make it one frame in a typical system
+ 	 */
+ 	msleep(20);
+-	reset_control_deassert(reset);
++	ret = reset_control_deassert(reset);
+ 
++out_put:
+ 	reset_control_put(reset);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ /*

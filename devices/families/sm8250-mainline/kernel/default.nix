@@ -33,6 +33,11 @@ kernelBuilder ({
     ./patches/0012-drm-msm-dsi-preserve-pll-bias-during-state-save.patch
     ./patches/0013-drm-msm-dsi-bracket-vco-prepare-unprepare.patch
     ./patches/0014-drm-msm-dsi-preserve-provider-balance-unprepare.patch
+    ./patches/0015-drm-msm-dpu-map-inherited-framebuffer.patch
+    ./patches/0016-arm64-dts-qcom-match-inherited-framebuffer-stride.patch
+    ./patches/0017-video-simplefb-clear-inherited-framebuffer.patch
+    ./patches/0018-drm-msm-dpu-wait-inherited-frame-boundary.patch
+    ./patches/0019-drm-msm-defer-mdss-reset-on-stopped-handoff.patch
   ]
   ++ lib.optional dockedDataHost ./patches/0006-arm64-dts-qcom-instantnoodle-docked-data-host.patch;
 
