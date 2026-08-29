@@ -22,7 +22,7 @@ fi
 require_literal 'owner = "gregkh";' "$default_nix"
 require_literal 'repo = "linux";' "$default_nix"
 
-mapfile -t declared_patches < <(sed -nE 's|^[[:space:]]*\./(patches/[0-9]{4}-[^[:space:]]+\.patch)[[:space:]]*$|\1|p' "$default_nix")
+mapfile -t declared_patches < <(sed -nE 's|^.*\./(patches/[0-9]{4}-[^[:space:];]+\.patch).*$|\1|p' "$default_nix")
 ((${#declared_patches[@]} > 0)) || fail 'no ordered local patch list declared'
 mapfile -t sorted_patches < <(printf '%s\n' "${declared_patches[@]}" | LC_ALL=C sort)
 [[ "${declared_patches[*]}" == "${sorted_patches[*]}" ]] || fail 'local patches are not declared in numeric order'
@@ -49,12 +49,12 @@ require_literal 'panel-samsung-amb655uv01' "$combined"
 require_literal 'samsung,s6sy761' "$combined"
 require_literal 'nxp,tfa9874' "$combined"
 
-smb5_patch="$patch_dir/0005-power-supply-qcom-smbx-add-pm8150b-smb5.patch"
+smb5_patch="$patch_dir/0004-power-supply-qcom-smbx-add-pm8150b-smb5.patch"
 [[ -f "$smb5_patch" ]] || fail 'explicit PM8150B SMB5 backport patch missing'
 require_literal 'qcom,pm8150b-charger' "$smb5_patch"
 require_literal 'int (*init)(struct power_supply *psy);' "$smb5_patch"
 for rel in "${declared_patches[@]}"; do
-  [[ $rel == 'patches/0005-power-supply-qcom-smbx-add-pm8150b-smb5.patch' ]] && continue
+  [[ $rel == 'patches/0004-power-supply-qcom-smbx-add-pm8150b-smb5.patch' ]] && continue
   if grep -Fq -- 'qcom_smbx' "$kernel_dir/$rel"; then
     fail "charger code escaped explicit SMB5 backport patch: $rel"
   fi
@@ -64,8 +64,8 @@ for required_config in \
   'CONFIG_PREEMPT_LAZY=y' \
   'CONFIG_SCSI_UFS_QCOM=m' \
   'CONFIG_PHY_QCOM_QMP_UFS=m' \
-  'CONFIG_DRM_MSM=m' \
-  'CONFIG_DRM_PANEL_SAMSUNG_AMB655UV01=m' \
+  'CONFIG_DRM_MSM=y' \
+  'CONFIG_DRM_PANEL_SAMSUNG_AMB655UV01=y' \
   'CONFIG_TOUCHSCREEN_S6SY761=m' \
   'CONFIG_USB_CONFIGFS_F_FS=y' \
   'CONFIG_USB_CONFIGFS_RNDIS=y' \

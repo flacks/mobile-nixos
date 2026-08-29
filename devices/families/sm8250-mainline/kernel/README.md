@@ -1,8 +1,10 @@
 # OnePlus 8 (instantnoodle) Linux 7.1 baseline
 
 This package pins the Linux stable `v7.1.9` commit
-`ffc82ed665314ccf141abc4710830f3f424d98ea` and applies only the numbered
-local patches in `patches/`.
+`ffc82ed665314ccf141abc4710830f3f424d98ea` and applies seven numbered local
+patches from `patches/`. The numbered series is consolidated by subsystem:
+device tree, panel, audio codec, charger, optional dock mode, command-mode
+handoff, and linear-only scanout.
 
 ## Patch derivation
 
@@ -41,18 +43,17 @@ The device-scoped structured configuration marks `IP6_NF_RAW` and
 `PREEMPT_VOLUNTARY` off so the generic Mobile NixOS validator does not demand
 symbols unavailable under this Linux 7.1 dependency graph. Critical
 UFS/QMP, MSM DRM/DPU/DSI and panel, S6SY761, USB configfs FunctionFS/RNDIS,
-QCA6390/ATH11K, BQ27411, PMIC Type-C, TFA9874, and suspend options remain
-present in the normalized config.
+QCA6390/ATH11K, BQ27411, PM8150B SMB5, PMIC Type-C, TFA9874, and suspend
+options remain present in the normalized config.
 
 ## Deferred stacks
 
 These are intentionally outside the accepted boot baseline and must arrive as
 separate reviewable changes:
 
-- PM8150B/SMB5 charger support and battery limits (including its prerequisite
-  fixes); no SMB5 code is in this stack;
 - camera (IMX471/eeprom), NFC, and modem endpoint support;
-- additional sensors, haptics, rear cameras, and charge-threshold policy;
+- additional sensors, haptics, rear cameras, and the 80% charge-threshold
+  policy;
 - any further audio adaptation not required to compile the retained DTS and
   codec path.
 

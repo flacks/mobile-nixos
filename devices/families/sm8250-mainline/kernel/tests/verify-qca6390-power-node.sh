@@ -2,7 +2,7 @@
 set -euo pipefail
 
 kernel_dir=${1:-$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
-dts_patch="$kernel_dir/patches/0001-arm64-dts-qcom-add-minimal-OnePlus-8-support.patch"
+dts_patch="$kernel_dir/patches/0001-arm64-dts-qcom-add-OnePlus-8-support.patch"
 
 python3 - "$dts_patch" <<'PY'
 import pathlib

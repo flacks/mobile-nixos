@@ -2,7 +2,7 @@
 set -euo pipefail
 
 kernel_dir=${1:-$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
-patch_file="$kernel_dir/patches/0005-power-supply-qcom-smbx-add-pm8150b-smb5.patch"
+patch_file="$kernel_dir/patches/0004-power-supply-qcom-smbx-add-pm8150b-smb5.patch"
 
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
 [[ -f "$patch_file" ]] || fail "missing SMB5 patch: $patch_file"

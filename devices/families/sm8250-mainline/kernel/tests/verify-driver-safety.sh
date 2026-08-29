@@ -3,7 +3,6 @@ set -euo pipefail
 
 kernel_dir=${1:-$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
 panel_base="$kernel_dir/patches/0002-drm-panel-add-Samsung-AMB655UV01-support.patch"
-panel_update="$kernel_dir/patches/0004-drm-panel-update-AMB655UV01-command-sequence.patch"
 audio="$kernel_dir/patches/0003-ASoC-codecs-add-TFA9872-and-TFA9874-support.patch"
 
 tmp=$(mktemp -d)
@@ -27,8 +26,6 @@ for line in section.splitlines():
         lines.append(line[1:])
 pathlib.Path(sys.argv[2]).write_text("\n".join(lines) + "\n")
 PY
-patch -d "$tmp" -p1 --fuzz=0 < "$panel_update" >/dev/null
-
 require_literal() {
   local needle=$1 file=$2
   grep -Fq -- "$needle" "$file" || {

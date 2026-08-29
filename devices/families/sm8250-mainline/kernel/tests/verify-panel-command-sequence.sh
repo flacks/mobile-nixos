@@ -3,8 +3,8 @@ set -euo pipefail
 
 kernel_dir=${1:-$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)}
 default_nix="$kernel_dir/default.nix"
-patch="$kernel_dir/patches/0004-drm-panel-update-AMB655UV01-command-sequence.patch"
-expected_sha=7194c21c1cde1c342173fe3e5672f447bba885ec2a46b062e5b938dacd620e9c
+patch="$kernel_dir/patches/0002-drm-panel-add-Samsung-AMB655UV01-support.patch"
+expected_sha=a143fce1cdd0b9744fabe6b4fe3421d670cc8587e68436b546d29839635e424e
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -16,7 +16,7 @@ actual_sha=$(sha256sum "$patch" | cut -d' ' -f1)
 [[ "$actual_sha" == "$expected_sha" ]] ||
   fail "panel patch identity mismatch: expected $expected_sha, got $actual_sha"
 
-grep -Fq -- './patches/0004-drm-panel-update-AMB655UV01-command-sequence.patch' "$default_nix" ||
+grep -Fq -- './patches/0002-drm-panel-add-Samsung-AMB655UV01-support.patch' "$default_nix" ||
   fail 'kernel package does not declare the physically accepted panel patch'
 
 for marker in \
