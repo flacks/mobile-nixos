@@ -30,7 +30,6 @@ kernelBuilder (
     ++ [
       ./patches/0006-drm-msm-preserve-command-mode-handoff.patch
       ./patches/0007-drm-msm-disable-ubwc-scanout-on-instantnoodle.patch
-      ./patches/0008-bus-mhi-host-restore-foxconn-sdx55-firmware.patch
     ];
 
     isCompressed = "gz";
