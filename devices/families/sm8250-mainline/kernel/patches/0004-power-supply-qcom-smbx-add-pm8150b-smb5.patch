@@ -239,12 +239,15 @@ index bf2e2ccc4..91654d911 100644
  
  #define BATTERY_CHARGER_STATUS_4			0x0A
  #define CHARGE_CURRENT_POST_JEITA_MASK			GENMASK(7, 0)
-@@ -59,6 +80,9 @@
+@@ -59,6 +80,12 @@
  #define CHARGING_ENABLE_CMD				0x42
  #define CHARGING_ENABLE_CMD_BIT				BIT(0)
  
 +#define CHARGE_CONTROL_START_PROP	"qcom,charge-control-start-threshold"
 +#define CHARGE_CONTROL_END_PROP		"qcom,charge-control-end-threshold"
++
++#define CHGR_ADC_TERM_CFG				0x6C
++#define TERM_BASED_ON_SAMPLE_CNT_BIT			BIT(0)
 +
  #define CHGR_CFG2					0x51
  #define CHG_EN_SRC_BIT					BIT(7)
@@ -1314,7 +1317,7 @@ index bf2e2ccc4..91654d911 100644
  static const struct power_supply_desc smb_psy_desc = {
  	.name = "pmi8998_charger",
  	.type = POWER_SUPPLY_TYPE_USB,
-@@ -784,36 +1494,85 @@ static const struct power_supply_desc smb_psy_desc = {
+@@ -784,36 +1494,89 @@ static const struct power_supply_desc smb_psy_desc = {
  	.get_property = smb_get_property,
  	.set_property = smb_set_property,
  	.property_is_writeable = smb_property_is_writable,
@@ -1354,6 +1357,10 @@ index bf2e2ccc4..91654d911 100644
 +	  .mask = WATCHDOG_TRIGGER_AFP_EN_BIT | WDOG_TIMER_EN_ON_PLUGIN_BIT |
 +		  BARK_WDOG_INT_EN_BIT,
 +	  .val = 0 },
++	/* PM8150B ADC ITERM requires multiple samples, not one conversion. */
++	{ .addr = CHGR_ADC_TERM_CFG,
++	  .mask = TERM_BASED_ON_SAMPLE_CNT_BIT,
++	  .val = TERM_BASED_ON_SAMPLE_CNT_BIT },
 +	/*
 +	 * Enable Automatic Input Current Limit, this will slowly ramp up the current
 +	 * When connected to a wall charger, and automatically stop when it detects
