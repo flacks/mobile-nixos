@@ -44,7 +44,10 @@ The device-scoped structured configuration marks `IP6_NF_RAW` and
 symbols unavailable under this Linux 7.1 dependency graph. Critical
 UFS/QMP, MSM DRM/DPU/DSI and panel, S6SY761, USB configfs FunctionFS/RNDIS,
 QCA6390/ATH11K, BQ27411, PM8150B SMB5, PMIC Type-C, TFA9874, and suspend
-options remain present in the normalized config.
+options remain present in the normalized config. The charger exposes standard
+battery start/end threshold properties on the BQ27411 supply. Instantnoodle
+boots with 75% restart / 80% stop thresholds; userspace may temporarily select
+100% through the same ABI, and reboot restores the bounded board default.
 
 ## Deferred stacks
 
@@ -52,8 +55,7 @@ These are intentionally outside the accepted boot baseline and must arrive as
 separate reviewable changes:
 
 - camera (IMX471/eeprom), NFC, and modem endpoint support;
-- additional sensors, haptics, rear cameras, and the 80% charge-threshold
-  policy;
+- additional sensors, haptics, and rear cameras;
 - any further audio adaptation not required to compile the retained DTS and
   codec path.
 
