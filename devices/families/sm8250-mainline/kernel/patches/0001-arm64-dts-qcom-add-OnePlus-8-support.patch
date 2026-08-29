@@ -325,7 +325,7 @@ index 000000000..4d7281d3a
 +		voltage-min-design-microvolt = <3400000>;
 +		voltage-max-design-microvolt = <4435000>;
 +		constant-charge-voltage-max-microvolt = <4400000>;
-+		constant-charge-current-max-microamp = <1500000>;
++		constant-charge-current-max-microamp = <500000>;
 +	};
 +};
 +
