@@ -3,22 +3,34 @@ class Tasks::SwitchRoot < SingletonTask
     # Resolves symlinks under a given root to get the real name of the file.
     # The returned path is not prefixed with given root either.
     def readlink_rooted(root, filename)
-      # Resolve the full pathname
-      loop do
-        prev_filename = filename
+      filename = File.expand_path(filename, "/")
 
-        if File.symlink?(File.join(root, prev_filename))
-          filename = File.readlink(File.join(root, prev_filename))
+      40.times do
+        components = filename.split("/").reject(&:empty?)
+        resolved = "/"
+        changed = false
 
-          # Relative link? Make absolute.
-          unless filename.match(%r{^/})
-            filename = File.join(File.dirname(prev_filename), filename)
+        components.each_with_index do |component, index|
+          candidate = File.join(resolved, component)
+          rooted_candidate = File.join(root, candidate)
+
+          unless File.symlink?(rooted_candidate)
+            resolved = candidate
+            next
           end
+
+          target = File.readlink(rooted_candidate)
+          remaining = components.drop(index + 1)
+          target = File.join(File.dirname(candidate), target) unless target.match(%r{^/})
+          filename = File.expand_path(File.join(target, *remaining), "/")
+          changed = true
+          break
         end
-        break if prev_filename == filename
+
+        return filename unless changed
       end
 
-      filename
+      raise "Too many symbolic links while resolving #{filename}"
     end
   end
 
