@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 30 Aug 2026 19:30:00 -0400
+Subject: [PATCH] PCI: dwc: avoid cfg0 as the iMSI-RX target
+
+Commit 68ac85fb42cf ("PCI: dwc: Use cfg0_base as iMSI-RX target
+address to support 32-bit MSI devices") assumes that every DWC iMSI-RX
+implementation terminates matching writes before they reach AXI.
+
+That is not true for the SM8250 PCIe2 path used by the embedded SDX55.
+Linux programs the endpoint MSI address to the PCIe2 config aperture at
+0x64100000.  The endpoint's SID 0x1d01 then produces write translation
+faults at that exact IOVA while the BHI vector fires once and every MHI
+vector remains silent.
+
+Do not alias the MSI target to the host's PCIe configuration aperture.
+Fall through to the existing 32-bit coherent allocation path so the
+target is outside the controller's register and configuration windows.
+Keep the current 64-bit allocation fallback unchanged.
+
+This is a target-location fix, not an endpoint-domain mapping.  If an
+MSI write still escapes iMSI-RX, it may fault at the newly allocated
+target and must be diagnosed separately.
+
+This deliberately avoids an identity mapping or fixed-address SMMU
+workaround.
+
+Fixes: 68ac85fb42cf ("PCI: dwc: Use cfg0_base as iMSI-RX target address to support 32-bit MSI devices")
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ drivers/pci/controller/dwc/pcie-designware-host.c | 16 +++-------------
+ 1 file changed, 3 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-designware-host.c b/drivers/pci/controller/dwc/pcie-designware-host.c
+index 4f399d32e0de..2f88f65adca1 100644
+--- a/drivers/pci/controller/dwc/pcie-designware-host.c
++++ b/drivers/pci/controller/dwc/pcie-designware-host.c
+@@ -356,20 +356,10 @@ int dw_pcie_msi_host_init(struct dw_pcie_rp *pp)
+ 	 * order not to miss MSI TLPs from those devices the MSI target
+ 	 * address has to be within the lowest 4GB.
+ 	 *
+-	 * Per DWC databook r6.21a, section 3.10.2.3, the incoming MWr TLP
+-	 * targeting the MSI_CTRL_ADDR is terminated by the iMSI-RX and never
+-	 * appears on the AXI bus. So MSI_CTRL_ADDR address doesn't need to be
+-	 * mapped and can be any memory that doesn't get allocated for the BAR
+-	 * memory. Since most of the platforms provide 32-bit address for
+-	 * 'config' region, try cfg0_base as the first option for the MSI target
+-	 * address if it's a 32-bit address. Otherwise, try 32-bit and 64-bit
+-	 * coherent memory allocation one by one.
++	 * Do not alias the MSI target to a host-controller register or
++	 * configuration window. Try 32-bit and 64-bit coherent memory
++	 * allocation one by one.
+ 	 */
+-	if (!(pp->cfg0_base & GENMASK_ULL(63, 32))) {
+-		pp->msi_data = pp->cfg0_base;
+-		return 0;
+-	}
+-
+ 	ret = dma_set_coherent_mask(dev, DMA_BIT_MASK(32));
+ 	if (!ret)
+ 		msi_vaddr = dmam_alloc_coherent(dev, sizeof(u64), &pp->msi_data,
+-- 
+2.51.0

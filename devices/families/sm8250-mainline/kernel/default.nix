@@ -31,6 +31,7 @@ kernelBuilder (
       ./patches/0006-drm-msm-preserve-command-mode-handoff.patch
       ./patches/0007-drm-msm-disable-ubwc-scanout-on-instantnoodle.patch
       ./patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch
+      ./patches/0009-pci-dwc-avoid-cfg0-imsi-target.patch
     ];
 
     isCompressed = "gz";
