@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+kernel_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+patch="$kernel_dir/patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch"
+loader="$kernel_dir/../modem/mhi-sahara-readonly.c"
+default_nix="$kernel_dir/default.nix"
+
+fail() {
+  printf 'FAIL: %s\n' "$*" >&2
+  exit 1
+}
+
+[[ -f "$patch" ]] || fail "missing scoped embedded-SDX55 SAHARA patch"
+grep -Fq './patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch' "$default_nix" ||
+  fail "embedded-SDX55 patch is not in the SM8250 kernel patch list"
+
+# Chimera and other soldered SM8250 SDX55 endpoints use the Qualcomm
+# subsystem ID. They must not inherit the self-booting Foxconn profile.
+grep -Fq '.name = "embedded-sdx55m"' "$patch" ||
+  fail "missing embedded SDX55 profile"
+grep -Fq '.fw = "qcom/sdx55m/sbl1.mbn"' "$patch" ||
+  fail "embedded profile must BHI-load signed sbl1.mbn"
+grep -Fq 'PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, PCI_VENDOR_ID_QCOM, 0x010c)' "$patch" ||
+  fail "patch does not scope behavior to 17cb:0306/17cb:010c"
+grep -Fq '&mhi_embedded_sdx55_info' "$patch" ||
+  fail "Qualcomm subsystem ID is not mapped to the embedded profile"
+
+# SBL transport required for the host-loaded, flashless modem.
+[[ $(grep -Fc 'MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA"' "$patch" || true) -eq 1 ]] ||
+  fail "expected exactly one SAHARA uplink channel 2"
+[[ $(grep -Fc 'MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA"' "$patch" || true) -eq 1 ]] ||
+  fail "expected exactly one SAHARA downlink channel 3"
+
+# The boot loader may read factory EFS block devices and send their contents
+# to the modem, but must have no host-file persistence or runtime writeback.
+[[ -f "$loader" ]] || fail "missing read-only SAHARA userspace loader"
+for mapping in \
+  '{ 16, "/dev/disk/by-partlabel/mdm1m9kefs1", false }' \
+  '{ 17, "/dev/disk/by-partlabel/mdm1m9kefs2", false }' \
+  '{ 20, "/dev/disk/by-partlabel/mdm1m9kefs3", false }'; do
+  grep -Fq "$mapping" "$loader" || fail "missing direct read-only EFS mapping: $mapping"
+done
+
+grep -Fq 'open(path, O_RDONLY' "$loader" ||
+  fail "loader does not open image sources read-only"
+
+for forbidden in \
+  'O_WRONLY' \
+  'O_CREAT' \
+  'O_TRUNC' \
+  'kernel_write(' \
+  'filp_open(' \
+  'efs_dump_' \
+  'SAHARA_MEMORY_READ_CMD'; do
+  if grep -Fq "$forbidden" "$loader"; then
+    fail "unsafe host persistence/writeback path present: $forbidden"
+  fi
+done
+
+for forbidden in \
+  'MHI_CHANNEL_CONFIG_UL(10, "EFS"' \
+  'MHI_CHANNEL_CONFIG_DL(11, "EFS"'; do
+  if grep -Fq "$forbidden" "$patch"; then
+    fail "unsafe runtime EFS channel present: $forbidden"
+  fi
+done
+
+# The patch must apply to the exact immutable Linux source selected by this
+# Mobile NixOS kernel expression, not an unrelated local checkout.
+if [[ -n ${LINUX_SRC:-} ]]; then
+  [[ -f "$LINUX_SRC/Makefile" ]] || fail "LINUX_SRC is not a Linux source tree"
+  git -C "$LINUX_SRC" apply --check "$patch" ||
+    fail "patch does not apply to exact pinned Linux source"
+fi
+
+printf 'PASS: embedded SDX55 SAHARA boot path is scoped and has no EFS persistence/writeback\n'

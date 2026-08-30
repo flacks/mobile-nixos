@@ -1,0 +1,482 @@
+diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
+index 19c8491..4d14fe4 100644
+--- a/drivers/bus/mhi/host/boot.c
++++ b/drivers/bus/mhi/host/boot.c
+@@ -537,6 +537,22 @@ void mhi_fw_load_handler(struct mhi_controller *mhi_cntrl)
+ 	fw_sz = firmware->size;
+ 
+ skip_req_fw:
++	/*
++	 * Clear stale MHI context base addresses before BHI firmware load.
++	 * On warm reboot the modem retains MMIO register values from the
++	 * previous boot. After BHI loads sbl1.mbn, the modem SBL reads
++	 * CCABAP/ECABAP/CRCBAP to find host ring buffers. Stale IOVAs
++	 * from the previous boot's DMA allocations cause SMMU translation
++	 * faults. Zero these registers so the SBL finds no valid context
++	 * until mhi_init_mmio() programs fresh values.
++	 */
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs, CCABAP_LOWER, 0);
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs, CCABAP_HIGHER, 0);
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs, ECABAP_LOWER, 0);
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs, ECABAP_HIGHER, 0);
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs, CRCBAP_LOWER, 0);
++	mhi_write_reg(mhi_cntrl, mhi_cntrl->regs, CRCBAP_HIGHER, 0);
++
+ 	fw_load_type = mhi_fw_load_type_get(mhi_cntrl);
+ 	if (fw_load_type == MHI_FW_LOAD_BHIE)
+ 		ret = mhi_load_image_bhie(mhi_cntrl, fw_data, size);
+@@ -597,6 +613,26 @@ fw_load_ready_state:
+ 		goto error_ready_state;
+ 	}
+ 
++	/*
++	 * If the device already transitioned to SBL during BHI firmware
++	 * download (before event rings were set up), the EE event was lost.
++	 * Check current EE and manually queue the SBL transition if needed.
++	 */
++	write_lock_irq(&mhi_cntrl->pm_lock);
++	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
++		enum mhi_ee_type current_ee = mhi_get_exec_env(mhi_cntrl);
++
++		if (current_ee == MHI_EE_SBL) {
++			mhi_cntrl->ee = current_ee;
++			write_unlock_irq(&mhi_cntrl->pm_lock);
++			dev_info(dev, "Device already in SBL, queuing transition\n");
++			mhi_queue_state_transition(mhi_cntrl,
++						   DEV_ST_TRANSITION_SBL);
++			return;
++		}
++	}
++	write_unlock_irq(&mhi_cntrl->pm_lock);
++
+ 	dev_info(dev, "Wait for device to enter SBL or Mission mode\n");
+ 	return;
+ 
+diff --git a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
+index 7b0ee5e..a69268a 100644
+--- a/drivers/bus/mhi/host/internal.h
++++ b/drivers/bus/mhi/host/internal.h
+@@ -74,7 +74,8 @@ extern const char * const mhi_ee_str[MHI_EE_MAX];
+ 
+ #define MHI_IN_PBL(ee) (ee == MHI_EE_PBL || ee == MHI_EE_PTHRU || \
+ 			ee == MHI_EE_EDL)
+-#define MHI_POWER_UP_CAPABLE(ee) (MHI_IN_PBL(ee) || ee == MHI_EE_AMSS)
++#define MHI_POWER_UP_CAPABLE(ee) (MHI_IN_PBL(ee) || ee == MHI_EE_AMSS || \
++				  ee == MHI_EE_SBL)
+ #define MHI_FW_LOAD_CAPABLE(ee) (ee == MHI_EE_PBL || ee == MHI_EE_EDL)
+ #define MHI_IN_MISSION_MODE(ee) (ee == MHI_EE_AMSS || ee == MHI_EE_WFW || \
+ 				 ee == MHI_EE_FP)
+@@ -408,6 +409,7 @@ void mhi_uevent_notify(struct mhi_controller *mhi_cntrl, enum mhi_ee_type ee);
+ irqreturn_t mhi_irq_handler(int irq_number, void *dev);
+ irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *dev);
+ irqreturn_t mhi_intvec_handler(int irq_number, void *dev);
++void mhi_poll_event_rings(struct mhi_controller *mhi_cntrl);
+ 
+ int mhi_gen_tre(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
+ 		struct mhi_buf_info *info, enum mhi_flags flags);
+diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
+index 53c0ffe..a27b84d 100644
+--- a/drivers/bus/mhi/host/main.c
++++ b/drivers/bus/mhi/host/main.c
+@@ -478,6 +478,30 @@ irqreturn_t mhi_irq_handler(int irq_number, void *dev)
+ 	return IRQ_HANDLED;
+ }
+ 
++/**
++ * mhi_poll_event_rings - Poll all event rings for pending events
++ * @mhi_cntrl: MHI controller
++ *
++ * MSI workaround: manually check each event ring and schedule its
++ * processing tasklet if events are pending. Use this from a timer
++ * or workqueue when MSI delivery is unreliable.
++ */
++void mhi_poll_event_rings(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_event *mhi_event = mhi_cntrl->mhi_event;
++	int i;
++
++	if (!mhi_cntrl->mhi_ctxt)
++		return;
++
++	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++) {
++		if (mhi_event->offload_ev)
++			continue;
++		mhi_irq_handler(0, mhi_event);
++	}
++}
++EXPORT_SYMBOL_GPL(mhi_poll_event_rings);
++
+ irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
+ {
+ 	struct mhi_controller *mhi_cntrl = priv;
+@@ -1445,10 +1469,18 @@ static int mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
+ 			goto error_init_chan;
+ 	}
+ 
+-	ret = mhi_update_channel_state(mhi_cntrl, mhi_chan,
+-				       MHI_CH_STATE_TYPE_START);
+-	if (ret)
+-		goto error_pm_state;
++	/* Embedded modem SBL does not process command-ring START requests. */
++	if (mhi_cntrl->ee == MHI_EE_SBL &&
++	    (mhi_chan->ee_mask & BIT(MHI_EE_SBL))) {
++		write_lock_irq(&mhi_chan->lock);
++		mhi_chan->ch_state = MHI_CH_STATE_ENABLED;
++		write_unlock_irq(&mhi_chan->lock);
++	} else {
++		ret = mhi_update_channel_state(mhi_cntrl, mhi_chan,
++					       MHI_CH_STATE_TYPE_START);
++		if (ret)
++			goto error_pm_state;
++	}
+ 
+ 	mutex_unlock(&mhi_chan->mutex);
+ 
+diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
+index a738333..68fa29a 100644
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -16,6 +16,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/timer.h>
+ #include <linux/workqueue.h>
++#include "internal.h"
+ 
+ #define MHI_PCI_DEFAULT_BAR_NUM 0
+ 
+@@ -47,6 +48,7 @@
+  *		   of inband wake support (such as sdx24)
+  * @no_m3: M3 not supported
+  * @reset_on_remove: Set true for devices that require SoC during driver removal
++ * @poll_events: Poll event rings when MSI delivery is unreliable
+  */
+ struct mhi_pci_dev_info {
+ 	const struct mhi_controller_config *config;
+@@ -62,6 +64,7 @@ struct mhi_pci_dev_info {
+ 	bool sideband_wake;
+ 	bool no_m3;
+ 	bool reset_on_remove;
++	bool poll_events;
+ };
+ 
+ #define MHI_CHANNEL_CONFIG_UL(ch_num, ch_name, el_count, ev_ring) \
+@@ -313,6 +316,60 @@ static struct mhi_event_config mhi_qcom_sa8775p_events[] = {
+ 	MHI_EVENT_CONFIG_SW_DATA(2, 64),
+ };
+ 
++/* Embedded SDX55 modem: SAHARA (PBL+SBL) + standard modem (AMSS) channels */
++static const struct mhi_channel_config modem_embedded_sdx55_channels[] = {
++	/* SAHARA channels for firmware loading - SBL only, dedicated event ring 1 */
++	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 128, 1),
++	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 128, 1),
++	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
++	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
++	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 0),
++	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 0),
++	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
++	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
++	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 8, 0),
++	MHI_CHANNEL_CONFIG_DL_AUTOQUEUE(21, "IPCR", 8, 0),
++	/* BL channel for SBL bootloader — auto-queue for DL */
++	{
++		.num = 25,
++		.name = "BL",
++		.num_elements = 128,
++		.event_ring = 1,
++		.dir = DMA_FROM_DEVICE,
++		.ee_mask = BIT(MHI_EE_SBL),
++		.pollcfg = 0,
++		.doorbell = MHI_DB_BRST_DISABLE,
++		.lpm_notify = false,
++		.offload_channel = false,
++		.doorbell_mode_switch = false,
++		.auto_queue = true,
++	},
++	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 0),
++	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
++	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
++	MHI_CHANNEL_CONFIG_DL(47, "IP_SW0", 64, 3),
++	MHI_CHANNEL_CONFIG_HW_UL(100, "IP_HW0", 128, 4),
++	MHI_CHANNEL_CONFIG_HW_DL(101, "IP_HW0", 128, 5),
++};
++
++static struct mhi_event_config modem_embedded_sdx55_events[] = {
++	MHI_EVENT_CONFIG_CTRL(0, 64),
++	MHI_EVENT_CONFIG_DATA(1, 256),
++	MHI_EVENT_CONFIG_SW_DATA(2, 64),
++	MHI_EVENT_CONFIG_SW_DATA(3, 64),
++	MHI_EVENT_CONFIG_HW_DATA(4, 1024, 100),
++	MHI_EVENT_CONFIG_HW_DATA(5, 2048, 101),
++};
++
++static const struct mhi_controller_config modem_embedded_sdx55_config = {
++	.max_channels = 128,
++	.timeout_ms = 20000,
++	.num_channels = ARRAY_SIZE(modem_embedded_sdx55_channels),
++	.ch_cfg = modem_embedded_sdx55_channels,
++	.num_events = ARRAY_SIZE(modem_embedded_sdx55_events),
++	.event_cfg = modem_embedded_sdx55_events,
++};
++
+ static const struct mhi_channel_config modem_qcom_v1_mhi_channels[] = {
+ 	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
+ 	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
+@@ -566,6 +623,18 @@ static const struct mhi_pci_dev_info mhi_foxconn_sdx55_info = {
+ 	.sideband_wake = false,
+ };
+ 
++static const struct mhi_pci_dev_info mhi_embedded_sdx55_info = {
++	.name = "embedded-sdx55m",
++	.fw = "qcom/sdx55m/sbl1.mbn",
++	.config = &modem_embedded_sdx55_config,
++	.bar_num = MHI_PCI_DEFAULT_BAR_NUM,
++	.dma_data_width = 32,
++	.mru_default = 32768,
++	.sideband_wake = false,
++	.no_m3 = true,
++	.poll_events = true,
++};
++
+ static const struct mhi_pci_dev_info mhi_foxconn_t99w175_info = {
+ 	.name = "foxconn-t99w175",
+ 	.edl = "qcom/sdx55m/foxconn/prog_firehose_sdx55.mbn",
+@@ -949,7 +1018,7 @@ static const struct pci_device_id mhi_pci_id_table[] = {
+ 	{ PCI_DEVICE(PCI_VENDOR_ID_QCOM, 0x0304),
+ 		.driver_data = (kernel_ulong_t) &mhi_qcom_sdx24_info },
+ 	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, PCI_VENDOR_ID_QCOM, 0x010c),
+-		.driver_data = (kernel_ulong_t) &mhi_foxconn_sdx55_info },
++		.driver_data = (kernel_ulong_t) &mhi_embedded_sdx55_info },
+ 	/* EM919x (sdx55), use the same vid:pid as qcom-sdx55m */
+ 	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, 0x18d7, 0x0200),
+ 		.driver_data = (kernel_ulong_t) &mhi_sierra_em919x_info },
+@@ -1079,6 +1148,9 @@ struct mhi_pci_device {
+ 	struct pci_saved_state *pci_state;
+ 	struct work_struct recovery_work;
+ 	struct timer_list health_check_timer;
++	struct delayed_work poll_work;
++	const struct mhi_pci_dev_info *info;
++	unsigned long poll_count;
+ 	unsigned long status;
+ 	bool reset_on_remove;
+ };
+@@ -1344,6 +1416,39 @@ err_get_chdb:
+ 	return ret;
+ }
+ 
++#define MHI_PCI_POLL_INTERVAL_MS	50
++
++#define MHI_PCI_POLL_STATUS_INTERVAL	100	/* log every 100 polls (~5s at 50ms) */
++
++static void mhi_pci_poll_worker(struct work_struct *work)
++{
++	struct mhi_pci_device *mhi_pdev =
++		container_of(work, struct mhi_pci_device, poll_work.work);
++	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
++	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
++
++	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
++		return;
++
++	mhi_poll_event_rings(mhi_cntrl);
++
++	/* Periodic MMIO status dump for debugging modem crashes */
++	if (++mhi_pdev->poll_count % MHI_PCI_POLL_STATUS_INTERVAL == 0) {
++		u32 mhistatus, bhi_ee;
++
++		mhistatus = readl(mhi_cntrl->regs + MHISTATUS);
++		bhi_ee = mhi_cntrl->bhi ? readl(mhi_cntrl->bhi + BHI_EXECENV) : 0xdead;
++
++		dev_info(&pdev->dev,
++			 "POLL[%lu] MHISTATUS=0x%08x BHI_EE=0x%x ee=%d pm=%x\n",
++			 mhi_pdev->poll_count, mhistatus, bhi_ee,
++			 mhi_cntrl->ee, mhi_cntrl->pm_state);
++	}
++
++	schedule_delayed_work(&mhi_pdev->poll_work,
++			      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
++}
++
+ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ {
+ 	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
+@@ -1361,6 +1466,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ 		return -ENOMEM;
+ 
+ 	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
++	mhi_pdev->info = info;
++	if (info->poll_events)
++		INIT_DELAYED_WORK(&mhi_pdev->poll_work, mhi_pci_poll_worker);
+ 
+ 	if (pdev->is_virtfn && info->vf_config)
+ 		mhi_cntrl_config = info->vf_config;
+@@ -1442,6 +1550,12 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ 	if (!pdev->is_virtfn)
+ 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
+ 
++	if (info->poll_events) {
++		schedule_delayed_work(&mhi_pdev->poll_work,
++				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
++		dev_info(&pdev->dev, "Event ring polling enabled\n");
++	}
++
+ 	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
+ 	if (pci_pme_capable(pdev, PCI_D3hot) && !(info->no_m3)) {
+ 		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
+@@ -1471,6 +1585,8 @@ static void mhi_pci_remove(struct pci_dev *pdev)
+ 	if (!pdev->is_virtfn)
+ 		timer_delete_sync(&mhi_pdev->health_check_timer);
+ 	cancel_work_sync(&mhi_pdev->recovery_work);
++	if (mhi_pdev->info->poll_events)
++		cancel_delayed_work_sync(&mhi_pdev->poll_work);
+ 
+ 	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
+ 		mhi_power_down(mhi_cntrl, true);
+@@ -1502,6 +1618,8 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
+ 
+ 	if (!pdev->is_virtfn)
+ 		timer_delete(&mhi_pdev->health_check_timer);
++	if (mhi_pdev->info->poll_events)
++		cancel_delayed_work_sync(&mhi_pdev->poll_work);
+ 
+ 	/* Clean up MHI state */
+ 	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
+@@ -1548,6 +1666,9 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
+ 	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
+ 	if (!pdev->is_virtfn)
+ 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
++	if (mhi_pdev->info->poll_events)
++		schedule_delayed_work(&mhi_pdev->poll_work,
++				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
+ }
+ 
+ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
+@@ -1616,6 +1737,8 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+ 		timer_delete(&mhi_pdev->health_check_timer);
+ 
+ 	cancel_work_sync(&mhi_pdev->recovery_work);
++	if (mhi_pdev->info->poll_events)
++		cancel_delayed_work_sync(&mhi_pdev->poll_work);
+ 
+ 	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
+ 			mhi_cntrl->ee != MHI_EE_AMSS)
+@@ -1667,6 +1790,9 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+ 	/* Resume health check */
+ 	if (!pdev->is_virtfn)
+ 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
++	if (mhi_pdev->info->poll_events)
++		schedule_delayed_work(&mhi_pdev->poll_work,
++				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
+ 
+ 	/* It can be a remote wakeup (no mhi runtime_get), update access time */
+ 	pm_runtime_mark_last_busy(dev);
+diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
+index f799503..3a063ca 100644
+--- a/drivers/bus/mhi/host/pm.c
++++ b/drivers/bus/mhi/host/pm.c
+@@ -397,6 +397,8 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
+ 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
+ 	enum mhi_ee_type ee = MHI_EE_MAX, current_ee = mhi_cntrl->ee;
+ 	int i, ret;
++	u32 chdb_off, erdb_off;
++	void __iomem *base = mhi_cntrl->regs;
+ 
+ 	dev_dbg(dev, "Processing Mission Mode transition\n");
+ 
+@@ -425,6 +427,39 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
+ 	if (ret)
+ 		return ret;
+ 
++	/*
++	 * Re-read doorbell offsets: during SBL-to-AMSS transition the device
++	 * may change CHDBOFF/ERDBOFF.  Only update doorbell addresses in our
++	 * channel and event ring structs -- do NOT re-write device registers
++	 * (CCABAP, ECABAP, MHICFG, etc.) to avoid disrupting AMSS.
++	 */
++	ret = mhi_read_reg(mhi_cntrl, base, CHDBOFF, &chdb_off);
++	if (ret) {
++		dev_err(dev, "Failed to read CHDBOFF in mission mode: %d\n", ret);
++		read_lock_bh(&mhi_cntrl->pm_lock);
++		goto error_mission_mode;
++	}
++
++	ret = mhi_read_reg(mhi_cntrl, base, ERDBOFF, &erdb_off);
++	if (ret) {
++		dev_err(dev, "Failed to read ERDBOFF in mission mode: %d\n", ret);
++		read_lock_bh(&mhi_cntrl->pm_lock);
++		goto error_mission_mode;
++	}
++
++	dev_info(dev, "Mission mode doorbell offsets: CHDBOFF=0x%x ERDBOFF=0x%x\n",
++		 chdb_off, erdb_off);
++
++	for (i = 0; i < mhi_cntrl->max_chan; i++)
++		mhi_cntrl->mhi_chan[i].tre_ring.db_addr =
++			base + chdb_off + i * sizeof(u64);
++
++	mhi_event = mhi_cntrl->mhi_event;
++	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++)
++		if (!mhi_event->offload_ev)
++			mhi_event->ring.db_addr =
++				base + erdb_off + i * sizeof(u64);
++
+ 	read_lock_bh(&mhi_cntrl->pm_lock);
+ 
+ 	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+@@ -823,7 +858,18 @@ void mhi_pm_st_worker(struct work_struct *work)
+ 		case DEV_ST_TRANSITION_SBL:
+ 			write_lock_irq(&mhi_cntrl->pm_lock);
+ 			mhi_cntrl->ee = MHI_EE_SBL;
++			/*
++			 * Embedded modems stay in SBL until the host
++			 * uploads firmware via SAHARA. Transition PM
++			 * to M0 so SBL channel drivers can call
++			 * mhi_device_get_sync() without timing out.
++			 */
++			if (mhi_cntrl->pm_state == MHI_PM_POR) {
++				mhi_cntrl->dev_state = MHI_STATE_M0;
++				mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0);
++			}
+ 			write_unlock_irq(&mhi_cntrl->pm_lock);
++			wake_up_all(&mhi_cntrl->state_event);
+ 			/*
+ 			 * The MHI devices are only created when the client
+ 			 * device switches its Execution Environment (EE) to
+@@ -847,6 +893,26 @@ void mhi_pm_st_worker(struct work_struct *work)
+ 			break;
+ 		case DEV_ST_TRANSITION_READY:
+ 			mhi_ready_state_transition(mhi_cntrl);
++			/*
++			 * If the device was already in SBL when we powered
++			 * up, mhi_async_power_up queued READY (not PBL),
++			 * so mhi_fw_load_handler was never called. Check
++			 * EE after READY setup completes and queue the SBL
++			 * transition so PM reaches M0 and SBL devices are
++			 * created.
++			 */
++			write_lock_irq(&mhi_cntrl->pm_lock);
++			if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
++				enum mhi_ee_type ee;
++
++				ee = mhi_get_exec_env(mhi_cntrl);
++				write_unlock_irq(&mhi_cntrl->pm_lock);
++				if (ee == MHI_EE_SBL)
++					mhi_queue_state_transition(mhi_cntrl,
++						DEV_ST_TRANSITION_SBL);
++			} else {
++				write_unlock_irq(&mhi_cntrl->pm_lock);
++			}
+ 			break;
+ 		case DEV_ST_TRANSITION_SYS_ERR:
+ 			mhi_pm_sys_error_transition(mhi_cntrl);
+diff --git a/drivers/net/wwan/mhi_wwan_ctrl.c b/drivers/net/wwan/mhi_wwan_ctrl.c
+index fa73861..75625a4 100644
+--- a/drivers/net/wwan/mhi_wwan_ctrl.c
++++ b/drivers/net/wwan/mhi_wwan_ctrl.c
+@@ -263,6 +263,7 @@ static const struct mhi_device_id mhi_wwan_ctrl_match_table[] = {
+ 	{ .chan = "QMI", .driver_data = WWAN_PORT_QMI },
+ 	{ .chan = "DIAG", .driver_data = WWAN_PORT_QCDM },
+ 	{ .chan = "FIREHOSE", .driver_data = WWAN_PORT_FIREHOSE },
++	{ .chan = "SAHARA", .driver_data = WWAN_PORT_FIREHOSE },
+ 	{ .chan = "NMEA", .driver_data = WWAN_PORT_NMEA },
+ 	{},
+ };
