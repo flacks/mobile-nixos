@@ -109,8 +109,10 @@ grep -Fq 'mhi_pci_poll_stop(mhi_pdev); /* freeze fence */' "$patch" ||
   fail "hibernation freeze does not synchronously stop event polling"
 grep -Fq 'mhi_cntrl->embedded_sbl && current_ee == MHI_EE_SBL' "$patch" ||
   fail "SBL power-up capability is not gated by the embedded quirk"
-grep -Fq 'mhi_cntrl->embedded_sbl && mhi_cntrl->ee == MHI_EE_SBL' "$patch" ||
-  fail "SBL channel START bypass is not gated by the embedded quirk"
+if grep -Fq 'Embedded modem SBL does not process command-ring START requests.' "$patch" ||
+  grep -q '^+.*mhi_chan->ch_state = MHI_CH_STATE_ENABLED' "$patch"; then
+  fail "embedded SBL channels must use the normal command-ring START handshake"
+fi
 grep -Fq 'if (mhi_cntrl->embedded_sbl &&' "$patch" ||
   fail "embedded SBL state transitions are not quirk gated"
 grep -Fq 'current_ee = mhi_get_exec_env(mhi_cntrl);' "$patch" ||

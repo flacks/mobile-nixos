@@ -111,29 +111,6 @@ index 53c0ffe..b254411 100644
  irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *priv)
  {
  	struct mhi_controller *mhi_cntrl = priv;
-@@ -1445,10 +1469,18 @@ static int mhi_prepare_channel(struct mhi_controller *mhi_cntrl,
- 			goto error_init_chan;
- 	}
- 
--	ret = mhi_update_channel_state(mhi_cntrl, mhi_chan,
--				       MHI_CH_STATE_TYPE_START);
--	if (ret)
--		goto error_pm_state;
-+	/* Embedded modem SBL does not process command-ring START requests. */
-+	if (mhi_cntrl->embedded_sbl && mhi_cntrl->ee == MHI_EE_SBL &&
-+	    (mhi_chan->ee_mask & BIT(MHI_EE_SBL))) {
-+		write_lock_irq(&mhi_chan->lock);
-+		mhi_chan->ch_state = MHI_CH_STATE_ENABLED;
-+		write_unlock_irq(&mhi_chan->lock);
-+	} else {
-+		ret = mhi_update_channel_state(mhi_cntrl, mhi_chan,
-+					       MHI_CH_STATE_TYPE_START);
-+		if (ret)
-+			goto error_pm_state;
-+	}
- 
- 	mutex_unlock(&mhi_chan->mutex);
- 
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
 index a738333..d1fd417 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
