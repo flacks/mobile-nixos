@@ -57,6 +57,25 @@ grep -Fq 'bool embedded_sbl;' "$patch" ||
   fail "missing controller quirk for embedded SBL behavior"
 grep -Fq '.embedded_sbl = true' "$patch" ||
   fail "embedded SBL quirk is not selected by the scoped PCI profile"
+grep -q '^-static const struct mhi_pci_dev_info mhi_foxconn_sdx55_info' "$patch" ||
+  fail "obsolete unreferenced Foxconn SDX55 profile is not removed"
+if grep -q '^+static const struct mhi_pci_dev_info mhi_foxconn_sdx55_info' "$patch"; then
+  fail "obsolete unreferenced Foxconn SDX55 profile is added"
+fi
+grep -Fq 'if (mhi_cntrl->embedded_sbl) {' "$patch" ||
+  fail "embedded MMIO workarounds are not quirk scoped"
+grep -Fq 'Fence embedded warm-reboot context clearing.' "$patch" ||
+  fail "warm-reboot context clearing is not PM/MMIO fenced"
+grep -Fq 'Skipping embedded context clear while registers are inaccessible' "$patch" ||
+  fail "warm-reboot context clearing lacks register-access validation"
+grep -Fq 'Fence polling diagnostics against PM/MMIO teardown.' "$patch" ||
+  fail "poll diagnostic MMIO reads are not PM fenced"
+grep -Fq 'mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, MHISTATUS, &mhistatus)' "$patch" ||
+  fail "poll diagnostics bypass the controller register accessor"
+grep -Fq 'mhi_read_reg(mhi_cntrl, mhi_cntrl->bhi, BHI_EXECENV,' "$patch" ||
+  fail "poll BHI diagnostic bypasses the controller register accessor"
+grep -Fq 'mhi_pci_poll_stop(mhi_pdev); /* freeze fence */' "$patch" ||
+  fail "hibernation freeze does not synchronously stop event polling"
 grep -Fq 'mhi_cntrl->embedded_sbl && current_ee == MHI_EE_SBL' "$patch" ||
   fail "SBL power-up capability is not gated by the embedded quirk"
 grep -Fq 'mhi_cntrl->embedded_sbl && mhi_cntrl->ee == MHI_EE_SBL' "$patch" ||
@@ -99,8 +118,18 @@ grep -Fq 'if (mode == SAHARA_MODE_IMAGE_TX_COMPLETE)' "$loader" ||
   fail "loader does not exit only on explicit image-transfer completion"
 grep -Fq 'size_t chdb_span = 8 * (MHI_DEV_WAKE_DB + 1);' "$patch" ||
   fail "Mission-mode CHDB span omits the complete wake doorbell"
-grep -Fq 'size_t erdb_span = 8 * mhi_cntrl->total_ev_rings;' "$patch" ||
+grep -Fq 'size_t erdb_span;' "$patch" ||
   fail "Mission-mode ERDB span is not explicit"
+grep -Fq 'check_mul_overflow((size_t)mhi_cntrl->total_ev_rings,' "$patch" ||
+  fail "Mission-mode ERDB span multiplication is not overflow checked"
+grep -Fq 'if (!mhi_cntrl->embedded_sbl)' "$patch" ||
+  fail "Mission-mode doorbell refresh is not restricted to embedded SBL"
+grep -Fq 'Mission-mode MMIO registers are inaccessible' "$patch" ||
+  fail "Mission-mode refresh does not validate locked PM state before MMIO"
+grep -Fq 'new_state = mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0);' "$patch" ||
+  fail "embedded SBL PM transition return is ignored"
+grep -Fq 'new_state != MHI_PM_M0' "$patch" ||
+  fail "embedded SBL PM transition failure is not handled"
 grep -Fq 'chdb_span > mhi_cntrl->reg_len ||' "$patch" ||
   fail "Mission-mode CHDB range check can underflow"
 grep -Fq 'chdb_off > mhi_cntrl->reg_len - chdb_span' "$patch" ||
