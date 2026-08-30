@@ -67,6 +67,10 @@ grep -Fq 'SAHARA_MODE_IMAGE_TX_PENDING 0' "$loader" ||
   fail "SAHARA pending mode is not defined"
 grep -Fq 'SAHARA_MODE_IMAGE_TX_COMPLETE 1' "$loader" ||
   fail "SAHARA complete mode is not defined"
+grep -Fq '#define MHI_WWAN_MAX_MTU 0x8000u' "$loader" ||
+  fail "loader does not cap writes to the MHI WWAN transport MTU"
+grep -Fq 'uint8_t buffer[MHI_WWAN_MAX_MTU]' "$loader" ||
+  fail "image transfer buffer exceeds the MHI WWAN transport MTU"
 grep -Fq 'if (mode == SAHARA_MODE_IMAGE_TX_COMPLETE)' "$loader" ||
   fail "loader does not exit only on explicit image-transfer completion"
 grep -Fq 'if (chdb_off >= mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB))' "$patch" ||

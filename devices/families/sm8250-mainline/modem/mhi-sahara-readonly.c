@@ -35,6 +35,7 @@
 #define SAHARA_SUCCESS            0u
 #define SAHARA_MODE_IMAGE_TX_PENDING 0u
 #define SAHARA_MODE_IMAGE_TX_COMPLETE 1u
+#define MHI_WWAN_MAX_MTU 0x8000u
 #define SAHARA_MAX_PACKET         (256u * 1024u)
 
 struct sahara_packet {
@@ -164,7 +165,7 @@ static int serve_range(int modem_fd, const char *firmware_dir, uint64_t image,
 		       uint64_t offset, uint64_t length)
 {
 	const struct image_source *source;
-	uint8_t buffer[64 * 1024];
+	uint8_t buffer[MHI_WWAN_MAX_MTU];
 	char path[512];
 	uint64_t size;
 	int fd;
