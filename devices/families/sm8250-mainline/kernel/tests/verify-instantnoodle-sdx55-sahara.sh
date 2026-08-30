@@ -70,10 +70,13 @@ grep -Fq 'Skipping embedded context clear while registers are inaccessible' "$pa
   fail "warm-reboot context clearing lacks register-access validation"
 grep -Fq 'Fence polling diagnostics against PM/MMIO teardown.' "$patch" ||
   fail "poll diagnostic MMIO reads are not PM fenced"
-grep -Fq 'mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, MHISTATUS, &mhistatus)' "$patch" ||
-  fail "poll diagnostics bypass the controller register accessor"
-grep -Fq 'mhi_read_reg(mhi_cntrl, mhi_cntrl->bhi, BHI_EXECENV,' "$patch" ||
-  fail "poll BHI diagnostic bypasses the controller register accessor"
+grep -Fq 'mhi_cntrl->read_reg(mhi_cntrl, mhi_cntrl->regs, MHISTATUS,' "$patch" ||
+  fail "poll diagnostics bypass the PCI controller register callback"
+grep -Fq 'mhi_cntrl->read_reg(mhi_cntrl, mhi_cntrl->bhi,' "$patch" ||
+  fail "poll BHI diagnostic bypasses the PCI controller register callback"
+if grep -q '^+.*mhi_read_reg(mhi_cntrl, mhi_cntrl->' "$patch"; then
+  fail "PCI module calls unexported MHI-core mhi_read_reg helper"
+fi
 grep -Fq 'mhi_pci_poll_stop(mhi_pdev); /* freeze fence */' "$patch" ||
   fail "hibernation freeze does not synchronously stop event polling"
 grep -Fq 'mhi_cntrl->embedded_sbl && current_ee == MHI_EE_SBL' "$patch" ||
