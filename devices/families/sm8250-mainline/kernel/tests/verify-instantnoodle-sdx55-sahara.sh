@@ -115,10 +115,10 @@ grep -Fq 'bhi_valid = !mhi_cntrl->read_reg(' "$patch" ||
   fail "poll diagnostics ignore the BHI register callback result"
 grep -Fq 'mhi_cntrl->read_reg(' "$patch" ||
   fail "poll diagnostics bypass the PCI controller register callback"
-grep -Fq 'mhi_cntrl, mhi_cntrl->regs,' "$patch" ||
-  fail "poll MHISTATUS diagnostic does not use the controller register callback"
-grep -Fq 'mhi_cntrl, mhi_cntrl->bhi,' "$patch" ||
-  fail "poll BHI diagnostic does not use the controller register callback"
+grep -Fq 'mhi_cntrl->regs + MHISTATUS, &mhistatus)' "$patch" ||
+  fail "poll MHISTATUS callback does not pass a computed register address"
+grep -Fq 'mhi_cntrl->bhi + BHI_EXECENV, &bhi_ee)' "$patch" ||
+  fail "poll BHI callback does not pass a computed register address"
 if grep -q '^+.*mhi_read_reg(mhi_cntrl, mhi_cntrl->' "$patch"; then
   fail "PCI module calls unexported MHI-core mhi_read_reg helper"
 fi

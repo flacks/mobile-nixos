@@ -135,7 +135,7 @@ index 53c0ffe..b254411 100644
  	mutex_unlock(&mhi_chan->mutex);
  
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
-index a738333..5cda02a 100644
+index a738333..d1fd417 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
 +++ b/drivers/bus/mhi/host/pci_generic.c
 @@ -16,6 +16,7 @@
@@ -339,13 +339,13 @@ index a738333..5cda02a 100644
 +		mhi_poll_event_rings(mhi_cntrl);
 +
 +		if (log_due &&
-+		    !mhi_cntrl->read_reg(mhi_cntrl, mhi_cntrl->regs,
-+					  MHISTATUS, &mhistatus)) {
++		    !mhi_cntrl->read_reg(mhi_cntrl,
++					  mhi_cntrl->regs + MHISTATUS, &mhistatus)) {
 +			log_status = true;
 +			if (mhi_cntrl->bhi)
 +				bhi_valid = !mhi_cntrl->read_reg(
-+					mhi_cntrl, mhi_cntrl->bhi,
-+					BHI_EXECENV, &bhi_ee);
++					mhi_cntrl,
++					mhi_cntrl->bhi + BHI_EXECENV, &bhi_ee);
 +			ee = mhi_cntrl->ee;
 +			pm_state = mhi_cntrl->pm_state;
 +		}
