@@ -133,7 +133,7 @@ index 53c0ffe..a27b84d 100644
  	mutex_unlock(&mhi_chan->mutex);
  
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
-index a738333..9999385 100644
+index a738333..85dea16 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
 +++ b/drivers/bus/mhi/host/pci_generic.c
 @@ -16,6 +16,7 @@
@@ -244,12 +244,38 @@ index a738333..9999385 100644
  	unsigned long status;
  	bool reset_on_remove;
  };
-@@ -1344,6 +1401,39 @@ err_get_chdb:
- 	return ret;
+@@ -1237,6 +1294,8 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
+ 	pm_runtime_put(mhi_cntrl->cntrl_dev);
  }
  
 +#define MHI_PCI_POLL_INTERVAL_MS	50
 +
+ static void mhi_pci_recovery_work(struct work_struct *work)
+ {
+ 	struct mhi_pci_device *mhi_pdev = container_of(work, struct mhi_pci_device,
+@@ -1249,6 +1308,8 @@ static void mhi_pci_recovery_work(struct work_struct *work)
+ 
+ 	if (!pdev->is_virtfn)
+ 		timer_delete(&mhi_pdev->health_check_timer);
++	if (mhi_pdev->info->poll_events)
++		cancel_delayed_work_sync(&mhi_pdev->poll_work);
+ 
+ 	pm_runtime_forbid(&pdev->dev);
+ 
+@@ -1279,6 +1340,9 @@ static void mhi_pci_recovery_work(struct work_struct *work)
+ 
+ 	if (!pdev->is_virtfn)
+ 		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
++	if (mhi_pdev->info->poll_events)
++		schedule_delayed_work(&mhi_pdev->poll_work,
++				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
+ 
+ 	return;
+ 
+@@ -1344,6 +1408,37 @@ err_get_chdb:
+ 	return ret;
+ }
+ 
 +#define MHI_PCI_POLL_STATUS_INTERVAL	100	/* log every 100 polls (~5s at 50ms) */
 +
 +static void mhi_pci_poll_worker(struct work_struct *work)
@@ -284,7 +310,7 @@ index a738333..9999385 100644
  static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  {
  	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
-@@ -1361,6 +1451,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1361,6 +1456,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  		return -ENOMEM;
  
  	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
@@ -294,7 +320,7 @@ index a738333..9999385 100644
  
  	if (pdev->is_virtfn && info->vf_config)
  		mhi_cntrl_config = info->vf_config;
-@@ -1442,6 +1535,12 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1442,6 +1540,12 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
  
@@ -307,7 +333,7 @@ index a738333..9999385 100644
  	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
  	if (pci_pme_capable(pdev, PCI_D3hot) && !(info->no_m3)) {
  		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
-@@ -1471,6 +1570,8 @@ static void mhi_pci_remove(struct pci_dev *pdev)
+@@ -1471,6 +1575,8 @@ static void mhi_pci_remove(struct pci_dev *pdev)
  	if (!pdev->is_virtfn)
  		timer_delete_sync(&mhi_pdev->health_check_timer);
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -316,7 +342,7 @@ index a738333..9999385 100644
  
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
  		mhi_power_down(mhi_cntrl, true);
-@@ -1502,6 +1603,8 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
+@@ -1502,6 +1608,8 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
@@ -325,7 +351,7 @@ index a738333..9999385 100644
  
  	/* Clean up MHI state */
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
-@@ -1548,6 +1651,9 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
+@@ -1548,6 +1656,9 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
  	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -335,7 +361,7 @@ index a738333..9999385 100644
  }
  
  static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
-@@ -1616,6 +1722,8 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1616,6 +1727,8 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  		timer_delete(&mhi_pdev->health_check_timer);
  
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -344,7 +370,7 @@ index a738333..9999385 100644
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS)
-@@ -1667,6 +1775,9 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1667,6 +1780,9 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  	/* Resume health check */
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);

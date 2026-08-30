@@ -39,6 +39,10 @@ fi
 if grep -Fq '.auto_queue = true' "$patch"; then
   fail "obsolete pre-7.1 auto_queue field is not supported"
 fi
+[[ $(grep -Fc 'cancel_delayed_work_sync(&mhi_pdev->poll_work)' "$patch" || true) -ge 4 ]] ||
+  fail "polling is not synchronously stopped before every MHI teardown path"
+[[ $(grep -Fc 'schedule_delayed_work(&mhi_pdev->poll_work' "$patch" || true) -ge 4 ]] ||
+  fail "polling is not restarted after every successful MHI bring-up path"
 
 # The boot loader may read factory EFS block devices and send their contents
 # to the modem, but must have no host-file persistence or runtime writeback.
