@@ -39,10 +39,34 @@ fi
 if grep -Fq '.auto_queue = true' "$patch"; then
   fail "obsolete pre-7.1 auto_queue field is not supported"
 fi
-[[ $(grep -Fc 'cancel_delayed_work_sync(&mhi_pdev->poll_work)' "$patch" || true) -ge 4 ]] ||
-  fail "polling is not synchronously stopped before every MHI teardown path"
-[[ $(grep -Fc 'schedule_delayed_work(&mhi_pdev->poll_work' "$patch" || true) -ge 4 ]] ||
-  fail "polling is not restarted after every successful MHI bring-up path"
+grep -Fq 'MHI_PCI_DEV_POLL_ENABLED' "$patch" ||
+  fail "poll worker has no stop bit to prevent rearming during teardown"
+grep -Fq 'static void mhi_pci_poll_stop(struct mhi_pci_device *mhi_pdev)' "$patch" ||
+  fail "polling has no synchronous stop helper"
+grep -Fq 'clear_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status);' "$patch" ||
+  fail "poll stop does not fence worker rearming"
+grep -Fq 'mhi_pci_poll_stop(mhi_pdev);' "$patch" ||
+  fail "polling is not stopped through the fenced helper"
+grep -Fq 'static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev)' "$patch" ||
+  fail "polling has no restart helper"
+grep -Fq 'if (test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))' "$patch" ||
+  fail "poll worker can rearm after teardown begins"
+
+# Embedded-SDX55 shortcuts must never change generic MHI behavior.
+grep -Fq 'bool embedded_sbl;' "$patch" ||
+  fail "missing controller quirk for embedded SBL behavior"
+grep -Fq '.embedded_sbl = true' "$patch" ||
+  fail "embedded SBL quirk is not selected by the scoped PCI profile"
+grep -Fq 'mhi_cntrl->embedded_sbl && current_ee == MHI_EE_SBL' "$patch" ||
+  fail "SBL power-up capability is not gated by the embedded quirk"
+grep -Fq 'mhi_cntrl->embedded_sbl && mhi_cntrl->ee == MHI_EE_SBL' "$patch" ||
+  fail "SBL channel START bypass is not gated by the embedded quirk"
+grep -Fq 'if (mhi_cntrl->embedded_sbl &&' "$patch" ||
+  fail "embedded SBL state transitions are not quirk gated"
+grep -Fq 'current_ee = mhi_get_exec_env(mhi_cntrl);' "$patch" ||
+  fail "serialized SBL transition does not revalidate hardware EE"
+grep -Fq 'current_ee != MHI_EE_SBL' "$patch" ||
+  fail "stale SBL transitions are not discarded"
 
 # The boot loader may read factory EFS block devices and send their contents
 # to the modem, but must have no host-file persistence or runtime writeback.
@@ -73,10 +97,24 @@ grep -Fq 'uint8_t buffer[MHI_WWAN_MAX_MTU]' "$loader" ||
   fail "image transfer buffer exceeds the MHI WWAN transport MTU"
 grep -Fq 'if (mode == SAHARA_MODE_IMAGE_TX_COMPLETE)' "$loader" ||
   fail "loader does not exit only on explicit image-transfer completion"
-grep -Fq 'if (chdb_off >= mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB))' "$patch" ||
-  fail "Mission-mode CHDB offset is not range checked"
-grep -Fq 'if (erdb_off >= mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings))' "$patch" ||
-  fail "Mission-mode ERDB offset is not range checked"
+grep -Fq 'size_t chdb_span = 8 * (MHI_DEV_WAKE_DB + 1);' "$patch" ||
+  fail "Mission-mode CHDB span omits the complete wake doorbell"
+grep -Fq 'size_t erdb_span = 8 * mhi_cntrl->total_ev_rings;' "$patch" ||
+  fail "Mission-mode ERDB span is not explicit"
+grep -Fq 'chdb_span > mhi_cntrl->reg_len ||' "$patch" ||
+  fail "Mission-mode CHDB range check can underflow"
+grep -Fq 'chdb_off > mhi_cntrl->reg_len - chdb_span' "$patch" ||
+  fail "Mission-mode CHDB range check does not permit exact fit"
+grep -Fq 'erdb_span > mhi_cntrl->reg_len ||' "$patch" ||
+  fail "Mission-mode ERDB range check can underflow"
+grep -Fq 'erdb_off > mhi_cntrl->reg_len - erdb_span' "$patch" ||
+  fail "Mission-mode ERDB range check does not permit exact fit"
+grep -Fq 'Fence Mission-mode MMIO reads and doorbell publication.' "$patch" ||
+  fail "Mission-mode MMIO refresh is not fenced by pm_lock"
+grep -Fq 'write_lock_irqsave(&mhi_chan->lock, flags);' "$patch" ||
+  fail "Mission-mode channel doorbell publication is not locked"
+grep -Fq 'spin_lock_irqsave(&mhi_event->lock, flags);' "$patch" ||
+  fail "Mission-mode event doorbell publication is not locked"
 grep -Fq 'mhi_cntrl->wake_db = base + chdb_off + (8 * MHI_DEV_WAKE_DB);' "$patch" ||
   fail "Mission-mode wake doorbell is not refreshed"
 

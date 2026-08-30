@@ -1,5 +1,5 @@
 diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
-index 19c8491..4d14fe4 100644
+index 19c8491..940fa3f 100644
 --- a/drivers/bus/mhi/host/boot.c
 +++ b/drivers/bus/mhi/host/boot.c
 @@ -537,6 +537,22 @@ void mhi_fw_load_handler(struct mhi_controller *mhi_cntrl)
@@ -25,7 +25,7 @@ index 19c8491..4d14fe4 100644
  	fw_load_type = mhi_fw_load_type_get(mhi_cntrl);
  	if (fw_load_type == MHI_FW_LOAD_BHIE)
  		ret = mhi_load_image_bhie(mhi_cntrl, fw_data, size);
-@@ -597,6 +613,26 @@ fw_load_ready_state:
+@@ -597,6 +613,27 @@ fw_load_ready_state:
  		goto error_ready_state;
  	}
  
@@ -35,7 +35,8 @@ index 19c8491..4d14fe4 100644
 +	 * Check current EE and manually queue the SBL transition if needed.
 +	 */
 +	write_lock_irq(&mhi_cntrl->pm_lock);
-+	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
++	if (mhi_cntrl->embedded_sbl &&
++	    MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
 +		enum mhi_ee_type current_ee = mhi_get_exec_env(mhi_cntrl);
 +
 +		if (current_ee == MHI_EE_SBL) {
@@ -53,20 +54,10 @@ index 19c8491..4d14fe4 100644
  	return;
  
 diff --git a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
-index 7b0ee5e..a69268a 100644
+index 7b0ee5e..a379617 100644
 --- a/drivers/bus/mhi/host/internal.h
 +++ b/drivers/bus/mhi/host/internal.h
-@@ -74,7 +74,8 @@ extern const char * const mhi_ee_str[MHI_EE_MAX];
- 
- #define MHI_IN_PBL(ee) (ee == MHI_EE_PBL || ee == MHI_EE_PTHRU || \
- 			ee == MHI_EE_EDL)
--#define MHI_POWER_UP_CAPABLE(ee) (MHI_IN_PBL(ee) || ee == MHI_EE_AMSS)
-+#define MHI_POWER_UP_CAPABLE(ee) (MHI_IN_PBL(ee) || ee == MHI_EE_AMSS || \
-+				  ee == MHI_EE_SBL)
- #define MHI_FW_LOAD_CAPABLE(ee) (ee == MHI_EE_PBL || ee == MHI_EE_EDL)
- #define MHI_IN_MISSION_MODE(ee) (ee == MHI_EE_AMSS || ee == MHI_EE_WFW || \
- 				 ee == MHI_EE_FP)
-@@ -408,6 +409,7 @@ void mhi_uevent_notify(struct mhi_controller *mhi_cntrl, enum mhi_ee_type ee);
+@@ -408,6 +408,7 @@ void mhi_uevent_notify(struct mhi_controller *mhi_cntrl, enum mhi_ee_type ee);
  irqreturn_t mhi_irq_handler(int irq_number, void *dev);
  irqreturn_t mhi_intvec_threaded_handler(int irq_number, void *dev);
  irqreturn_t mhi_intvec_handler(int irq_number, void *dev);
@@ -75,7 +66,7 @@ index 7b0ee5e..a69268a 100644
  int mhi_gen_tre(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
  		struct mhi_buf_info *info, enum mhi_flags flags);
 diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
-index 53c0ffe..a27b84d 100644
+index 53c0ffe..b254411 100644
 --- a/drivers/bus/mhi/host/main.c
 +++ b/drivers/bus/mhi/host/main.c
 @@ -478,6 +478,30 @@ irqreturn_t mhi_irq_handler(int irq_number, void *dev)
@@ -118,7 +109,7 @@ index 53c0ffe..a27b84d 100644
 -	if (ret)
 -		goto error_pm_state;
 +	/* Embedded modem SBL does not process command-ring START requests. */
-+	if (mhi_cntrl->ee == MHI_EE_SBL &&
++	if (mhi_cntrl->embedded_sbl && mhi_cntrl->ee == MHI_EE_SBL &&
 +	    (mhi_chan->ee_mask & BIT(MHI_EE_SBL))) {
 +		write_lock_irq(&mhi_chan->lock);
 +		mhi_chan->ch_state = MHI_CH_STATE_ENABLED;
@@ -133,7 +124,7 @@ index 53c0ffe..a27b84d 100644
  	mutex_unlock(&mhi_chan->mutex);
  
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
-index a738333..85dea16 100644
+index a738333..66b6582 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
 +++ b/drivers/bus/mhi/host/pci_generic.c
 @@ -16,6 +16,7 @@
@@ -144,23 +135,25 @@ index a738333..85dea16 100644
  
  #define MHI_PCI_DEFAULT_BAR_NUM 0
  
-@@ -47,6 +48,7 @@
+@@ -47,6 +48,8 @@
   *		   of inband wake support (such as sdx24)
   * @no_m3: M3 not supported
   * @reset_on_remove: Set true for devices that require SoC during driver removal
 + * @poll_events: Poll event rings when MSI delivery is unreliable
++ * @embedded_sbl: Apply flashless embedded-modem SBL handling
   */
  struct mhi_pci_dev_info {
  	const struct mhi_controller_config *config;
-@@ -62,6 +64,7 @@ struct mhi_pci_dev_info {
+@@ -62,6 +65,8 @@ struct mhi_pci_dev_info {
  	bool sideband_wake;
  	bool no_m3;
  	bool reset_on_remove;
 +	bool poll_events;
++	bool embedded_sbl;
  };
  
  #define MHI_CHANNEL_CONFIG_UL(ch_num, ch_name, el_count, ev_ring) \
-@@ -313,6 +316,45 @@ static struct mhi_event_config mhi_qcom_sa8775p_events[] = {
+@@ -313,6 +318,45 @@ static struct mhi_event_config mhi_qcom_sa8775p_events[] = {
  	MHI_EVENT_CONFIG_SW_DATA(2, 64),
  };
  
@@ -206,7 +199,7 @@ index a738333..85dea16 100644
  static const struct mhi_channel_config modem_qcom_v1_mhi_channels[] = {
  	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
  	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
-@@ -566,6 +608,18 @@ static const struct mhi_pci_dev_info mhi_foxconn_sdx55_info = {
+@@ -566,6 +610,19 @@ static const struct mhi_pci_dev_info mhi_foxconn_sdx55_info = {
  	.sideband_wake = false,
  };
  
@@ -220,12 +213,13 @@ index a738333..85dea16 100644
 +	.sideband_wake = false,
 +	.no_m3 = true,
 +	.poll_events = true,
++	.embedded_sbl = true,
 +};
 +
  static const struct mhi_pci_dev_info mhi_foxconn_t99w175_info = {
  	.name = "foxconn-t99w175",
  	.edl = "qcom/sdx55m/foxconn/prog_firehose_sdx55.mbn",
-@@ -949,7 +1003,7 @@ static const struct pci_device_id mhi_pci_id_table[] = {
+@@ -949,7 +1006,7 @@ static const struct pci_device_id mhi_pci_id_table[] = {
  	{ PCI_DEVICE(PCI_VENDOR_ID_QCOM, 0x0304),
  		.driver_data = (kernel_ulong_t) &mhi_qcom_sdx24_info },
  	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, PCI_VENDOR_ID_QCOM, 0x010c),
@@ -234,7 +228,15 @@ index a738333..85dea16 100644
  	/* EM919x (sdx55), use the same vid:pid as qcom-sdx55m */
  	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, 0x18d7, 0x0200),
  		.driver_data = (kernel_ulong_t) &mhi_sierra_em919x_info },
-@@ -1079,6 +1133,9 @@ struct mhi_pci_device {
+@@ -1072,6 +1129,7 @@ MODULE_DEVICE_TABLE(pci, mhi_pci_id_table);
+ enum mhi_pci_device_status {
+ 	MHI_PCI_DEV_STARTED,
+ 	MHI_PCI_DEV_SUSPENDED,
++	MHI_PCI_DEV_POLL_ENABLED,
+ };
+ 
+ struct mhi_pci_device {
+@@ -1079,6 +1137,9 @@ struct mhi_pci_device {
  	struct pci_saved_state *pci_state;
  	struct work_struct recovery_work;
  	struct timer_list health_check_timer;
@@ -244,39 +246,59 @@ index a738333..85dea16 100644
  	unsigned long status;
  	bool reset_on_remove;
  };
-@@ -1237,6 +1294,8 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
+@@ -1237,6 +1298,11 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
  	pm_runtime_put(mhi_cntrl->cntrl_dev);
  }
  
 +#define MHI_PCI_POLL_INTERVAL_MS	50
 +
++static void mhi_pci_poll_stop(struct mhi_pci_device *mhi_pdev);
++static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev);
++
  static void mhi_pci_recovery_work(struct work_struct *work)
  {
  	struct mhi_pci_device *mhi_pdev = container_of(work, struct mhi_pci_device,
-@@ -1249,6 +1308,8 @@ static void mhi_pci_recovery_work(struct work_struct *work)
+@@ -1249,6 +1315,7 @@ static void mhi_pci_recovery_work(struct work_struct *work)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
-+	if (mhi_pdev->info->poll_events)
-+		cancel_delayed_work_sync(&mhi_pdev->poll_work);
++	mhi_pci_poll_stop(mhi_pdev);
  
  	pm_runtime_forbid(&pdev->dev);
  
-@@ -1279,6 +1340,9 @@ static void mhi_pci_recovery_work(struct work_struct *work)
+@@ -1279,6 +1346,7 @@ static void mhi_pci_recovery_work(struct work_struct *work)
  
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
-+	if (mhi_pdev->info->poll_events)
-+		schedule_delayed_work(&mhi_pdev->poll_work,
-+				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
++	mhi_pci_poll_start(mhi_pdev);
  
  	return;
  
-@@ -1344,6 +1408,37 @@ err_get_chdb:
+@@ -1344,6 +1412,59 @@ err_get_chdb:
  	return ret;
  }
  
 +#define MHI_PCI_POLL_STATUS_INTERVAL	100	/* log every 100 polls (~5s at 50ms) */
++
++static void mhi_pci_poll_stop(struct mhi_pci_device *mhi_pdev)
++{
++	if (!mhi_pdev->info->poll_events)
++		return;
++
++	clear_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status);
++	cancel_delayed_work_sync(&mhi_pdev->poll_work);
++}
++
++static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev)
++{
++	if (!mhi_pdev->info->poll_events ||
++	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
++		return;
++
++	set_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status);
++	schedule_delayed_work(&mhi_pdev->poll_work,
++			      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
++}
 +
 +static void mhi_pci_poll_worker(struct work_struct *work)
 +{
@@ -285,7 +307,8 @@ index a738333..85dea16 100644
 +	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
 +	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
 +
-+	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
++	if (!test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status) ||
++	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
 +		return;
 +
 +	mhi_poll_event_rings(mhi_cntrl);
@@ -303,14 +326,15 @@ index a738333..85dea16 100644
 +			 mhi_cntrl->ee, mhi_cntrl->pm_state);
 +	}
 +
-+	schedule_delayed_work(&mhi_pdev->poll_work,
-+			      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
++	if (test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))
++		schedule_delayed_work(&mhi_pdev->poll_work,
++				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
 +}
 +
  static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  {
  	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
-@@ -1361,6 +1456,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1361,6 +1482,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  		return -ENOMEM;
  
  	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
@@ -320,81 +344,112 @@ index a738333..85dea16 100644
  
  	if (pdev->is_virtfn && info->vf_config)
  		mhi_cntrl_config = info->vf_config;
-@@ -1442,6 +1540,12 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1381,6 +1505,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ 	mhi_cntrl->iova_stop = (dma_addr_t)DMA_BIT_MASK(dma_data_width);
+ 	mhi_cntrl->fw_image = info->fw;
+ 	mhi_cntrl->edl_image = info->edl;
++	mhi_cntrl->embedded_sbl = info->embedded_sbl;
+ 
+ 	mhi_cntrl->read_reg = mhi_pci_read_reg;
+ 	mhi_cntrl->write_reg = mhi_pci_write_reg;
+@@ -1442,6 +1567,11 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
  
 +	if (info->poll_events) {
-+		schedule_delayed_work(&mhi_pdev->poll_work,
-+				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
++		mhi_pci_poll_start(mhi_pdev);
 +		dev_info(&pdev->dev, "Event ring polling enabled\n");
 +	}
 +
  	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
  	if (pci_pme_capable(pdev, PCI_D3hot) && !(info->no_m3)) {
  		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
-@@ -1471,6 +1575,8 @@ static void mhi_pci_remove(struct pci_dev *pdev)
+@@ -1471,6 +1601,7 @@ static void mhi_pci_remove(struct pci_dev *pdev)
  	if (!pdev->is_virtfn)
  		timer_delete_sync(&mhi_pdev->health_check_timer);
  	cancel_work_sync(&mhi_pdev->recovery_work);
-+	if (mhi_pdev->info->poll_events)
-+		cancel_delayed_work_sync(&mhi_pdev->poll_work);
++	mhi_pci_poll_stop(mhi_pdev);
  
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
  		mhi_power_down(mhi_cntrl, true);
-@@ -1502,6 +1608,8 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
+@@ -1502,6 +1633,7 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
-+	if (mhi_pdev->info->poll_events)
-+		cancel_delayed_work_sync(&mhi_pdev->poll_work);
++	mhi_pci_poll_stop(mhi_pdev);
  
  	/* Clean up MHI state */
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
-@@ -1548,6 +1656,9 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
+@@ -1548,6 +1680,7 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
  	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
-+	if (mhi_pdev->info->poll_events)
-+		schedule_delayed_work(&mhi_pdev->poll_work,
-+				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
++	mhi_pci_poll_start(mhi_pdev);
  }
  
  static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
-@@ -1616,6 +1727,8 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1557,6 +1690,7 @@ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 
+ 	dev_err(&pdev->dev, "PCI error detected, state = %u\n", state);
++	mhi_pci_poll_stop(mhi_pdev);
+ 
+ 	if (state == pci_channel_io_perm_failure)
+ 		return PCI_ERS_RESULT_DISCONNECT;
+@@ -1616,6 +1750,7 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  		timer_delete(&mhi_pdev->health_check_timer);
  
  	cancel_work_sync(&mhi_pdev->recovery_work);
-+	if (mhi_pdev->info->poll_events)
-+		cancel_delayed_work_sync(&mhi_pdev->poll_work);
++	mhi_pci_poll_stop(mhi_pdev);
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS)
-@@ -1667,6 +1780,9 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1626,6 +1761,7 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+ 	if (err) {
+ 		dev_err(&pdev->dev, "failed to suspend device: %d\n", err);
+ 		clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
++		mhi_pci_poll_start(mhi_pdev);
+ 		return -EBUSY;
+ 	}
+ 
+@@ -1654,8 +1790,10 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+ 	pci_wake_from_d3(pdev, false);
+ 
+ 	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
+-			mhi_cntrl->ee != MHI_EE_AMSS)
++			mhi_cntrl->ee != MHI_EE_AMSS) {
++		mhi_pci_poll_start(mhi_pdev);
+ 		return 0; /* Nothing to do at MHI level */
++	}
+ 
+ 	/* Exit M3, transition to M0 state */
+ 	err = mhi_pm_resume(mhi_cntrl);
+@@ -1667,6 +1805,7 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  	/* Resume health check */
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
-+	if (mhi_pdev->info->poll_events)
-+		schedule_delayed_work(&mhi_pdev->poll_work,
-+				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
++	mhi_pci_poll_start(mhi_pdev);
  
  	/* It can be a remote wakeup (no mhi runtime_get), update access time */
  	pm_runtime_mark_last_busy(dev);
 diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
-index f799503..5c63697 100644
+index f799503..da346b5 100644
 --- a/drivers/bus/mhi/host/pm.c
 +++ b/drivers/bus/mhi/host/pm.c
-@@ -397,6 +397,9 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
+@@ -397,6 +397,12 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
  	struct device *dev = &mhi_cntrl->mhi_dev->dev;
  	enum mhi_ee_type ee = MHI_EE_MAX, current_ee = mhi_cntrl->ee;
  	int i, ret;
 +	unsigned long flags;
++	size_t chdb_span = 8 * (MHI_DEV_WAKE_DB + 1);
++	size_t erdb_span = 8 * mhi_cntrl->total_ev_rings;
++	struct mhi_chan *mhi_chan;
 +	u32 chdb_off, erdb_off;
 +	void __iomem *base = mhi_cntrl->regs;
  
  	dev_dbg(dev, "Processing Mission Mode transition\n");
  
-@@ -425,6 +428,57 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
+@@ -425,7 +431,62 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
  	if (ret)
  		return ret;
  
@@ -404,31 +459,31 @@ index f799503..5c63697 100644
 +	 * channel and event ring structs -- do NOT re-write device registers
 +	 * (CCABAP, ECABAP, MHICFG, etc.) to avoid disrupting AMSS.
 +	 */
++	/* Fence Mission-mode MMIO reads and doorbell publication. */
+ 	read_lock_bh(&mhi_cntrl->pm_lock);
 +	ret = mhi_read_reg(mhi_cntrl, base, CHDBOFF, &chdb_off);
 +	if (ret) {
 +		dev_err(dev, "Failed to read CHDBOFF in mission mode: %d\n", ret);
-+		read_lock_bh(&mhi_cntrl->pm_lock);
 +		goto error_mission_mode;
 +	}
 +
 +	ret = mhi_read_reg(mhi_cntrl, base, ERDBOFF, &erdb_off);
 +	if (ret) {
 +		dev_err(dev, "Failed to read ERDBOFF in mission mode: %d\n", ret);
-+		read_lock_bh(&mhi_cntrl->pm_lock);
 +		goto error_mission_mode;
 +	}
 +
-+	if (chdb_off >= mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB)) {
++	if (chdb_span > mhi_cntrl->reg_len ||
++	    chdb_off > mhi_cntrl->reg_len - chdb_span) {
 +		dev_err(dev, "Mission CHDB offset 0x%x is out of range\n", chdb_off);
 +		ret = -ERANGE;
-+		read_lock_bh(&mhi_cntrl->pm_lock);
 +		goto error_mission_mode;
 +	}
 +
-+	if (erdb_off >= mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings)) {
++	if (erdb_span > mhi_cntrl->reg_len ||
++	    erdb_off > mhi_cntrl->reg_len - erdb_span) {
 +		dev_err(dev, "Mission ERDB offset 0x%x is out of range\n", erdb_off);
 +		ret = -ERANGE;
-+		read_lock_bh(&mhi_cntrl->pm_lock);
 +		goto error_mission_mode;
 +	}
 +
@@ -439,22 +494,50 @@ index f799503..5c63697 100644
 +	mhi_cntrl->wake_db = base + chdb_off + (8 * MHI_DEV_WAKE_DB);
 +	spin_unlock_irqrestore(&mhi_cntrl->wlock, flags);
 +
-+	for (i = 0; i < mhi_cntrl->max_chan; i++)
-+		mhi_cntrl->mhi_chan[i].tre_ring.db_addr =
-+			base + chdb_off + i * sizeof(u64);
++	mhi_chan = mhi_cntrl->mhi_chan;
++	for (i = 0; i < mhi_cntrl->max_chan; i++, mhi_chan++) {
++		write_lock_irqsave(&mhi_chan->lock, flags);
++		mhi_chan->tre_ring.db_addr = base + chdb_off + i * sizeof(u64);
++		write_unlock_irqrestore(&mhi_chan->lock, flags);
++	}
 +
 +	mhi_event = mhi_cntrl->mhi_event;
-+	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++)
-+		if (!mhi_event->offload_ev)
-+			mhi_event->ring.db_addr =
-+				base + erdb_off + i * sizeof(u64);
-+
- 	read_lock_bh(&mhi_cntrl->pm_lock);
++	for (i = 0; i < mhi_cntrl->total_ev_rings; i++, mhi_event++) {
++		if (mhi_event->offload_ev)
++			continue;
++		spin_lock_irqsave(&mhi_event->lock, flags);
++		mhi_event->ring.db_addr = base + erdb_off + i * sizeof(u64);
++		spin_unlock_irqrestore(&mhi_event->lock, flags);
++	}
  
  	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
-@@ -823,7 +877,18 @@ void mhi_pm_st_worker(struct work_struct *work)
+ 		ret = -EIO;
+@@ -802,6 +863,7 @@ void mhi_pm_st_worker(struct work_struct *work)
+ 	struct mhi_controller *mhi_cntrl = container_of(work,
+ 							struct mhi_controller,
+ 							st_worker);
++	enum mhi_ee_type current_ee;
+ 
+ 	spin_lock_irq(&mhi_cntrl->transition_lock);
+ 	list_splice_tail_init(&mhi_cntrl->transition_list, &head);
+@@ -822,8 +884,35 @@ void mhi_pm_st_worker(struct work_struct *work)
+ 			break;
  		case DEV_ST_TRANSITION_SBL:
  			write_lock_irq(&mhi_cntrl->pm_lock);
++			if (mhi_cntrl->embedded_sbl) {
++				if (!MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
++					write_unlock_irq(&mhi_cntrl->pm_lock);
++					break;
++				}
++				current_ee = mhi_get_exec_env(mhi_cntrl);
++				if (current_ee != MHI_EE_SBL) {
++					write_unlock_irq(&mhi_cntrl->pm_lock);
++					dev_dbg(&mhi_cntrl->mhi_dev->dev,
++						"Ignoring stale SBL transition; hardware EE is %s\n",
++						TO_MHI_EXEC_STR(current_ee));
++					break;
++				}
++			}
  			mhi_cntrl->ee = MHI_EE_SBL;
 +			/*
 +			 * Embedded modems stay in SBL until the host
@@ -462,16 +545,18 @@ index f799503..5c63697 100644
 +			 * to M0 so SBL channel drivers can call
 +			 * mhi_device_get_sync() without timing out.
 +			 */
-+			if (mhi_cntrl->pm_state == MHI_PM_POR) {
++			if (mhi_cntrl->embedded_sbl &&
++			    mhi_cntrl->pm_state == MHI_PM_POR) {
 +				mhi_cntrl->dev_state = MHI_STATE_M0;
 +				mhi_tryset_pm_state(mhi_cntrl, MHI_PM_M0);
 +			}
  			write_unlock_irq(&mhi_cntrl->pm_lock);
-+			wake_up_all(&mhi_cntrl->state_event);
++			if (mhi_cntrl->embedded_sbl)
++				wake_up_all(&mhi_cntrl->state_event);
  			/*
  			 * The MHI devices are only created when the client
  			 * device switches its Execution Environment (EE) to
-@@ -847,6 +912,26 @@ void mhi_pm_st_worker(struct work_struct *work)
+@@ -847,6 +936,26 @@ void mhi_pm_st_worker(struct work_struct *work)
  			break;
  		case DEV_ST_TRANSITION_READY:
  			mhi_ready_state_transition(mhi_cntrl);
@@ -484,12 +569,12 @@ index f799503..5c63697 100644
 +			 * created.
 +			 */
 +			write_lock_irq(&mhi_cntrl->pm_lock);
-+			if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
-+				enum mhi_ee_type ee;
++			if (mhi_cntrl->embedded_sbl &&
++			    MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
 +
-+				ee = mhi_get_exec_env(mhi_cntrl);
++				current_ee = mhi_get_exec_env(mhi_cntrl);
 +				write_unlock_irq(&mhi_cntrl->pm_lock);
-+				if (ee == MHI_EE_SBL)
++				if (current_ee == MHI_EE_SBL)
 +					mhi_queue_state_transition(mhi_cntrl,
 +						DEV_ST_TRANSITION_SBL);
 +			} else {
@@ -498,6 +583,16 @@ index f799503..5c63697 100644
  			break;
  		case DEV_ST_TRANSITION_SYS_ERR:
  			mhi_pm_sys_error_transition(mhi_cntrl);
+@@ -1151,7 +1260,8 @@ int mhi_async_power_up(struct mhi_controller *mhi_cntrl)
+ 	write_unlock_irq(&mhi_cntrl->pm_lock);
+ 
+ 	/* Confirm that the device is in valid exec env */
+-	if (!MHI_POWER_UP_CAPABLE(current_ee)) {
++	if (!MHI_POWER_UP_CAPABLE(current_ee) &&
++	    !(mhi_cntrl->embedded_sbl && current_ee == MHI_EE_SBL)) {
+ 		dev_err(dev, "%s is not a valid EE for power on\n",
+ 			TO_MHI_EXEC_STR(current_ee));
+ 		ret = -EIO;
 diff --git a/drivers/net/wwan/mhi_wwan_ctrl.c b/drivers/net/wwan/mhi_wwan_ctrl.c
 index fa73861..75625a4 100644
 --- a/drivers/net/wwan/mhi_wwan_ctrl.c
@@ -510,3 +605,15 @@ index fa73861..75625a4 100644
  	{ .chan = "NMEA", .driver_data = WWAN_PORT_NMEA },
  	{},
  };
+diff --git a/include/linux/mhi.h b/include/linux/mhi.h
+index fb3ba63..7d4afdb 100644
+--- a/include/linux/mhi.h
++++ b/include/linux/mhi.h
+@@ -458,6 +458,7 @@ struct mhi_controller {
+ 	int index;
+ 	bool bounce_buf;
+ 	bool fbc_download;
++	bool embedded_sbl;
+ 	bool wake_set;
+ 	unsigned long irq_flags;
+ 	u32 mru;
