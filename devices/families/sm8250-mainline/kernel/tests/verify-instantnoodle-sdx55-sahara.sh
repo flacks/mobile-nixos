@@ -70,10 +70,55 @@ grep -Fq 'Skipping embedded context clear while registers are inaccessible' "$pa
   fail "warm-reboot context clearing lacks register-access validation"
 grep -Fq 'Fence polling diagnostics against PM/MMIO teardown.' "$patch" ||
   fail "poll diagnostic MMIO reads are not PM fenced"
-grep -Fq 'mhi_cntrl->read_reg(mhi_cntrl, mhi_cntrl->regs, MHISTATUS,' "$patch" ||
+if [[ -n ${LINUX_SRC:-} ]]; then
+  tmpdir=$(mktemp -d)
+  trap 'rm -rf "$tmpdir"' EXIT
+  for source in \
+    drivers/bus/mhi/host/boot.c \
+    drivers/bus/mhi/host/internal.h \
+    drivers/bus/mhi/host/main.c \
+    drivers/bus/mhi/host/pci_generic.c \
+    drivers/bus/mhi/host/pm.c \
+    drivers/net/wwan/mhi_wwan_ctrl.c \
+    include/linux/mhi.h; do
+    mkdir -p "$tmpdir/$(dirname "$source")"
+    cp "$LINUX_SRC/$source" "$tmpdir/$source"
+  done
+  git apply --unsafe-paths --directory="$tmpdir" "$patch"
+  if ! python3 - "$tmpdir/drivers/bus/mhi/host/pci_generic.c" <<'PY'
+import re
+import sys
+
+text = open(sys.argv[1], encoding="utf-8").read()
+match = re.search(
+    r"static void mhi_pci_poll_worker\(struct work_struct \*work\).*?\n}\n",
+    text,
+    re.S,
+)
+if not match:
+    raise SystemExit(1)
+worker = match.group(0)
+lock = worker.find("read_lock_bh(&mhi_cntrl->pm_lock);")
+valid = worker.find("MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)", lock)
+poll = worker.find("mhi_poll_event_rings(mhi_cntrl);", valid)
+unlock = worker.find("read_unlock_bh(&mhi_cntrl->pm_lock);", poll)
+if min(lock, valid, poll, unlock) < 0 or not lock < valid < poll < unlock:
+    raise SystemExit(1)
+PY
+  then
+    fail "event-ring poll is not inside validated PM read-side critical section"
+  fi
+  rm -rf "$tmpdir"
+  trap - EXIT
+fi
+grep -Fq 'bhi_valid = !mhi_cntrl->read_reg(' "$patch" ||
+  fail "poll diagnostics ignore the BHI register callback result"
+grep -Fq 'mhi_cntrl->read_reg(' "$patch" ||
   fail "poll diagnostics bypass the PCI controller register callback"
-grep -Fq 'mhi_cntrl->read_reg(mhi_cntrl, mhi_cntrl->bhi,' "$patch" ||
-  fail "poll BHI diagnostic bypasses the PCI controller register callback"
+grep -Fq 'mhi_cntrl, mhi_cntrl->regs,' "$patch" ||
+  fail "poll MHISTATUS diagnostic does not use the controller register callback"
+grep -Fq 'mhi_cntrl, mhi_cntrl->bhi,' "$patch" ||
+  fail "poll BHI diagnostic does not use the controller register callback"
 if grep -q '^+.*mhi_read_reg(mhi_cntrl, mhi_cntrl->' "$patch"; then
   fail "PCI module calls unexported MHI-core mhi_read_reg helper"
 fi

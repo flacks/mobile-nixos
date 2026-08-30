@@ -135,7 +135,7 @@ index 53c0ffe..b254411 100644
  	mutex_unlock(&mhi_chan->mutex);
  
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
-index a738333..769cdb6 100644
+index a738333..5cda02a 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
 +++ b/drivers/bus/mhi/host/pci_generic.c
 @@ -16,6 +16,7 @@
@@ -288,7 +288,7 @@ index a738333..769cdb6 100644
  
  	return;
  
-@@ -1344,6 +1401,71 @@ err_get_chdb:
+@@ -1344,6 +1401,77 @@ err_get_chdb:
  	return ret;
  }
  
@@ -320,37 +320,43 @@ index a738333..769cdb6 100644
 +		container_of(work, struct mhi_pci_device, poll_work.work);
 +	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
 +	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
++	u32 mhistatus = 0xdead, bhi_ee = 0xdead;
++	enum mhi_pm_state pm_state = MHI_PM_DISABLE;
++	enum mhi_ee_type ee = MHI_EE_MAX;
++	bool log_status = false, bhi_valid = false;
++	bool log_due;
 +
 +	if (!test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status) ||
 +	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
 +		return;
 +
-+	mhi_poll_event_rings(mhi_cntrl);
++	log_due = ++mhi_pdev->poll_count % MHI_PCI_POLL_STATUS_INTERVAL == 0;
 +
-+	/* Periodic MMIO status dump for debugging modem crashes */
-+	if (++mhi_pdev->poll_count % MHI_PCI_POLL_STATUS_INTERVAL == 0) {
-+		u32 mhistatus = 0xdead, bhi_ee = 0xdead;
-+		bool valid = false;
++	/* Fence polling diagnostics against PM/MMIO teardown. */
++	read_lock_bh(&mhi_cntrl->pm_lock);
++	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
++	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
++		mhi_poll_event_rings(mhi_cntrl);
 +
-+		/* Fence polling diagnostics against PM/MMIO teardown. */
-+		read_lock_bh(&mhi_cntrl->pm_lock);
-+		if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
-+		    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) &&
-+		    !mhi_cntrl->read_reg(mhi_cntrl, mhi_cntrl->regs, MHISTATUS,
-+					  &mhistatus)) {
-+			valid = true;
++		if (log_due &&
++		    !mhi_cntrl->read_reg(mhi_cntrl, mhi_cntrl->regs,
++					  MHISTATUS, &mhistatus)) {
++			log_status = true;
 +			if (mhi_cntrl->bhi)
-+				mhi_cntrl->read_reg(mhi_cntrl, mhi_cntrl->bhi,
-+						    BHI_EXECENV, &bhi_ee);
++				bhi_valid = !mhi_cntrl->read_reg(
++					mhi_cntrl, mhi_cntrl->bhi,
++					BHI_EXECENV, &bhi_ee);
++			ee = mhi_cntrl->ee;
++			pm_state = mhi_cntrl->pm_state;
 +		}
-+		read_unlock_bh(&mhi_cntrl->pm_lock);
-+
-+		if (valid)
-+			dev_info(&pdev->dev,
-+				 "POLL[%lu] MHISTATUS=0x%08x BHI_EE=0x%x ee=%d pm=%x\n",
-+				 mhi_pdev->poll_count, mhistatus, bhi_ee,
-+				 mhi_cntrl->ee, mhi_cntrl->pm_state);
 +	}
++	read_unlock_bh(&mhi_cntrl->pm_lock);
++
++	if (log_status)
++		dev_info(&pdev->dev,
++			 "POLL[%lu] MHISTATUS=0x%08x BHI_EE=%s0x%x ee=%d pm=%x\n",
++			 mhi_pdev->poll_count, mhistatus,
++			 bhi_valid ? "" : "unavailable/", bhi_ee, ee, pm_state);
 +
 +	if (test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))
 +		schedule_delayed_work(&mhi_pdev->poll_work,
@@ -360,7 +366,7 @@ index a738333..769cdb6 100644
  static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  {
  	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
-@@ -1361,6 +1483,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1361,6 +1489,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  		return -ENOMEM;
  
  	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
@@ -370,7 +376,7 @@ index a738333..769cdb6 100644
  
  	if (pdev->is_virtfn && info->vf_config)
  		mhi_cntrl_config = info->vf_config;
-@@ -1381,6 +1506,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1381,6 +1512,7 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	mhi_cntrl->iova_stop = (dma_addr_t)DMA_BIT_MASK(dma_data_width);
  	mhi_cntrl->fw_image = info->fw;
  	mhi_cntrl->edl_image = info->edl;
@@ -378,7 +384,7 @@ index a738333..769cdb6 100644
  
  	mhi_cntrl->read_reg = mhi_pci_read_reg;
  	mhi_cntrl->write_reg = mhi_pci_write_reg;
-@@ -1442,6 +1568,11 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1442,6 +1574,11 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
  
@@ -390,7 +396,7 @@ index a738333..769cdb6 100644
  	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
  	if (pci_pme_capable(pdev, PCI_D3hot) && !(info->no_m3)) {
  		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
-@@ -1471,6 +1602,7 @@ static void mhi_pci_remove(struct pci_dev *pdev)
+@@ -1471,6 +1608,7 @@ static void mhi_pci_remove(struct pci_dev *pdev)
  	if (!pdev->is_virtfn)
  		timer_delete_sync(&mhi_pdev->health_check_timer);
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -398,7 +404,7 @@ index a738333..769cdb6 100644
  
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
  		mhi_power_down(mhi_cntrl, true);
-@@ -1502,6 +1634,7 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
+@@ -1502,6 +1640,7 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
@@ -406,7 +412,7 @@ index a738333..769cdb6 100644
  
  	/* Clean up MHI state */
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
-@@ -1548,6 +1681,7 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
+@@ -1548,6 +1687,7 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
  	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -414,7 +420,7 @@ index a738333..769cdb6 100644
  }
  
  static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
-@@ -1557,6 +1691,7 @@ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
+@@ -1557,6 +1697,7 @@ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
  	dev_err(&pdev->dev, "PCI error detected, state = %u\n", state);
@@ -422,7 +428,7 @@ index a738333..769cdb6 100644
  
  	if (state == pci_channel_io_perm_failure)
  		return PCI_ERS_RESULT_DISCONNECT;
-@@ -1616,6 +1751,7 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1616,6 +1757,7 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  		timer_delete(&mhi_pdev->health_check_timer);
  
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -430,7 +436,7 @@ index a738333..769cdb6 100644
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS)
-@@ -1626,6 +1762,7 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1626,6 +1768,7 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  	if (err) {
  		dev_err(&pdev->dev, "failed to suspend device: %d\n", err);
  		clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
@@ -438,7 +444,7 @@ index a738333..769cdb6 100644
  		return -EBUSY;
  	}
  
-@@ -1654,8 +1791,10 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1654,8 +1797,10 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  	pci_wake_from_d3(pdev, false);
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
@@ -450,7 +456,7 @@ index a738333..769cdb6 100644
  
  	/* Exit M3, transition to M0 state */
  	err = mhi_pm_resume(mhi_cntrl);
-@@ -1667,6 +1806,7 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1667,6 +1812,7 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  	/* Resume health check */
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -458,7 +464,7 @@ index a738333..769cdb6 100644
  
  	/* It can be a remote wakeup (no mhi runtime_get), update access time */
  	pm_runtime_mark_last_busy(dev);
-@@ -1715,6 +1855,7 @@ static int __maybe_unused mhi_pci_freeze(struct device *dev)
+@@ -1715,6 +1861,7 @@ static int __maybe_unused mhi_pci_freeze(struct device *dev)
  	 * context.
  	 */
  	flush_work(&mhi_pdev->recovery_work);
