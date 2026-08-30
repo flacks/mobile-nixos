@@ -56,6 +56,11 @@ done
 
 grep -Fq 'open(path, O_RDONLY' "$loader" ||
   fail "loader does not open image sources read-only"
+grep -Fq 'case SAHARA_HELLO_CMD:' "$loader" || fail "loader does not handle SAHARA HELLO"
+grep -Fq 'if (packet_length != 48)' "$loader" ||
+  fail "SAHARA HELLO fields are not protected by a 48-byte length check"
+grep -Fq 'packet_length != 12' "$loader" ||
+  fail "SAHARA DONE_RESP status is not protected by a 12-byte length check"
 
 for forbidden in \
   'O_WRONLY' \

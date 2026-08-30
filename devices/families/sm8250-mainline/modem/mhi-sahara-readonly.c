@@ -285,6 +285,11 @@ int main(int argc, char **argv)
 
 		switch (command) {
 		case SAHARA_HELLO_CMD:
+			if (packet_length != 48) {
+				errno = EPROTO;
+				result = -1;
+				break;
+			}
 			result = send_hello_response(modem_fd, packet);
 			break;
 		case SAHARA_READ_DATA_CMD:
@@ -320,7 +325,7 @@ int main(int argc, char **argv)
 			result = send_simple(modem_fd, SAHARA_DONE_CMD);
 			break;
 		case SAHARA_DONE_RESP_CMD:
-			if (le32toh(packet->done.status) != SAHARA_SUCCESS) {
+			if (packet_length != 12 || le32toh(packet->done.status) != SAHARA_SUCCESS) {
 				errno = EPROTO;
 				result = -1;
 			}
