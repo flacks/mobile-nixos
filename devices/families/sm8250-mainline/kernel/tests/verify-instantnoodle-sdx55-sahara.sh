@@ -5,6 +5,7 @@ kernel_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 patch="$kernel_dir/patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch"
 loader="$kernel_dir/../modem/mhi-sahara-readonly.c"
 default_nix="$kernel_dir/default.nix"
+guard_checker="$kernel_dir/tests/sdx55_poll_guard.py"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -12,6 +13,9 @@ fail() {
 }
 
 [[ -f "$patch" ]] || fail "missing scoped embedded-SDX55 SAHARA patch"
+[[ -f "$guard_checker" ]] || fail "missing reconstructed-source poll guard checker"
+[[ -n ${LINUX_SRC:-} ]] || fail "LINUX_SRC must name the exact pinned Linux source"
+[[ -f "$LINUX_SRC/Makefile" ]] || fail "LINUX_SRC is not a Linux source tree"
 grep -Fq './patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch' "$default_nix" ||
   fail "embedded-SDX55 patch is not in the SM8250 kernel patch list"
 
@@ -70,47 +74,26 @@ grep -Fq 'Skipping embedded context clear while registers are inaccessible' "$pa
   fail "warm-reboot context clearing lacks register-access validation"
 grep -Fq 'Fence polling diagnostics against PM/MMIO teardown.' "$patch" ||
   fail "poll diagnostic MMIO reads are not PM fenced"
-if [[ -n ${LINUX_SRC:-} ]]; then
-  tmpdir=$(mktemp -d)
-  trap 'rm -rf "$tmpdir"' EXIT
-  for source in \
-    drivers/bus/mhi/host/boot.c \
-    drivers/bus/mhi/host/internal.h \
-    drivers/bus/mhi/host/main.c \
-    drivers/bus/mhi/host/pci_generic.c \
-    drivers/bus/mhi/host/pm.c \
-    drivers/net/wwan/mhi_wwan_ctrl.c \
-    include/linux/mhi.h; do
-    mkdir -p "$tmpdir/$(dirname "$source")"
-    cp "$LINUX_SRC/$source" "$tmpdir/$source"
-  done
-  git apply --unsafe-paths --directory="$tmpdir" "$patch"
-  if ! python3 - "$tmpdir/drivers/bus/mhi/host/pci_generic.c" <<'PY'
-import re
-import sys
-
-text = open(sys.argv[1], encoding="utf-8").read()
-match = re.search(
-    r"static void mhi_pci_poll_worker\(struct work_struct \*work\).*?\n}\n",
-    text,
-    re.S,
-)
-if not match:
-    raise SystemExit(1)
-worker = match.group(0)
-lock = worker.find("read_lock_bh(&mhi_cntrl->pm_lock);")
-valid = worker.find("MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)", lock)
-poll = worker.find("mhi_poll_event_rings(mhi_cntrl);", valid)
-unlock = worker.find("read_unlock_bh(&mhi_cntrl->pm_lock);", poll)
-if min(lock, valid, poll, unlock) < 0 or not lock < valid < poll < unlock:
-    raise SystemExit(1)
-PY
-  then
-    fail "event-ring poll is not inside validated PM read-side critical section"
-  fi
-  rm -rf "$tmpdir"
-  trap - EXIT
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+for source in \
+  drivers/bus/mhi/host/boot.c \
+  drivers/bus/mhi/host/internal.h \
+  drivers/bus/mhi/host/main.c \
+  drivers/bus/mhi/host/pci_generic.c \
+  drivers/bus/mhi/host/pm.c \
+  drivers/net/wwan/mhi_wwan_ctrl.c \
+  include/linux/mhi.h; do
+  mkdir -p "$tmpdir/$(dirname "$source")"
+  cp "$LINUX_SRC/$source" "$tmpdir/$source"
+done
+git -C "$tmpdir" apply --unsafe-paths "$patch"
+if ! python3 "$guard_checker" \
+  "$tmpdir/drivers/bus/mhi/host/pci_generic.c"; then
+  fail "event-ring poll is not inside validated PM read-side critical section"
 fi
+rm -rf "$tmpdir"
+trap - EXIT
 grep -Fq 'bhi_valid = !mhi_cntrl->read_reg(' "$patch" ||
   fail "poll diagnostics ignore the BHI register callback result"
 grep -Fq 'mhi_cntrl->read_reg(' "$patch" ||
@@ -218,10 +201,7 @@ done
 
 # The patch must apply to the exact immutable Linux source selected by this
 # Mobile NixOS kernel expression, not an unrelated local checkout.
-if [[ -n ${LINUX_SRC:-} ]]; then
-  [[ -f "$LINUX_SRC/Makefile" ]] || fail "LINUX_SRC is not a Linux source tree"
-  git -C "$LINUX_SRC" apply --check "$patch" ||
-    fail "patch does not apply to exact pinned Linux source"
-fi
+git -C "$LINUX_SRC" apply --check "$patch" ||
+  fail "patch does not apply to exact pinned Linux source"
 
 printf 'PASS: embedded SDX55 SAHARA boot path is scoped and has no EFS persistence/writeback\n'
