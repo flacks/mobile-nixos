@@ -35,6 +35,11 @@ grep -Fq '&mhi_embedded_sdx55_info' "$patch" ||
   fail "expected exactly one SAHARA uplink channel 2"
 [[ $(grep -Fc 'MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA"' "$patch" || true) -eq 1 ]] ||
   fail "expected exactly one SAHARA downlink channel 3"
+grep -Fq 'MHI_EVENT_CONFIG_SW_DATA(1, 256)' "$patch" ||
+  fail "SAHARA event ring must use the unmoderated software-data profile"
+if grep -Fq 'MHI_EVENT_CONFIG_DATA(1, 256)' "$patch"; then
+  fail "SAHARA event ring must not retain generic interrupt moderation"
+fi
 grep -Fq 'MHI_CHANNEL_CONFIG_DL(21, "IPCR", 8, 0)' "$patch" ||
   fail "IPCR downlink must use the current 7.1.9 channel API"
 if grep -Fq 'MHI_CHANNEL_CONFIG_DL_AUTOQUEUE' "$patch"; then

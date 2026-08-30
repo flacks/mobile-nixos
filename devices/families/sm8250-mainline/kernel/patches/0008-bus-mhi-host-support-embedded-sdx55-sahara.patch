@@ -168,7 +168,7 @@ index a738333..d1fd417 100644
 +
 +static struct mhi_event_config modem_embedded_sdx55_events[] = {
 +	MHI_EVENT_CONFIG_CTRL(0, 64),
-+	MHI_EVENT_CONFIG_DATA(1, 256),
++	MHI_EVENT_CONFIG_SW_DATA(1, 256),
 +	MHI_EVENT_CONFIG_SW_DATA(2, 64),
 +	MHI_EVENT_CONFIG_SW_DATA(3, 64),
 +	MHI_EVENT_CONFIG_HW_DATA(4, 1024, 100),
