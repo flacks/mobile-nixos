@@ -44,7 +44,47 @@ class PollGuardTest(unittest.TestCase):
 	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
 		mhi_poll_event_rings(mhi_cntrl);
 	}
-""" + SUFFIX + "\nmhi_poll_event_rings(mhi_cntrl);\n"
+	read_unlock_bh(&mhi_cntrl->pm_lock);
+	mhi_poll_event_rings(mhi_cntrl);
+}
+"""
+        self.assertFalse(poll_is_pm_guarded(worker))
+
+    def test_rejects_parenthesized_additional_poll(self):
+        worker = PREFIX + """	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
+	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+		mhi_poll_event_rings(mhi_cntrl);
+	}
+	read_unlock_bh(&mhi_cntrl->pm_lock);
+	(mhi_poll_event_rings)(mhi_cntrl);
+}
+"""
+        self.assertFalse(poll_is_pm_guarded(worker))
+
+    def test_rejects_line_spliced_additional_poll(self):
+        worker = PREFIX + """	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
+	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+		mhi_poll_event_rings(mhi_cntrl);
+	}
+	read_unlock_bh(&mhi_cntrl->pm_lock);
+	mhi_poll_event_\\
+rings(mhi_cntrl);
+}
+"""
+        self.assertFalse(poll_is_pm_guarded(worker))
+
+    def test_rejects_parenthesized_additional_lock(self):
+        worker = """static void mhi_pci_poll_worker(struct work_struct *work)
+{
+	(read_lock_bh)(&mhi_cntrl->pm_lock);
+	read_lock_bh(&mhi_cntrl->pm_lock);
+	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
+	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+		mhi_poll_event_rings(mhi_cntrl);
+	}
+	read_unlock_bh(&mhi_cntrl->pm_lock);
+}
+"""
         self.assertFalse(poll_is_pm_guarded(worker))
 
     def test_rejects_unlock_inside_guard(self):

@@ -40,6 +40,13 @@ _TRIGRAPHS = {
     ">": "}",
     "-": "~",
 }
+_REQUIRED_IDENTIFIERS = (
+    "read_lock_bh",
+    "MHI_REG_ACCESS_VALID",
+    "MHI_PM_IN_ERROR_STATE",
+    "mhi_poll_event_rings",
+    "read_unlock_bh",
+)
 
 
 def _matching_brace(source: str, opening: int) -> int:
@@ -152,6 +159,11 @@ def extract_poll_worker(source: str) -> str:
 def poll_is_pm_guarded(worker: str) -> bool:
     code = _code_only(worker)
     if _PREPROCESSOR_DIRECTIVE.search(code):
+        return False
+    if any(
+        len(re.findall(rf"\b{re.escape(identifier)}\b", code)) != 1
+        for identifier in _REQUIRED_IDENTIFIERS
+    ):
         return False
 
     locks = list(_LOCK.finditer(code))
