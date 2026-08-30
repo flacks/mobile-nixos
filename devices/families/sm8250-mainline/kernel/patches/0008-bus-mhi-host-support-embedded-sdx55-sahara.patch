@@ -381,19 +381,20 @@ index a738333..85dea16 100644
  	/* It can be a remote wakeup (no mhi runtime_get), update access time */
  	pm_runtime_mark_last_busy(dev);
 diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
-index f799503..3a063ca 100644
+index f799503..5c63697 100644
 --- a/drivers/bus/mhi/host/pm.c
 +++ b/drivers/bus/mhi/host/pm.c
-@@ -397,6 +397,8 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
+@@ -397,6 +397,9 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
  	struct device *dev = &mhi_cntrl->mhi_dev->dev;
  	enum mhi_ee_type ee = MHI_EE_MAX, current_ee = mhi_cntrl->ee;
  	int i, ret;
++	unsigned long flags;
 +	u32 chdb_off, erdb_off;
 +	void __iomem *base = mhi_cntrl->regs;
  
  	dev_dbg(dev, "Processing Mission Mode transition\n");
  
-@@ -425,6 +427,39 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
+@@ -425,6 +428,57 @@ static int mhi_pm_mission_mode_transition(struct mhi_controller *mhi_cntrl)
  	if (ret)
  		return ret;
  
@@ -417,8 +418,26 @@ index f799503..3a063ca 100644
 +		goto error_mission_mode;
 +	}
 +
++	if (chdb_off >= mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB)) {
++		dev_err(dev, "Mission CHDB offset 0x%x is out of range\n", chdb_off);
++		ret = -ERANGE;
++		read_lock_bh(&mhi_cntrl->pm_lock);
++		goto error_mission_mode;
++	}
++
++	if (erdb_off >= mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings)) {
++		dev_err(dev, "Mission ERDB offset 0x%x is out of range\n", erdb_off);
++		ret = -ERANGE;
++		read_lock_bh(&mhi_cntrl->pm_lock);
++		goto error_mission_mode;
++	}
++
 +	dev_info(dev, "Mission mode doorbell offsets: CHDBOFF=0x%x ERDBOFF=0x%x\n",
 +		 chdb_off, erdb_off);
++
++	spin_lock_irqsave(&mhi_cntrl->wlock, flags);
++	mhi_cntrl->wake_db = base + chdb_off + (8 * MHI_DEV_WAKE_DB);
++	spin_unlock_irqrestore(&mhi_cntrl->wlock, flags);
 +
 +	for (i = 0; i < mhi_cntrl->max_chan; i++)
 +		mhi_cntrl->mhi_chan[i].tre_ring.db_addr =
@@ -433,7 +452,7 @@ index f799503..3a063ca 100644
  	read_lock_bh(&mhi_cntrl->pm_lock);
  
  	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
-@@ -823,7 +858,18 @@ void mhi_pm_st_worker(struct work_struct *work)
+@@ -823,7 +877,18 @@ void mhi_pm_st_worker(struct work_struct *work)
  		case DEV_ST_TRANSITION_SBL:
  			write_lock_irq(&mhi_cntrl->pm_lock);
  			mhi_cntrl->ee = MHI_EE_SBL;
@@ -452,7 +471,7 @@ index f799503..3a063ca 100644
  			/*
  			 * The MHI devices are only created when the client
  			 * device switches its Execution Environment (EE) to
-@@ -847,6 +893,26 @@ void mhi_pm_st_worker(struct work_struct *work)
+@@ -847,6 +912,26 @@ void mhi_pm_st_worker(struct work_struct *work)
  			break;
  		case DEV_ST_TRANSITION_READY:
  			mhi_ready_state_transition(mhi_cntrl);

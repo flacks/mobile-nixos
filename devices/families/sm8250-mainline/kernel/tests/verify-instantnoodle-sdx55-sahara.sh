@@ -57,10 +57,24 @@ done
 grep -Fq 'open(path, O_RDONLY' "$loader" ||
   fail "loader does not open image sources read-only"
 grep -Fq 'case SAHARA_HELLO_CMD:' "$loader" || fail "loader does not handle SAHARA HELLO"
-grep -Fq 'if (packet_length != 48)' "$loader" ||
+grep -Fq 'packet_length != (uint32_t)received' "$loader" ||
+  fail "SAHARA control packets must consume exactly one WWAN packet"
+grep -Fq 'packet_length != 48' "$loader" ||
   fail "SAHARA HELLO fields are not protected by a 48-byte length check"
 grep -Fq 'packet_length != 12' "$loader" ||
-  fail "SAHARA DONE_RESP status is not protected by a 12-byte length check"
+  fail "SAHARA DONE_RESP mode is not protected by a 12-byte length check"
+grep -Fq 'SAHARA_MODE_IMAGE_TX_PENDING 0' "$loader" ||
+  fail "SAHARA pending mode is not defined"
+grep -Fq 'SAHARA_MODE_IMAGE_TX_COMPLETE 1' "$loader" ||
+  fail "SAHARA complete mode is not defined"
+grep -Fq 'if (mode == SAHARA_MODE_IMAGE_TX_COMPLETE)' "$loader" ||
+  fail "loader does not exit only on explicit image-transfer completion"
+grep -Fq 'if (chdb_off >= mhi_cntrl->reg_len - (8 * MHI_DEV_WAKE_DB))' "$patch" ||
+  fail "Mission-mode CHDB offset is not range checked"
+grep -Fq 'if (erdb_off >= mhi_cntrl->reg_len - (8 * mhi_cntrl->total_ev_rings))' "$patch" ||
+  fail "Mission-mode ERDB offset is not range checked"
+grep -Fq 'mhi_cntrl->wake_db = base + chdb_off + (8 * MHI_DEV_WAKE_DB);' "$patch" ||
+  fail "Mission-mode wake doorbell is not refreshed"
 
 for forbidden in \
   'O_WRONLY' \

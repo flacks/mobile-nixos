@@ -33,6 +33,8 @@
 #define SAHARA_READ_DATA64_CMD    0x12u
 #define SAHARA_VERSION            2u
 #define SAHARA_SUCCESS            0u
+#define SAHARA_MODE_IMAGE_TX_PENDING 0u
+#define SAHARA_MODE_IMAGE_TX_COMPLETE 1u
 #define SAHARA_MAX_PACKET         (256u * 1024u)
 
 struct sahara_packet {
@@ -238,7 +240,7 @@ int main(int argc, char **argv)
 {
 	uint8_t buffer[SAHARA_MAX_PACKET];
 	const char *firmware_dir;
-	unsigned int completed_images = 0;
+	bool transfer_complete = false;
 	int modem_fd;
 
 	if (argc != 3) {
@@ -263,9 +265,12 @@ int main(int argc, char **argv)
 		if (received < 0 && errno == EINTR)
 			continue;
 		if (received <= 0) {
-			if (completed_images)
+			if (transfer_complete)
 				break;
-			perror("read MHI SAHARA channel");
+			if (received < 0)
+				perror("read MHI SAHARA channel");
+			else
+				fprintf(stderr, "MHI SAHARA channel closed before transfer completion\n");
 			close(modem_fd);
 			return 1;
 		}
@@ -276,7 +281,7 @@ int main(int argc, char **argv)
 		}
 		command = le32toh(packet->cmd);
 		packet_length = le32toh(packet->length);
-		if (packet_length < 8 || packet_length > (uint32_t)received) {
+		if (packet_length < 8 || packet_length != (uint32_t)received) {
 			fprintf(stderr, "invalid SAHARA packet length: %u/%zd\n",
 				packet_length, received);
 			close(modem_fd);
@@ -321,15 +326,25 @@ int main(int argc, char **argv)
 				result = -1;
 				break;
 			}
-			completed_images++;
 			result = send_simple(modem_fd, SAHARA_DONE_CMD);
 			break;
-		case SAHARA_DONE_RESP_CMD:
-			if (packet_length != 12 || le32toh(packet->done.status) != SAHARA_SUCCESS) {
+		case SAHARA_DONE_RESP_CMD: {
+			uint32_t mode;
+
+			if (packet_length != 12) {
+				errno = EPROTO;
+				result = -1;
+				break;
+			}
+			mode = le32toh(packet->done.status);
+			if (mode == SAHARA_MODE_IMAGE_TX_COMPLETE)
+				transfer_complete = true;
+			else if (mode != SAHARA_MODE_IMAGE_TX_PENDING) {
 				errno = EPROTO;
 				result = -1;
 			}
 			break;
+		}
 		case SAHARA_RESET_RESP_CMD:
 			errno = ECONNRESET;
 			result = -1;
@@ -350,10 +365,11 @@ int main(int argc, char **argv)
 			close(modem_fd);
 			return 1;
 		}
+		if (transfer_complete)
+			break;
 	}
 
-	fprintf(stderr, "SAHARA channel closed after %u image session(s)\n",
-		completed_images);
+	fprintf(stderr, "SAHARA image transfer complete\n");
 	close(modem_fd);
 	return 0;
 }
