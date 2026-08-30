@@ -31,6 +31,14 @@ grep -Fq '&mhi_embedded_sdx55_info' "$patch" ||
   fail "expected exactly one SAHARA uplink channel 2"
 [[ $(grep -Fc 'MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA"' "$patch" || true) -eq 1 ]] ||
   fail "expected exactly one SAHARA downlink channel 3"
+grep -Fq 'MHI_CHANNEL_CONFIG_DL(21, "IPCR", 8, 0)' "$patch" ||
+  fail "IPCR downlink must use the current 7.1.9 channel API"
+if grep -Fq 'MHI_CHANNEL_CONFIG_DL_AUTOQUEUE' "$patch"; then
+  fail "obsolete pre-7.1 autoqueue helper is not supported"
+fi
+if grep -Fq '.auto_queue = true' "$patch"; then
+  fail "obsolete pre-7.1 auto_queue field is not supported"
+fi
 
 # The boot loader may read factory EFS block devices and send their contents
 # to the modem, but must have no host-file persistence or runtime writeback.

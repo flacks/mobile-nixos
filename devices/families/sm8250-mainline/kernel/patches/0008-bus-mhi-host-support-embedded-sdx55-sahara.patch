@@ -133,7 +133,7 @@ index 53c0ffe..a27b84d 100644
  	mutex_unlock(&mhi_chan->mutex);
  
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
-index a738333..68fa29a 100644
+index a738333..9999385 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
 +++ b/drivers/bus/mhi/host/pci_generic.c
 @@ -16,6 +16,7 @@
@@ -160,7 +160,7 @@ index a738333..68fa29a 100644
  };
  
  #define MHI_CHANNEL_CONFIG_UL(ch_num, ch_name, el_count, ev_ring) \
-@@ -313,6 +316,60 @@ static struct mhi_event_config mhi_qcom_sa8775p_events[] = {
+@@ -313,6 +316,45 @@ static struct mhi_event_config mhi_qcom_sa8775p_events[] = {
  	MHI_EVENT_CONFIG_SW_DATA(2, 64),
  };
  
@@ -176,22 +176,7 @@ index a738333..68fa29a 100644
 +	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
 +	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
 +	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 8, 0),
-+	MHI_CHANNEL_CONFIG_DL_AUTOQUEUE(21, "IPCR", 8, 0),
-+	/* BL channel for SBL bootloader — auto-queue for DL */
-+	{
-+		.num = 25,
-+		.name = "BL",
-+		.num_elements = 128,
-+		.event_ring = 1,
-+		.dir = DMA_FROM_DEVICE,
-+		.ee_mask = BIT(MHI_EE_SBL),
-+		.pollcfg = 0,
-+		.doorbell = MHI_DB_BRST_DISABLE,
-+		.lpm_notify = false,
-+		.offload_channel = false,
-+		.doorbell_mode_switch = false,
-+		.auto_queue = true,
-+	},
++	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 8, 0),
 +	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 0),
 +	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
 +	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
@@ -221,7 +206,7 @@ index a738333..68fa29a 100644
  static const struct mhi_channel_config modem_qcom_v1_mhi_channels[] = {
  	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
  	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
-@@ -566,6 +623,18 @@ static const struct mhi_pci_dev_info mhi_foxconn_sdx55_info = {
+@@ -566,6 +608,18 @@ static const struct mhi_pci_dev_info mhi_foxconn_sdx55_info = {
  	.sideband_wake = false,
  };
  
@@ -240,7 +225,7 @@ index a738333..68fa29a 100644
  static const struct mhi_pci_dev_info mhi_foxconn_t99w175_info = {
  	.name = "foxconn-t99w175",
  	.edl = "qcom/sdx55m/foxconn/prog_firehose_sdx55.mbn",
-@@ -949,7 +1018,7 @@ static const struct pci_device_id mhi_pci_id_table[] = {
+@@ -949,7 +1003,7 @@ static const struct pci_device_id mhi_pci_id_table[] = {
  	{ PCI_DEVICE(PCI_VENDOR_ID_QCOM, 0x0304),
  		.driver_data = (kernel_ulong_t) &mhi_qcom_sdx24_info },
  	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, PCI_VENDOR_ID_QCOM, 0x010c),
@@ -249,7 +234,7 @@ index a738333..68fa29a 100644
  	/* EM919x (sdx55), use the same vid:pid as qcom-sdx55m */
  	{ PCI_DEVICE_SUB(PCI_VENDOR_ID_QCOM, 0x0306, 0x18d7, 0x0200),
  		.driver_data = (kernel_ulong_t) &mhi_sierra_em919x_info },
-@@ -1079,6 +1148,9 @@ struct mhi_pci_device {
+@@ -1079,6 +1133,9 @@ struct mhi_pci_device {
  	struct pci_saved_state *pci_state;
  	struct work_struct recovery_work;
  	struct timer_list health_check_timer;
@@ -259,7 +244,7 @@ index a738333..68fa29a 100644
  	unsigned long status;
  	bool reset_on_remove;
  };
-@@ -1344,6 +1416,39 @@ err_get_chdb:
+@@ -1344,6 +1401,39 @@ err_get_chdb:
  	return ret;
  }
  
@@ -299,7 +284,7 @@ index a738333..68fa29a 100644
  static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  {
  	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
-@@ -1361,6 +1466,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1361,6 +1451,9 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  		return -ENOMEM;
  
  	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
@@ -309,7 +294,7 @@ index a738333..68fa29a 100644
  
  	if (pdev->is_virtfn && info->vf_config)
  		mhi_cntrl_config = info->vf_config;
-@@ -1442,6 +1550,12 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1442,6 +1535,12 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
  
@@ -322,7 +307,7 @@ index a738333..68fa29a 100644
  	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
  	if (pci_pme_capable(pdev, PCI_D3hot) && !(info->no_m3)) {
  		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
-@@ -1471,6 +1585,8 @@ static void mhi_pci_remove(struct pci_dev *pdev)
+@@ -1471,6 +1570,8 @@ static void mhi_pci_remove(struct pci_dev *pdev)
  	if (!pdev->is_virtfn)
  		timer_delete_sync(&mhi_pdev->health_check_timer);
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -331,7 +316,7 @@ index a738333..68fa29a 100644
  
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
  		mhi_power_down(mhi_cntrl, true);
-@@ -1502,6 +1618,8 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
+@@ -1502,6 +1603,8 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
@@ -340,7 +325,7 @@ index a738333..68fa29a 100644
  
  	/* Clean up MHI state */
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
-@@ -1548,6 +1666,9 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
+@@ -1548,6 +1651,9 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
  	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -350,7 +335,7 @@ index a738333..68fa29a 100644
  }
  
  static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
-@@ -1616,6 +1737,8 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1616,6 +1722,8 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  		timer_delete(&mhi_pdev->health_check_timer);
  
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -359,7 +344,7 @@ index a738333..68fa29a 100644
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS)
-@@ -1667,6 +1790,9 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1667,6 +1775,9 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  	/* Resume health check */
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
