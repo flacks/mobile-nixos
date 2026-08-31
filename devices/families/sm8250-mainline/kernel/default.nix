@@ -30,7 +30,15 @@ kernelBuilder (
     ++ [
       ./patches/0006-drm-msm-preserve-command-mode-handoff.patch
       ./patches/0007-drm-msm-disable-ubwc-scanout-on-instantnoodle.patch
+      ./patches/0008-01-upstream-mhi-document-sahara-protocol.patch
+      ./patches/0008-02-upstream-mhi-move-sahara-client.patch
+      ./patches/0008-03-upstream-mhi-centralize-sahara-firmware-tables.patch
+      ./patches/0008-04-upstream-mhi-add-qdu100-sahara-variant.patch
+      ./patches/0008-05-upstream-mhi-load-ddr-training-by-serial.patch
+      ./patches/0008-06-upstream-mhi-capture-ddr-training.patch
+      ./patches/0008-07-upstream-mhi-expose-ddr-training-sysfs.patch
       ./patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch
+      ./patches/0009-bus-mhi-sahara-add-chimera-policy.patch
       ./patches/0010-arm64-dts-qcom-route-sm8250-pcie2-msi-via-gic-mbi.patch
     ];
 
