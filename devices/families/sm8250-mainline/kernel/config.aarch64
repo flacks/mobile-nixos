@@ -1833,8 +1833,13 @@ CONFIG_QCOM_EBI2=y
 CONFIG_MHI_BUS=m
 # CONFIG_MHI_BUS_DEBUG is not set
 CONFIG_MHI_BUS_PCI_GENERIC=m
-CONFIG_MHI_SAHARA=m
 # CONFIG_MHI_BUS_EP is not set
+
+#
+# MHI host client drivers
+#
+CONFIG_MHI_SAHARA=m
+# end of MHI host client drivers
 # end of Bus devices
 
 # CONFIG_CACHEMAINT_FOR_HOTPLUG is not set
