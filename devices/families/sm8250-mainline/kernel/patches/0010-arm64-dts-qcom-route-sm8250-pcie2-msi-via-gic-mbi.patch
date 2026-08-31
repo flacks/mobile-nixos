@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 30 Aug 2026 21:40:00 -0400
+Subject: [PATCH] arm64: dts: qcom: sm8250: route PCIe2 MSI via GIC MBI
+
+Qualcomm's downstream SM8250 description routes PCIe2 through an
+external MSI controller backed by the GIC SETSPI alias at 0x17a10040,
+using GIC_SPI 832 through 863. The corresponding upstream mechanism is
+the GICv3 Message Based Interrupt (MBI) domain.
+
+Expose only PCIe2's range through the GIC MBI domain and select it as
+PCIe2's MSI parent. The MBI binding uses full GIC interrupt IDs, so the
+downstream Device Tree SPI range 832..863 becomes INTID 864..895. The
+alias property names the frame base at 0x17a10000; the generic MBI
+irqchip adds the 0x40 SETSPI offset when composing the doorbell.
+
+Unlike DesignWare integrated MSI on this platform, the generic MBI path
+prepares an IOMMU mapping for the requesting endpoint and composes its
+MSI message with the endpoint-visible IOVA. Keep PCIe0 on its existing
+path so the modem controller is the only changed variable.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ arch/arm64/boot/dts/qcom/sm8250.dtsi | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8250.dtsi b/arch/arm64/boot/dts/qcom/sm8250.dtsi
+index a90b68d0c936..0ce5ab112ddb 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250.dtsi
++++ b/arch/arm64/boot/dts/qcom/sm8250.dtsi
+@@ -2390,6 +2390,7 @@ pcie2: pcie@1c10000 {
+ 			linux,pci-domain = <2>;
+ 			bus-range = <0x00 0xff>;
+ 			num-lanes = <2>;
++			msi-parent = <&intc>;
+ 
+ 			#address-cells = <3>;
+ 			#size-cells = <2>;
+@@ -6109,6 +6110,10 @@ intc: interrupt-controller@17a00000 {
+ 			interrupt-controller;
+ 			reg = <0x0 0x17a00000 0x0 0x10000>,     /* GICD */
+ 			      <0x0 0x17a60000 0x0 0x100000>;    /* GICR * 8 */
++			msi-controller;
++			mbi-ranges = <864 32>;
++			mbi-alias = <0x0 0x17a10000>;
++
+ 			interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH>;
+ 		};
+ 
+-- 
+2.51.0
