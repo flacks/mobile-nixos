@@ -7,8 +7,6 @@ loader="$kernel_dir/../modem/mhi-sahara-readonly.c"
 default_nix="$kernel_dir/default.nix"
 guard_checker="$kernel_dir/tests/sdx55_poll_guard.py"
 hello_mode_test="$kernel_dir/tests/mhi-sahara-hello-mode.c"
-hello_mode_test_bin=$(mktemp)
-trap 'rm -f "$hello_mode_test_bin"' EXIT
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -84,6 +82,7 @@ grep -Fq 'Fence polling diagnostics against PM/MMIO teardown.' "$patch" ||
   fail "poll diagnostic MMIO reads are not PM fenced"
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
+hello_mode_test_bin="$tmpdir/mhi-sahara-hello-mode"
 for source in \
   drivers/bus/mhi/host/boot.c \
   drivers/bus/mhi/host/internal.h \
@@ -100,8 +99,6 @@ if ! python3 "$guard_checker" \
   "$tmpdir/drivers/bus/mhi/host/pci_generic.c"; then
   fail "event-ring poll is not inside validated PM read-side critical section"
 fi
-rm -rf "$tmpdir"
-trap - EXIT
 grep -Fq 'bhi_valid = !mhi_cntrl->read_reg(' "$patch" ||
   fail "poll diagnostics ignore the BHI register callback result"
 grep -Fq 'mhi_cntrl->read_reg(' "$patch" ||

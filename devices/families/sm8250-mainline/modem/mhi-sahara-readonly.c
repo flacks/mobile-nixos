@@ -30,12 +30,18 @@
 #define SAHARA_DONE_RESP_CMD      0x06u
 #define SAHARA_RESET_CMD          0x07u
 #define SAHARA_RESET_RESP_CMD     0x08u
+#define SAHARA_DUMP_DEBUG32_CMD   0x09u
+#define SAHARA_DUMP_READ32_CMD    0x0au
+#define SAHARA_CMD_READY_CMD      0x0bu
+#define SAHARA_DUMP_DEBUG64_CMD   0x10u
+#define SAHARA_DUMP_READ64_CMD    0x11u
 #define SAHARA_READ_DATA64_CMD    0x12u
 #define SAHARA_VERSION            2u
 #define SAHARA_SUCCESS            0u
 #define SAHARA_MODE_IMAGE_TX_PENDING 0u
 #define SAHARA_MODE_IMAGE_TX_COMPLETE 1u
 #define SAHARA_MODE_MEMORY_DEBUG  2u
+#define SAHARA_MODE_COMMAND       3u
 #define MHI_WWAN_MAX_MTU 0x8000u
 #define SAHARA_MAX_PACKET         (256u * 1024u)
 
@@ -221,8 +227,16 @@ static int send_hello_response(int modem_fd, const struct sahara_packet *request
 	struct sahara_packet response = { 0 };
 	uint32_t requested_mode = le32toh(request->hello.mode);
 
-	if (requested_mode == SAHARA_MODE_MEMORY_DEBUG) {
+	switch (requested_mode) {
+	case SAHARA_MODE_IMAGE_TX_PENDING:
+	case SAHARA_MODE_IMAGE_TX_COMPLETE:
+	case SAHARA_MODE_COMMAND:
+		break;
+	case SAHARA_MODE_MEMORY_DEBUG:
 		errno = EOPNOTSUPP;
+		return -1;
+	default:
+		errno = EPROTO;
 		return -1;
 	}
 
@@ -242,6 +256,30 @@ static int send_simple(int modem_fd, uint32_t command)
 	response.cmd = htole32(command);
 	response.length = htole32(8);
 	return write_all(modem_fd, &response, 8);
+}
+
+static const char *sahara_command_diagnostic(uint32_t command)
+{
+	switch (command) {
+	case SAHARA_CMD_READY_CMD:
+		return "SAHARA CMD_READY received while image transfer was requested";
+	case SAHARA_DUMP_DEBUG32_CMD:
+	case SAHARA_DUMP_READ32_CMD:
+	case SAHARA_DUMP_DEBUG64_CMD:
+	case SAHARA_DUMP_READ64_CMD:
+		return "SAHARA memory-debug/read command received; refusing dump mode";
+	default:
+		return "unsupported SAHARA command";
+	}
+}
+
+static void log_packet_metadata(uint32_t command, uint32_t packet_length,
+				const struct sahara_packet *packet)
+{
+	fprintf(stderr, "SAHARA RX command=%#x length=%u\n", command, packet_length);
+	if (command == SAHARA_HELLO_CMD && packet_length == 48)
+		fprintf(stderr, "SAHARA HELLO mode=%u length=%u\n",
+			le32toh(packet->hello.mode), packet_length);
 }
 
 int main(int argc, char **argv)
@@ -295,6 +333,7 @@ int main(int argc, char **argv)
 			close(modem_fd);
 			return 1;
 		}
+		log_packet_metadata(command, packet_length, packet);
 
 		switch (command) {
 		case SAHARA_HELLO_CMD:
@@ -357,10 +396,25 @@ int main(int argc, char **argv)
 			errno = ECONNRESET;
 			result = -1;
 			break;
+		case SAHARA_CMD_READY_CMD:
+			fprintf(stderr, "%s: command=%#x length=%u\n",
+				sahara_command_diagnostic(command), command, packet_length);
+			errno = EPROTO;
+			result = -1;
+			break;
+		case SAHARA_DUMP_DEBUG32_CMD:
+		case SAHARA_DUMP_READ32_CMD:
+		case SAHARA_DUMP_DEBUG64_CMD:
+		case SAHARA_DUMP_READ64_CMD:
+			fprintf(stderr, "%s: command=%#x length=%u\n",
+				sahara_command_diagnostic(command), command, packet_length);
+			errno = EOPNOTSUPP;
+			result = -1;
+			break;
 		default:
-			fprintf(stderr, "unsupported SAHARA command %#x; refusing dump/writeback mode\n",
-				command);
-			errno = ENOTSUP;
+			fprintf(stderr, "%s: command=%#x length=%u\n",
+				sahara_command_diagnostic(command), command, packet_length);
+			errno = EPROTO;
 			result = -1;
 			break;
 		}
