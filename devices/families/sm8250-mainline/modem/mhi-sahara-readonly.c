@@ -35,6 +35,7 @@
 #define SAHARA_SUCCESS            0u
 #define SAHARA_MODE_IMAGE_TX_PENDING 0u
 #define SAHARA_MODE_IMAGE_TX_COMPLETE 1u
+#define SAHARA_MODE_MEMORY_DEBUG  2u
 #define MHI_WWAN_MAX_MTU 0x8000u
 #define SAHARA_MAX_PACKET         (256u * 1024u)
 
@@ -218,13 +219,19 @@ static int serve_range(int modem_fd, const char *firmware_dir, uint64_t image,
 static int send_hello_response(int modem_fd, const struct sahara_packet *request)
 {
 	struct sahara_packet response = { 0 };
+	uint32_t requested_mode = le32toh(request->hello.mode);
+
+	if (requested_mode == SAHARA_MODE_MEMORY_DEBUG) {
+		errno = EOPNOTSUPP;
+		return -1;
+	}
 
 	response.cmd = htole32(SAHARA_HELLO_RESP_CMD);
 	response.length = htole32(48);
 	response.hello.version = htole32(SAHARA_VERSION);
 	response.hello.compatible = htole32(1);
 	response.hello.max_len = 0;
-	response.hello.mode = request->hello.mode;
+	response.hello.mode = htole32(SAHARA_MODE_IMAGE_TX_PENDING);
 	return write_all(modem_fd, &response, 48);
 }
 

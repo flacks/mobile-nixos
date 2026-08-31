@@ -6,6 +6,9 @@ patch="$kernel_dir/patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch
 loader="$kernel_dir/../modem/mhi-sahara-readonly.c"
 default_nix="$kernel_dir/default.nix"
 guard_checker="$kernel_dir/tests/sdx55_poll_guard.py"
+hello_mode_test="$kernel_dir/tests/mhi-sahara-hello-mode.c"
+hello_mode_test_bin=$(mktemp)
+trap 'rm -f "$hello_mode_test_bin"' EXIT
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -210,5 +213,10 @@ done
 # Mobile NixOS kernel expression, not an unrelated local checkout.
 git -C "$LINUX_SRC" apply --check "$patch" ||
   fail "patch does not apply to exact pinned Linux source"
+
+cc -std=gnu11 -Wall -Wextra -Werror "$hello_mode_test" -o "$hello_mode_test_bin" ||
+  fail "failed to compile SAHARA HELLO mode regression"
+"$hello_mode_test_bin" ||
+  fail "SAHARA HELLO mode regression failed"
 
 printf 'PASS: embedded SDX55 SAHARA boot path is scoped and has no EFS persistence/writeback\n'
