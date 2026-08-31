@@ -125,15 +125,12 @@ grep -Fq 'current_ee = mhi_get_exec_env(mhi_cntrl);' "$patch" ||
 grep -Fq 'current_ee != MHI_EE_SBL' "$patch" ||
   fail "stale SBL transitions are not discarded"
 
-# The boot loader may read factory EFS block devices and send their contents
-# to the modem, but must have no host-file persistence or runtime writeback.
+# Every transferable image must come from the immutable Mission firmware
+# directory. Modem EFS/NV partitions are outside this loader's authority.
 [[ -f "$loader" ]] || fail "missing read-only SAHARA userspace loader"
-for mapping in \
-  '{ 16, "/dev/disk/by-partlabel/mdm1m9kefs1", false }' \
-  '{ 17, "/dev/disk/by-partlabel/mdm1m9kefs2", false }' \
-  '{ 20, "/dev/disk/by-partlabel/mdm1m9kefs3", false }'; do
-  grep -Fq "$mapping" "$loader" || fail "missing direct read-only EFS mapping: $mapping"
-done
+if grep -Eiq 'mdm1m9kefs|by-partlabel|/dev/|relative_to_firmware_dir[^;]*false' "$loader"; then
+  fail "loader contains a source outside the immutable Mission firmware directory"
+fi
 
 grep -Fq 'open(path, O_RDONLY' "$loader" ||
   fail "loader does not open image sources read-only"
@@ -154,6 +151,9 @@ grep -Fq 'uint8_t buffer[MHI_WWAN_MAX_MTU]' "$loader" ||
   fail "image transfer buffer exceeds the MHI WWAN transport MTU"
 grep -Fq 'if (mode == SAHARA_MODE_IMAGE_TX_COMPLETE)' "$loader" ||
   fail "loader does not exit only on explicit image-transfer completion"
+if grep -Fq 'send_simple(modem_fd, SAHARA_RESET_CMD)' "$loader"; then
+  fail "rejected or unsupported packets must not emit a generic reset"
+fi
 grep -Fq 'size_t chdb_span = 8 * (MHI_DEV_WAKE_DB + 1);' "$patch" ||
   fail "Mission-mode CHDB span omits the complete wake doorbell"
 grep -Fq 'size_t erdb_span;' "$patch" ||
@@ -216,4 +216,4 @@ cc -std=gnu11 -Wall -Wextra -Werror "$hello_mode_test" -o "$hello_mode_test_bin"
 "$hello_mode_test_bin" ||
   fail "SAHARA HELLO mode regression failed"
 
-printf 'PASS: embedded SDX55 SAHARA boot path is scoped and has no EFS persistence/writeback\n'
+printf 'PASS: embedded SDX55 SAHARA boot path is scoped to Mission firmware with no EFS access or writeback\n'

@@ -2,10 +2,10 @@
 /*
  * Minimal read-only Qualcomm SAHARA image server for the embedded SDX55M.
  *
- * This process writes protocol responses and requested image bytes only to the
- * MHI character device. Every host image, including the three factory EFS
- * partitions, is opened O_RDONLY and served directly; nothing is copied back
- * to disk and memory-debug/writeback mode is deliberately unsupported.
+ * This process writes protocol responses and requested Mission-firmware bytes
+ * only to the MHI character device. Sources are opened O_RDONLY beneath the
+ * approved firmware directory; EFS/NV, memory-debug, and writeback paths are
+ * deliberately unsupported.
  */
 
 #include <endian.h>
@@ -82,14 +82,13 @@ struct image_source {
 	bool relative_to_firmware_dir;
 };
 
-/* IDs observed from the stock SDX55M host-loader sequence. */
+/* Mission-firmware IDs observed from the stock SDX55M host-loader sequence.
+ * Stock EFS/NV IDs are intentionally absent from this table.
+ */
 static const struct image_source image_sources[] = {
 	{ 6,  "apps.mbn", true },
 	{ 8,  "qdsp6sw.mbn", true },
 	{ 9,  "mdmddr.mbn", true },
-	{ 16, "/dev/disk/by-partlabel/mdm1m9kefs1", false },
-	{ 17, "/dev/disk/by-partlabel/mdm1m9kefs2", false },
-	{ 20, "/dev/disk/by-partlabel/mdm1m9kefs3", false },
 	{ 23, "aop.mbn", true },
 	{ 25, "tz.mbn", true },
 	{ 29, "acdb.mbn", true },
@@ -280,6 +279,15 @@ static void log_packet_metadata(uint32_t command, uint32_t packet_length,
 	if (command == SAHARA_HELLO_CMD && packet_length == 48)
 		fprintf(stderr, "SAHARA HELLO mode=%u length=%u\n",
 			le32toh(packet->hello.mode), packet_length);
+	else if (command == SAHARA_READ_DATA_CMD && packet_length == 20)
+		fprintf(stderr, "SAHARA READ image=%u offset=%u length=%u\n",
+			le32toh(packet->read.image), le32toh(packet->read.offset),
+			le32toh(packet->read.length));
+	else if (command == SAHARA_READ_DATA64_CMD && packet_length == 32)
+		fprintf(stderr, "SAHARA READ64 image=%" PRIu64 " offset=%" PRIu64
+			" length=%" PRIu64 "\n",
+			le64toh(packet->read64.image), le64toh(packet->read64.offset),
+			le64toh(packet->read64.length));
 }
 
 int main(int argc, char **argv)
@@ -419,10 +427,6 @@ int main(int argc, char **argv)
 			break;
 		}
 		if (result < 0) {
-			int saved_errno = errno;
-
-			(void)send_simple(modem_fd, SAHARA_RESET_CMD);
-			errno = saved_errno;
 			perror("SAHARA transfer");
 			close(modem_fd);
 			return 1;

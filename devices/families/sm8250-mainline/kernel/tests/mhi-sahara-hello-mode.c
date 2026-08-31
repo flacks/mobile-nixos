@@ -28,6 +28,17 @@ static void safe_hello_mode_requests_image_transfer(uint32_t requested_mode)
 	close(sockets[1]);
 }
 
+static void image_sources_are_mission_firmware_only(void)
+{
+	size_t i;
+
+	assert(find_source(16) == NULL);
+	assert(find_source(17) == NULL);
+	assert(find_source(20) == NULL);
+	for (i = 0; i < sizeof(image_sources) / sizeof(image_sources[0]); i++)
+		assert(image_sources[i].relative_to_firmware_dir);
+}
+
 static void hello_mode_is_refused_without_a_response(uint32_t requested_mode,
 						     int expected_errno)
 {
@@ -90,8 +101,44 @@ static void hello_packet_metadata_is_logged(void)
 		      "SAHARA HELLO mode=3 length=48\n") == 0);
 }
 
+static void read_packet_metadata_is_logged(void)
+{
+	struct sahara_packet packet = { 0 };
+	char output[256] = { 0 };
+	int stderr_copy;
+	int pipes[2];
+	ssize_t received;
+
+	assert(pipe(pipes) == 0);
+	stderr_copy = dup(STDERR_FILENO);
+	assert(stderr_copy >= 0);
+	assert(dup2(pipes[1], STDERR_FILENO) == STDERR_FILENO);
+	close(pipes[1]);
+	packet.read.image = htole32(42);
+	packet.read.offset = htole32(4096);
+	packet.read.length = htole32(8192);
+	log_packet_metadata(SAHARA_READ_DATA_CMD, 20, &packet);
+	memset(&packet, 0, sizeof(packet));
+	packet.read64.image = htole64(37);
+	packet.read64.offset = htole64(UINT64_C(4294967296));
+	packet.read64.length = htole64(32768);
+	log_packet_metadata(SAHARA_READ_DATA64_CMD, 32, &packet);
+	assert(fflush(stderr) == 0);
+	assert(dup2(stderr_copy, STDERR_FILENO) == STDERR_FILENO);
+	close(stderr_copy);
+	received = read(pipes[0], output, sizeof(output) - 1);
+	assert(received > 0);
+	close(pipes[0]);
+	assert(strcmp(output,
+		      "SAHARA RX command=0x3 length=20\n"
+		      "SAHARA READ image=42 offset=4096 length=8192\n"
+		      "SAHARA RX command=0x12 length=32\n"
+		      "SAHARA READ64 image=37 offset=4294967296 length=32768\n") == 0);
+}
+
 int main(void)
 {
+	image_sources_are_mission_firmware_only();
 	safe_hello_mode_requests_image_transfer(SAHARA_MODE_IMAGE_TX_PENDING);
 	safe_hello_mode_requests_image_transfer(SAHARA_MODE_IMAGE_TX_COMPLETE);
 	safe_hello_mode_requests_image_transfer(SAHARA_MODE_COMMAND);
@@ -100,5 +147,6 @@ int main(void)
 	hello_mode_is_refused_without_a_response(UINT32_MAX, EPROTO);
 	unsupported_command_diagnostics_are_accurate();
 	hello_packet_metadata_is_logged();
+	read_packet_metadata_is_logged();
 	return 0;
 }
