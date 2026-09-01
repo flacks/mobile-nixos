@@ -108,7 +108,7 @@ grep -Pzq 'case SAHARA_MEM_DEBUG64_CMD:\s*if \(context->allow_memory_dump\)\s*sa
   fail "disabled memory-dump commands do not fail output-free"
 grep -Pzq 'case SAHARA_CMD_READY_CMD:\s*if \(context->allow_command_mode\)\s*sahara_command_ready\(context\);\s*break;' "$sahara" ||
   fail "disabled command mode does not fail output-free"
-grep -Pzq 'static void sahara_mhi_remove\([^}]*cancel_work_sync\(&context->fw_work\);\s*cancel_work_sync\(&context->dump_work\);\s*cancel_work_sync\(&context->read_data_work\);\s*cancel_work_sync\(&context->cmd_work\);' "$sahara" ||
-  fail "Sahara remove does not synchronously cancel every queued worker"
+grep -Pzq 'static void sahara_mhi_remove\([^}]*mhi_unprepare_from_transfer\(mhi_dev\);\s*cancel_work_sync\(&context->fw_work\);\s*cancel_work_sync\(&context->dump_work\);\s*cancel_work_sync\(&context->read_data_work\);\s*cancel_work_sync\(&context->cmd_work\);' "$sahara" ||
+  fail "Sahara remove does not quiesce MHI transfers before synchronously cancelling every queued worker"
 
 printf 'PASS: embedded SDX55 uses the upstream kernel Sahara client with strict no-EFS policy\n'

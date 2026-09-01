@@ -202,14 +202,21 @@ index 72ac751..e703ed9 100644
  
  	return 0;
  }
-@@ -1202,6 +1236,7 @@ static void sahara_mhi_remove(struct mhi_device *mhi_dev)
+@@ -1200,12 +1234,13 @@ static void sahara_mhi_remove(struct mhi_device *mhi_dev)
+ {
+ 	struct sahara_context *context = dev_get_drvdata(&mhi_dev->dev);
  
++	mhi_unprepare_from_transfer(mhi_dev);
  	cancel_work_sync(&context->fw_work);
  	cancel_work_sync(&context->dump_work);
 +	cancel_work_sync(&context->read_data_work);
  	cancel_work_sync(&context->cmd_work);
  	vfree(context->mem_dump);
  	sahara_release_image(context);
+-	mhi_unprepare_from_transfer(mhi_dev);
+ }
+ 
+ static void sahara_mhi_ul_xfer_cb(struct mhi_device *mhi_dev, struct mhi_result *mhi_result)
 diff --git a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
 index a379617..7b0ee5e 100644
 --- a/drivers/bus/mhi/host/internal.h
