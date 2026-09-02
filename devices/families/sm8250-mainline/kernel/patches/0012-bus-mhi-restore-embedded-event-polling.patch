@@ -81,7 +81,7 @@ index c872d31..411d625 100644
  	const struct mhi_pci_dev_info *info;
  	unsigned long status;
  	bool reset_on_remove;
-@@ -1325,6 +1330,49 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
+@@ -1325,6 +1330,53 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
  	pm_runtime_put(mhi_cntrl->cntrl_dev);
  }
  
