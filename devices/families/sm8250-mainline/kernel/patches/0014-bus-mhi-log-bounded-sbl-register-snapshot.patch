@@ -70,11 +70,14 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))
  		schedule_delayed_work(&mhi_pdev->poll_work,
  				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
-@@ -1382,6 +1416,7 @@ static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev)
+@@ -1382,7 +1416,9 @@ static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev)
  	if (mhi_pdev->mhi_cntrl.ee != MHI_EE_AMSS)
  		clear_bit(MHI_PCI_DEV_MISSION_QUEUED, &mhi_pdev->status);
  
++	if (test_and_set_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))
++		return;
++
 +	mhi_pdev->poll_count = 0;
- 	set_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status);
+-	set_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status);
  	schedule_delayed_work(&mhi_pdev->poll_work,
  			      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
