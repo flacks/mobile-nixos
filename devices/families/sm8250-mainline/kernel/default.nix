@@ -44,6 +44,7 @@ kernelBuilder (
       ./patches/0012-bus-mhi-restore-embedded-event-polling.patch
       ./patches/0013-bus-mhi-recover-lost-amss-event.patch
       ./patches/0014-bus-mhi-log-bounded-poll-boundaries.patch
+      ./patches/0015-soc-qcom-add-instantnoodle-sdx55-lifecycle.patch
     ];
 
     isCompressed = "gz";

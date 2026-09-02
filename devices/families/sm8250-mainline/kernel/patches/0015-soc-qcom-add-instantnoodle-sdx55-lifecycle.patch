@@ -1,0 +1,195 @@
+From: Jean Lucas <jean@4ray.co>
+Date: Wed, 2 Sep 2026 20:18:00 -0400
+Subject: [PATCH] soc: qcom: add instantnoodle SDX55 lifecycle GPIOs
+
+The stock SDX55 ESOC driver owns four modem lifecycle signals and raises
+AP2MDM_STATUS before userspace performs the Sahara image transfer. The
+instantnoodle mainline device tree currently leaves all four signals
+unclaimed.
+
+Add a board-specific, bounded lifecycle driver which reproduces only the
+proven non-reset state: keep AP2MDM_ERRFATAL low, observe the two modem
+outputs, then assert AP2MDM_STATUS. Log input transitions for diagnosis.
+Do not implement reset, retry, ramdump, or modem-data access.
+
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+index 7751284..a8ed0e1 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -51,6 +51,18 @@
+ 		serial1 = &uart6;
+ 	};
+ 
++	sdx55_lifecycle: sdx55-lifecycle {
++		compatible = "oneplus,instantnoodle-sdx55-lifecycle";
++
++		pinctrl-names = "default";
++		pinctrl-0 = <&sdx55_mdm2ap_default &sdx55_ap2mdm_default>;
++
++		mdm2ap-errfatal-gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;
++		mdm2ap-status-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
++		ap2mdm-status-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
++		ap2mdm-errfatal-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
++	};
++
+ 	wcd938x: audio-codec {
+ 		compatible = "qcom,wcd9380-codec";
+ 
+@@ -1260,6 +1272,20 @@
+ &tlmm {
+ 	gpio-reserved-ranges = <28 4>, <40 4>;
+ 
++	sdx55_mdm2ap_default: sdx55-mdm2ap-default-state {
++		pins = "gpio1", "gpio3";
++		function = "gpio";
++		drive-strength = <8>;
++		bias-disable;
++	};
++
++	sdx55_ap2mdm_default: sdx55-ap2mdm-default-state {
++		pins = "gpio56", "gpio57";
++		function = "gpio";
++		drive-strength = <16>;
++		bias-disable;
++	};
++
+ 	bt_en_state: bt-default-state {
+ 		pins = "gpio21";
+ 		function = "gpio";
+diff --git a/drivers/soc/qcom/Makefile b/drivers/soc/qcom/Makefile
+index b7f1d2a..7266d74 100644
+--- a/drivers/soc/qcom/Makefile
++++ b/drivers/soc/qcom/Makefile
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-2.0
+ CFLAGS_rpmh-rsc.o := -I$(src)
+ CFLAGS_qcom_aoss.o := -I$(src)
++obj-$(CONFIG_ARCH_QCOM) += instantnoodle-sdx55-lifecycle.o
+ obj-$(CONFIG_QCOM_AOSS_QMP) +=	qcom_aoss.o
+ obj-$(CONFIG_QCOM_GENI_SE) +=	qcom-geni-se.o
+ obj-$(CONFIG_QCOM_COMMAND_DB) += cmd-db.o
+diff --git a/drivers/soc/qcom/instantnoodle-sdx55-lifecycle.c b/drivers/soc/qcom/instantnoodle-sdx55-lifecycle.c
+new file mode 100644
+index 0000000..c3a3171
+--- /dev/null
++++ b/drivers/soc/qcom/instantnoodle-sdx55-lifecycle.c
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* OnePlus instantnoodle embedded SDX55 lifecycle GPIO canary. */
++
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++
++struct instantnoodle_sdx55 {
++	struct device *dev;
++	struct gpio_desc *mdm2ap_status;
++	struct gpio_desc *mdm2ap_errfatal;
++};
++
++static irqreturn_t instantnoodle_sdx55_status_irq(int irq, void *data)
++{
++	struct instantnoodle_sdx55 *sdx55 = data;
++
++	dev_info_ratelimited(sdx55->dev, "MDM2AP_STATUS=%d\n",
++			     gpiod_get_value_cansleep(sdx55->mdm2ap_status));
++
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t instantnoodle_sdx55_errfatal_irq(int irq, void *data)
++{
++	struct instantnoodle_sdx55 *sdx55 = data;
++
++	dev_info_ratelimited(sdx55->dev, "MDM2AP_ERRFATAL=%d\n",
++			     gpiod_get_value_cansleep(sdx55->mdm2ap_errfatal));
++
++	return IRQ_HANDLED;
++}
++
++static int instantnoodle_sdx55_request_irq(struct platform_device *pdev,
++					   struct gpio_desc *gpio,
++					   irq_handler_t handler,
++					   const char *name,
++					   void *data)
++{
++	int irq = gpiod_to_irq(gpio);
++
++	if (irq < 0)
++		return dev_err_probe(&pdev->dev, irq,
++				     "failed to map %s interrupt\n", name);
++
++	return devm_request_threaded_irq(&pdev->dev, irq, NULL, handler,
++					 IRQF_TRIGGER_RISING |
++					 IRQF_TRIGGER_FALLING | IRQF_ONESHOT,
++					 name, data);
++}
++
++static int instantnoodle_sdx55_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct instantnoodle_sdx55 *sdx55;
++	struct gpio_desc *ap2mdm_status;
++	struct gpio_desc *ap2mdm_errfatal;
++	int ret;
++
++	sdx55 = devm_kzalloc(dev, sizeof(*sdx55), GFP_KERNEL);
++	if (!sdx55)
++		return -ENOMEM;
++
++	sdx55->dev = dev;
++
++	ap2mdm_errfatal = devm_gpiod_get(dev, "ap2mdm-errfatal", GPIOD_OUT_LOW);
++	if (IS_ERR(ap2mdm_errfatal))
++		return dev_err_probe(dev, PTR_ERR(ap2mdm_errfatal),
++				     "failed to hold AP2MDM_ERRFATAL low\n");
++
++	sdx55->mdm2ap_status = devm_gpiod_get(dev, "mdm2ap-status", GPIOD_IN);
++	if (IS_ERR(sdx55->mdm2ap_status))
++		return dev_err_probe(dev, PTR_ERR(sdx55->mdm2ap_status),
++				     "failed to observe MDM2AP_STATUS\n");
++
++	sdx55->mdm2ap_errfatal = devm_gpiod_get(dev, "mdm2ap-errfatal", GPIOD_IN);
++	if (IS_ERR(sdx55->mdm2ap_errfatal))
++		return dev_err_probe(dev, PTR_ERR(sdx55->mdm2ap_errfatal),
++				     "failed to observe MDM2AP_ERRFATAL\n");
++
++	ret = instantnoodle_sdx55_request_irq(pdev, sdx55->mdm2ap_status,
++			instantnoodle_sdx55_status_irq, "mdm2ap-status", sdx55);
++	if (ret)
++		return ret;
++
++	ret = instantnoodle_sdx55_request_irq(pdev, sdx55->mdm2ap_errfatal,
++			instantnoodle_sdx55_errfatal_irq, "mdm2ap-errfatal", sdx55);
++	if (ret)
++		return ret;
++
++	ap2mdm_status = devm_gpiod_get(dev, "ap2mdm-status", GPIOD_OUT_HIGH);
++	if (IS_ERR(ap2mdm_status))
++		return dev_err_probe(dev, PTR_ERR(ap2mdm_status),
++				     "failed to assert AP2MDM_STATUS\n");
++
++	dev_info(dev, "AP2MDM_STATUS=1 AP2MDM_ERRFATAL=0; MDM2AP_STATUS=%d MDM2AP_ERRFATAL=%d\n",
++		 gpiod_get_value_cansleep(sdx55->mdm2ap_status),
++		 gpiod_get_value_cansleep(sdx55->mdm2ap_errfatal));
++
++	return 0;
++}
++
++static const struct of_device_id instantnoodle_sdx55_of_match[] = {
++	{ .compatible = "oneplus,instantnoodle-sdx55-lifecycle" },
++	{ }
++};
++
++static struct platform_driver instantnoodle_sdx55_driver = {
++	.probe = instantnoodle_sdx55_probe,
++	.driver = {
++		.name = "instantnoodle-sdx55-lifecycle",
++		.of_match_table = instantnoodle_sdx55_of_match,
++		.suppress_bind_attrs = true,
++	},
++};
++builtin_platform_driver(instantnoodle_sdx55_driver);
