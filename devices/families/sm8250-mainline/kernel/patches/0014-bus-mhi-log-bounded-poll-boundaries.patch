@@ -1,0 +1,141 @@
+diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
+index 92b4eb3..a39e0ee 100644
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -1172,6 +1172,7 @@ struct mhi_pci_device {
+ 	struct work_struct recovery_work;
+ 	struct timer_list health_check_timer;
+ 	struct delayed_work poll_work;
++	unsigned int poll_count;
+ 	const struct mhi_pci_dev_info *info;
+ 	unsigned long status;
+ 	bool reset_on_remove;
+@@ -1333,30 +1334,95 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
+ 
+ #define MHI_PCI_POLL_INTERVAL_MS 50
+ 
++static bool mhi_pci_poll_diag_sample(unsigned int count)
++{
++	return count <= 4 || count == 20 || count == 40 || count == 80 ||
++		count == 160 || count == 320 || count == 640 || count == 1280;
++}
++
+ static void mhi_pci_poll_worker(struct work_struct *work)
+ {
+ 	struct mhi_pci_device *mhi_pdev =
+ 		container_of(work, struct mhi_pci_device, poll_work.work);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
++	enum mhi_pm_state pre_pm, locked_pm;
++	enum mhi_ee_type pre_ee, locked_ee;
++	unsigned int count;
++	bool diag_sample, reg_valid, pm_error;
++	bool poll_attempted = false, poll_returned = false;
+ 	bool queue_mission = false;
++	u32 mhistatus = U32_MAX;
++	u32 bhi_ee = U32_MAX, bhi_status = U32_MAX, bhi_errcode = U32_MAX;
++	u32 bhi_errdbg1 = U32_MAX, bhi_errdbg2 = U32_MAX, bhi_errdbg3 = U32_MAX;
++	u32 bhie_txvecstatus = U32_MAX;
++	int mhistatus_ret = -ENODEV, bhi_ee_ret = -ENODEV;
++	int bhi_status_ret = -ENODEV, bhi_errcode_ret = -ENODEV;
++	int bhi_errdbg1_ret = -ENODEV, bhi_errdbg2_ret = -ENODEV;
++	int bhi_errdbg3_ret = -ENODEV, bhie_txvecstatus_ret = -ENODEV;
+ 
+ 	if (!test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status) ||
+ 	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
+ 		return;
+ 
+-	dev_info_once(mhi_cntrl->cntrl_dev,
+-		      "Event poll worker entered ee=%d pm=%x\n",
+-		      mhi_cntrl->ee, mhi_cntrl->pm_state);
++	count = ++mhi_pdev->poll_count;
++	diag_sample = mhi_pci_poll_diag_sample(count);
++	pre_pm = READ_ONCE(mhi_cntrl->pm_state);
++	pre_ee = READ_ONCE(mhi_cntrl->ee);
+ 
+ 	read_lock_bh(&mhi_cntrl->pm_lock);
+-	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
+-	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
++	locked_pm = mhi_cntrl->pm_state;
++	locked_ee = mhi_cntrl->ee;
++	reg_valid = MHI_REG_ACCESS_VALID(locked_pm);
++	pm_error = MHI_PM_IN_ERROR_STATE(locked_pm);
++
++	if (reg_valid && !pm_error) {
++		if (diag_sample) {
++			mhistatus_ret = mhi_cntrl->read_reg(mhi_cntrl,
++				mhi_cntrl->regs + MHISTATUS, &mhistatus);
++			if (mhi_cntrl->bhi) {
++				bhi_ee_ret = mhi_cntrl->read_reg(mhi_cntrl,
++					mhi_cntrl->bhi + BHI_EXECENV, &bhi_ee);
++				bhi_status_ret = mhi_cntrl->read_reg(mhi_cntrl,
++					mhi_cntrl->bhi + BHI_STATUS, &bhi_status);
++				bhi_errcode_ret = mhi_cntrl->read_reg(mhi_cntrl,
++					mhi_cntrl->bhi + BHI_ERRCODE, &bhi_errcode);
++				bhi_errdbg1_ret = mhi_cntrl->read_reg(mhi_cntrl,
++					mhi_cntrl->bhi + BHI_ERRDBG1, &bhi_errdbg1);
++				bhi_errdbg2_ret = mhi_cntrl->read_reg(mhi_cntrl,
++					mhi_cntrl->bhi + BHI_ERRDBG2, &bhi_errdbg2);
++				bhi_errdbg3_ret = mhi_cntrl->read_reg(mhi_cntrl,
++					mhi_cntrl->bhi + BHI_ERRDBG3, &bhi_errdbg3);
++			}
++			if (mhi_cntrl->bhie)
++				bhie_txvecstatus_ret = mhi_cntrl->read_reg(mhi_cntrl,
++					mhi_cntrl->bhie + BHIE_TXVECSTATUS_OFFS,
++					&bhie_txvecstatus);
++			dev_info(mhi_cntrl->cntrl_dev,
++				 "Event poll begin count=%u pre_ee=%d pre_pm=%x locked_ee=%d locked_pm=%x valid=%d error=%d MHISTATUS=%#x/%d BHI_EXECENV=%#x/%d BHI_STATUS=%#x/%d BHI_ERRCODE=%#x/%d BHI_ERRDBG1=%#x/%d BHI_ERRDBG2=%#x/%d BHI_ERRDBG3=%#x/%d BHIE_TXVECSTATUS=%#x/%d\n",
++				 count, pre_ee, pre_pm, locked_ee, locked_pm,
++				 reg_valid, pm_error, mhistatus, mhistatus_ret,
++				 bhi_ee, bhi_ee_ret, bhi_status, bhi_status_ret,
++				 bhi_errcode, bhi_errcode_ret, bhi_errdbg1,
++				 bhi_errdbg1_ret, bhi_errdbg2, bhi_errdbg2_ret,
++				 bhi_errdbg3, bhi_errdbg3_ret, bhie_txvecstatus,
++				 bhie_txvecstatus_ret);
++		}
++
++		poll_attempted = true;
+ 		mhi_poll_event_rings(mhi_cntrl);
++		poll_returned = true;
+ 		queue_mission = mhi_get_exec_env(mhi_cntrl) == MHI_EE_AMSS &&
+ 			mhi_cntrl->ee != MHI_EE_AMSS;
+ 	}
+ 	read_unlock_bh(&mhi_cntrl->pm_lock);
+ 
++	if (diag_sample)
++		dev_info(mhi_cntrl->cntrl_dev,
++			 "Event poll end count=%u pre_ee=%d pre_pm=%x locked_ee=%d locked_pm=%x valid=%d error=%d attempted=%d returned=%d post_ee=%d post_pm=%x\n",
++			 count, pre_ee, pre_pm, locked_ee, locked_pm, reg_valid,
++			 pm_error, poll_attempted, poll_returned,
++			 READ_ONCE(mhi_cntrl->ee), READ_ONCE(mhi_cntrl->pm_state));
++
+ 	if (queue_mission &&
+ 	    !test_and_set_bit(MHI_PCI_DEV_MISSION_QUEUED, &mhi_pdev->status)) {
+ 		dev_info(mhi_cntrl->cntrl_dev,
+@@ -1374,7 +1440,11 @@ static void mhi_pci_poll_stop(struct mhi_pci_device *mhi_pdev)
+ 	if (!mhi_pdev->info->poll_events)
+ 		return;
+ 
+-	clear_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status);
++	if (test_and_clear_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))
++		dev_info(mhi_pdev->mhi_cntrl.cntrl_dev,
++			 "Event polling stopped count=%u ee=%d pm=%x\n",
++			 mhi_pdev->poll_count, mhi_pdev->mhi_cntrl.ee,
++			 mhi_pdev->mhi_cntrl.pm_state);
+ 	cancel_delayed_work_sync(&mhi_pdev->poll_work);
+ }
+ 
+@@ -1386,7 +1456,13 @@ static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev)
+ 	if (mhi_pdev->mhi_cntrl.ee != MHI_EE_AMSS)
+ 		clear_bit(MHI_PCI_DEV_MISSION_QUEUED, &mhi_pdev->status);
+ 
+-	set_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status);
++	if (test_and_set_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))
++		return;
++
++	mhi_pdev->poll_count = 0;
++	dev_info(mhi_pdev->mhi_cntrl.cntrl_dev,
++		 "Event polling started ee=%d pm=%x\n",
++		 mhi_pdev->mhi_cntrl.ee, mhi_pdev->mhi_cntrl.pm_state);
+ 	schedule_delayed_work(&mhi_pdev->poll_work,
+ 			      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
+ }
