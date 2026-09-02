@@ -141,8 +141,10 @@ hello_fn=$(perl -0777 -ne 'print $1 if /(static void sahara_hello\(.*?\n}\n)/s' 
 [[ -n $hello_fn ]] || fail "could not extract sahara_hello"
 grep -Pzq 'if \(context->rx_size != SAHARA_HELLO_LENGTH\) \{[^}]*return;\s*\}\s*dev_dbg' <<<"$hello_fn" ||
   fail "HELLO fields can be read before exact MHI completion-length validation"
-grep -Pzq 'if \(requested_mode == SAHARA_MODE_COMMAND &&\s*!context->allow_command_mode\) \{[^}]*return;\s*\}' <<<"$hello_fn" ||
-  fail "disabled command-mode HELLO can produce a forced image-mode response"
+grep -Pzq 'if \(requested_mode == SAHARA_MODE_COMMAND &&\s*!context->allow_command_mode && !context->force_image_tx\) \{[^}]*return;\s*\}' <<<"$hello_fn" ||
+  fail "generic disabled command-mode HELLO is not rejected output-free"
+grep -Pzq '(?s)if \(context->force_image_tx\).*?hello_resp.mode = cpu_to_le32\(SAHARA_MODE_IMAGE_TX_PENDING\)' <<<"$hello_fn" ||
+  fail "forced image-transfer policy cannot convert a known command-mode HELLO"
 if grep -Fq 'sahara_send_reset(context)' <<<"$hello_fn"; then
   fail "debug or unsupported HELLO modes do not fail output-free"
 fi

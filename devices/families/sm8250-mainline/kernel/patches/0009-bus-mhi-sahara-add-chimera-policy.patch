@@ -339,7 +339,7 @@ index 72ac751..9dd5ff2 100644
 -	    le32_to_cpu(context->rx->hello.mode) != SAHARA_MODE_COMMAND) {
 +	requested_mode = le32_to_cpu(context->rx->hello.mode);
 +	if (requested_mode == SAHARA_MODE_COMMAND &&
-+	    !context->allow_command_mode) {
++	    !context->allow_command_mode && !context->force_image_tx) {
 +		dev_err(&context->mhi_dev->dev,
 +			"Rejected command-mode hello packet\n");
 +		return;
