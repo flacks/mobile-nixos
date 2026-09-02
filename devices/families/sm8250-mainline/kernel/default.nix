@@ -41,6 +41,7 @@ kernelBuilder (
       ./patches/0009-bus-mhi-harden-sahara-transfer.patch
       ./patches/0010-arm64-dts-qcom-route-sm8250-pcie2-msi-via-gic-mbi.patch
       ./patches/0011-bus-mhi-route-embedded-sahara-to-userspace.patch
+      ./patches/0012-bus-mhi-restore-embedded-event-polling.patch
     ];
 
     isCompressed = "gz";
