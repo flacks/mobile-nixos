@@ -556,7 +556,9 @@ static int send_hello_response(int modem_fd, const struct sahara_packet *request
 	response.length = htole32(48);
 	response.hello.version = htole32(SAHARA_VERSION);
 	response.hello.compatible = htole32(1);
-	response.hello.mode = htole32(SAHARA_MODE_IMAGE_TX_PENDING);
+	response.hello.mode = htole32(
+		requested_mode == SAHARA_MODE_IMAGE_TX_COMPLETE ?
+		SAHARA_MODE_IMAGE_TX_COMPLETE : SAHARA_MODE_IMAGE_TX_PENDING);
 	return write_all(modem_fd, &response, 48);
 }
 
