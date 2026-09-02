@@ -571,9 +571,9 @@ static void hold_completed_channel(int modem_fd)
 	};
 	int result;
 
-	fprintf(stderr, "SAHARA holding completed channel for 5000 ms\n");
+	fprintf(stderr, "SAHARA holding completed channel for 15000 ms\n");
 	do {
-		result = poll(&descriptor, 1, 5000);
+		result = poll(&descriptor, 1, 15000);
 	} while (result < 0 && errno == EINTR);
 	if (result < 0)
 		perror("SAHARA completion hold");

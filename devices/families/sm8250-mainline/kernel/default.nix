@@ -43,6 +43,7 @@ kernelBuilder (
       ./patches/0011-bus-mhi-route-embedded-sahara-to-userspace.patch
       ./patches/0012-bus-mhi-restore-embedded-event-polling.patch
       ./patches/0013-bus-mhi-recover-lost-amss-event.patch
+      ./patches/0014-bus-mhi-log-bounded-sbl-register-snapshot.patch
     ];
 
     isCompressed = "gz";
