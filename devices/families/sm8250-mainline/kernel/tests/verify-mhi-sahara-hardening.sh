@@ -3,7 +3,8 @@ set -euo pipefail
 
 kernel_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 patch_dir="$kernel_dir/patches"
-followup="$patch_dir/0009-bus-mhi-sahara-add-chimera-policy.patch"
+followup="$patch_dir/0009-bus-mhi-harden-sahara-transfer.patch"
+route_patch="$patch_dir/0011-bus-mhi-route-embedded-sahara-to-userspace.patch"
 
 fail() {
   printf 'FAIL: %s\n' "$*" >&2
@@ -33,15 +34,15 @@ for patch in "$patch_dir"/0008-0?-upstream-mhi-*.patch; do
   git -C "$tmpdir" apply "$patch"
 done
 git -C "$tmpdir" apply "$patch_dir/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch"
-if [[ -f $followup ]]; then
-  git -C "$tmpdir" apply "$followup"
-fi
+[[ -f $followup ]] || fail "missing generic Sahara hardening patch"
+git -C "$tmpdir" apply "$followup"
+[[ -f $route_patch ]] || fail "missing identity-scoped userspace transport patch"
+git -C "$tmpdir" apply "$route_patch"
 
 sahara="$tmpdir/drivers/bus/mhi/host/clients/sahara/sahara.c"
 pci="$tmpdir/drivers/bus/mhi/host/pci_generic.c"
 main="$tmpdir/drivers/bus/mhi/host/main.c"
 internal="$tmpdir/drivers/bus/mhi/host/internal.h"
-ctrl="$tmpdir/drivers/net/wwan/mhi_wwan_ctrl.c"
 header="$tmpdir/include/linux/mhi.h"
 
 for required in \
@@ -52,34 +53,18 @@ for required in \
   grep -Fq "$required" "$header" || fail "missing Sahara policy field: $required"
 done
 
-for mapping in \
-  '[23] = "qcom/sdx55m/aop.mbn"' \
-  '[25] = "qcom/sdx55m/tz.mbn"' \
-  '[33] = "qcom/sdx55m/hyp.mbn"' \
-  '[34] = "qcom/sdx55m/mdmddr.mbn"' \
-  '[36] = "qcom/sdx55m/multi_image_qti.mbn"' \
-  '[37] = "qcom/sdx55m/multi_image.mbn"' \
-  '[40] = "qcom/sdx55m/apdp.mbn"' \
-  '[41] = "qcom/sdx55m/devcfg.mbn"' \
-  '[42] = "qcom/sdx55m/sec.elf"'; do
-  grep -Fq "$mapping" "$pci" || fail "missing Chimera Mission mapping: $mapping"
-done
-
-if grep -Eq '\[(16|17|20)\].*sdx55m' "$pci"; then
-  fail "Chimera Sahara table contains an EFS image ID"
+if grep -Eq 'embedded_sdx55_(image_table|sahara_fw)|\.sahara_fw = &embedded_sdx55' "$pci"; then
+  fail "dead platform image policy remains in the generic kernel driver"
 fi
-for required in \
-  '.allow_unknown_id_fallback = false' \
-  '.allow_memory_dump = false' \
-  '.allow_command_mode = false' \
-  '.force_image_tx = true' \
-  '.sahara_fw = &chimera_sdx55_sahara_fw'; do
-  grep -Fq "$required" "$pci" || fail "missing Chimera Sahara policy: $required"
+for profile in \
+  mhi_qcom_sdx75_info \
+  mhi_qcom_sdx65_info \
+  mhi_qcom_sdx55_info \
+  mhi_embedded_sdx55_info \
+  mhi_foxconn_t99w175_info; do
+  grep -Fq "static const struct mhi_pci_dev_info $profile" "$pci" ||
+    fail "generic hardening removed unrelated PCI profile: $profile"
 done
-
-if grep -Fq '{ .chan = "SAHARA", .driver_data = WWAN_PORT_FIREHOSE }' "$ctrl"; then
-  fail "mhi_wwan_ctrl still competes with the kernel Sahara client"
-fi
 if grep -Eq 'poll_events|MHI_PCI_DEV_POLL_ENABLED|mhi_pci_poll_(start|stop|worker)|mhi_poll_event_rings' \
   "$pci" "$main" "$internal"; then
   fail "obsolete event-ring polling remains after GIC MBI proof"
@@ -108,9 +93,9 @@ grep -Pzq 'data_len = le32_to_cpu\(context->rx->read_data.length\);\s*if \(!data
 read_data_resets=$(perl -0777 -ne '$n = () = /sahara_send_reset\(context\)/g; print $n' <<<"$read_data_fn")
 generic_reset_guards=$(perl -0777 -ne '$n = () = /if \(!context->force_image_tx\)\s*sahara_send_reset\(context\)/g; print $n' <<<"$read_data_fn")
 [[ $read_data_resets == 4 && $generic_reset_guards == 4 ]] ||
-  fail "generic missing-image or malformed READ_DATA paths can emit RESET for Chimera"
+  fail "generic missing-image or malformed READ_DATA paths can emit RESET for the embedded policy"
 grep -Fq 'if (context->force_image_tx)' "$sahara" ||
-  fail "HELLO mode is not forced to image transfer for Chimera"
+  fail "HELLO mode is not forced to image transfer for the embedded policy"
 hello_fn=$(perl -0777 -ne 'print $1 if /(static void sahara_hello\(.*?\n}\n)/s' "$sahara")
 [[ -n $hello_fn ]] || fail "could not extract sahara_hello"
 grep -Pzq 'if \(context->rx_size != SAHARA_HELLO_LENGTH\) \{[^}]*return;\s*\}\s*dev_dbg' <<<"$hello_fn" ||
@@ -127,7 +112,7 @@ end_image_fn=$(perl -0777 -ne 'print $1 if /(static void sahara_end_of_image\(.*
 grep -Pzq 'if \(context->rx_size != SAHARA_END_OF_IMAGE_LENGTH\) \{[^}]*return;\s*\}\s*dev_dbg' <<<"$end_image_fn" ||
   fail "END_OF_IMAGE fields can be read before exact MHI completion-length validation"
 grep -Pzq '(?s)if \(context->force_image_tx &&\s*\(.*?context->active_image_id == SAHARA_IMAGE_ID_NONE.*?context->request_bytes_queued == 0.*?context->request_failed.*?image != context->active_image_id\)' <<<"$end_image_fn" ||
-  fail "Chimera can authorize EOI without queued bytes for the exact active approved image"
+  fail "embedded policy can authorize EOI without queued bytes for the exact active approved image"
 if grep -Fq 'image_data_sent' "$sahara"; then
   fail "racy image_data_sent authorization remains"
 fi
@@ -199,7 +184,7 @@ grep -Pzq 'case SAHARA_RESET_RESP_CMD:\s*/\* Intentional do nothing as we don.t 
   fail "RESET_RESP can emit prohibited protocol output"
 grep -Pzq 'default:\s*dev_err\(&context->mhi_dev->dev, "Unknown command %d\\n",\s*le32_to_cpu\(context->rx->cmd\)\);\s*break;' <<<"$processing_fn" ||
   fail "unknown Sahara commands can emit prohibited protocol output"
-for retired in unavailable_image_reset sahara_unavailable_reset sahara_report_unavailable_image chimera_sahara_reset; do
+for retired in unavailable_image_reset sahara_unavailable_reset sahara_report_unavailable_image; do
   if grep -Fq "$retired" "$sahara"; then
     fail "retired target-specific RESET experiment remains: $retired"
   fi
@@ -207,4 +192,4 @@ done
 grep -Pzq 'static void sahara_mhi_remove\([^}]*mhi_unprepare_from_transfer\(mhi_dev\);\s*cancel_work_sync\(&context->fw_work\);\s*cancel_work_sync\(&context->dump_work\);\s*cancel_work_sync\(&context->read_data_work\);\s*cancel_work_sync\(&context->cmd_work\);\s*cancel_work_sync\(&context->eoi_work\);\s*vfree\(context->mem_dump\);\s*sahara_release_image\(context\);' "$sahara" ||
   fail "Sahara remove does not quiesce MHI transfers before synchronously cancelling every queued worker"
 
-printf 'PASS: embedded SDX55 uses the upstream kernel Sahara client with strict no-EFS policy\n'
+printf 'PASS: generic MHI Sahara transfer lifecycle is hardened in the final patch stack\n'

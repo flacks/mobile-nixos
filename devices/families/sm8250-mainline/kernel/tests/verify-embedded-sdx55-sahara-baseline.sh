@@ -20,8 +20,8 @@ fail() {
 grep -Fq './patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch' "$default_nix" ||
   fail "embedded-SDX55 patch is not in the SM8250 kernel patch list"
 
-# Chimera and other soldered SM8250 SDX55 endpoints use the Qualcomm
-# subsystem ID. They must not inherit the self-booting Foxconn profile.
+# Soldered SM8250 SDX55 endpoints use the Qualcomm subsystem ID. They must
+# not inherit the self-booting Foxconn profile.
 grep -Fq '.name = "embedded-sdx55m"' "$patch" ||
   fail "missing embedded SDX55 profile"
 grep -Fq '.fw = "qcom/sdx55m/sbl1.mbn"' "$patch" ||
@@ -125,31 +125,46 @@ grep -Fq 'current_ee = mhi_get_exec_env(mhi_cntrl);' "$patch" ||
 grep -Fq 'current_ee != MHI_EE_SBL' "$patch" ||
   fail "stale SBL transitions are not discarded"
 
-# Every transferable image must come from the immutable Mission firmware
-# directory. Modem EFS/NV partitions are outside this loader's authority.
+# Every transferable image must be declared by the canonical manifest. Firmware
+# is confined beneath its configured directory and partition sources are bound
+# to an exact read-only block device by label and kernel identity.
 [[ -f "$loader" ]] || fail "missing read-only SAHARA userspace loader"
-if grep -Eiq 'mdm1m9kefs|by-partlabel|/dev/|relative_to_firmware_dir[^;]*false' "$loader"; then
-  fail "loader contains a source outside the immutable Mission firmware directory"
-fi
-
-grep -Fq 'open(path, O_RDONLY' "$loader" ||
+grep -Fq 'sahara-image-manifest-v1' "$loader" ||
+  fail "loader does not require the canonical manifest header"
+grep -Fq 'IMAGE_SOURCE_FIRMWARE' "$loader" ||
+  fail "loader does not distinguish regular firmware sources"
+grep -Fq 'IMAGE_SOURCE_BLOCK' "$loader" ||
+  fail "loader does not distinguish exact block sources"
+grep -Fq '"/dev/disk/by-partlabel"' "$loader" ||
+  fail "partition sources do not use the stable by-partlabel namespace"
+grep -Fq 'BLKGETSIZE64' "$loader" ||
+  fail "partition source size is not checked exactly"
+grep -Fq 'S_ISBLK(st.st_mode)' "$loader" ||
+  fail "partition sources are not restricted to block devices"
+grep -Fq 'major(device)' "$loader" ||
+  fail "partition source major number is not derived from the opened device"
+grep -Fq 'ops->partname_matches(st.st_rdev' "$loader" ||
+  fail "partition source identity is not derived from the opened descriptor"
+grep -Fq '"PARTNAME=%s"' "$loader" ||
+  fail "partition source identity is not bound to the manifest label"
+grep -Fq 'O_RDONLY | O_CLOEXEC' "$loader" ||
   fail "loader does not open image sources read-only"
-grep -Fq 'case SAHARA_HELLO_CMD:' "$loader" || fail "loader does not handle SAHARA HELLO"
+grep -Fq 'command != SAHARA_HELLO_CMD' "$loader" || fail "loader does not require SAHARA HELLO first"
 grep -Fq 'packet_length != (uint32_t)received' "$loader" ||
   fail "SAHARA control packets must consume exactly one WWAN packet"
 grep -Fq 'packet_length != 48' "$loader" ||
   fail "SAHARA HELLO fields are not protected by a 48-byte length check"
 grep -Fq 'packet_length != 12' "$loader" ||
   fail "SAHARA DONE_RESP mode is not protected by a 12-byte length check"
-grep -Fq 'SAHARA_MODE_IMAGE_TX_PENDING 0' "$loader" ||
+grep -Fq 'SAHARA_MODE_IMAGE_TX_PENDING  0u' "$loader" ||
   fail "SAHARA pending mode is not defined"
-grep -Fq 'SAHARA_MODE_IMAGE_TX_COMPLETE 1' "$loader" ||
+grep -Fq 'SAHARA_MODE_IMAGE_TX_COMPLETE 1u' "$loader" ||
   fail "SAHARA complete mode is not defined"
-grep -Fq '#define MHI_WWAN_MAX_MTU 0x8000u' "$loader" ||
+grep -Eq '^#define MHI_WWAN_MAX_MTU +0x8000u$' "$loader" ||
   fail "loader does not cap writes to the MHI WWAN transport MTU"
 grep -Fq 'uint8_t buffer[MHI_WWAN_MAX_MTU]' "$loader" ||
   fail "image transfer buffer exceeds the MHI WWAN transport MTU"
-grep -Fq 'if (mode == SAHARA_MODE_IMAGE_TX_COMPLETE)' "$loader" ||
+grep -Pzq '(?s)if \(status == SAHARA_MODE_IMAGE_TX_COMPLETE\) \{\s*phase = COMPLETE;' "$loader" ||
   fail "loader does not exit only on explicit image-transfer completion"
 if grep -Fq 'send_simple(modem_fd, SAHARA_RESET_CMD)' "$loader"; then
   fail "rejected or unsupported packets must not emit a generic reset"
@@ -216,4 +231,4 @@ cc -std=gnu11 -Wall -Wextra -Werror "$hello_mode_test" -o "$hello_mode_test_bin"
 "$hello_mode_test_bin" ||
   fail "SAHARA HELLO mode regression failed"
 
-printf 'PASS: embedded SDX55 SAHARA boot path is scoped to Mission firmware with no EFS access or writeback\n'
+printf 'PASS: embedded SDX55 Sahara boot path uses manifest-bound read-only sources with no writeback\n'

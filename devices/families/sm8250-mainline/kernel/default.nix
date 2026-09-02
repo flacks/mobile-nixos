@@ -38,8 +38,9 @@ kernelBuilder (
       ./patches/0008-06-upstream-mhi-capture-ddr-training.patch
       ./patches/0008-07-upstream-mhi-expose-ddr-training-sysfs.patch
       ./patches/0008-bus-mhi-host-support-embedded-sdx55-sahara.patch
-      ./patches/0009-bus-mhi-sahara-add-chimera-policy.patch
+      ./patches/0009-bus-mhi-harden-sahara-transfer.patch
       ./patches/0010-arm64-dts-qcom-route-sm8250-pcie2-msi-via-gic-mbi.patch
+      ./patches/0011-bus-mhi-route-embedded-sahara-to-userspace.patch
     ];
 
     isCompressed = "gz";

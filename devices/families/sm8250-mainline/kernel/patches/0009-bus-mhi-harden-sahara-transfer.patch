@@ -1,17 +1,14 @@
 From: Jean Lucas <jean@4ray.co>
-Subject: [PATCH] bus: mhi: add strict embedded SDX55 Sahara policy
+Subject: [PATCH] bus: mhi: harden Sahara transfer lifecycle
 
-Use the reusable MHI Sahara client for Chimera's embedded SDX55 while
-confining firmware transfer to the nine observed Mission images. Disable
-numeric fallback, memory dump, and command-mode capture, and force known
-non-debug HELLO modes into image transfer. Prohibited, malformed, unknown,
-and missing-image requests remain output-free; no EFS bytes are mapped or
-supplied.
+Harden the reusable MHI Sahara client without attaching platform image policy
+to a generic kernel protocol driver. Validate packet and completion lengths,
+keep prohibited modes output-free, serialize data ownership and deferred
+end-of-image processing, separate control and data buffers, and fence every
+worker before teardown. Preserve the generic behavior of unrelated clients.
 
-The routed GIC Message-Based Interrupt topology now delivers MHI events, so
-remove the temporary event-ring polling worker, helper API, and export.
-Preserve the upstream QAIC and QDU100 policy defaults explicitly, and fence
-every queued Sahara worker before device-managed state is released.
+The embedded modem routes its boot channel to a separately reviewed userspace
+loader in a later identity-scoped patch; this patch contains no board policy.
 
 diff --git a/drivers/accel/qaic/mhi_controller.c b/drivers/accel/qaic/mhi_controller.c
 index 1f9ef87..97361dc 100644
@@ -803,7 +800,7 @@ index 5a40999..53c0ffe 100644
  {
  	struct mhi_controller *mhi_cntrl = priv;
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
-index 58bb912..8bf34c3 100644
+index 58bb912..78b5763 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
 +++ b/drivers/bus/mhi/host/pci_generic.c
 @@ -48,8 +48,8 @@
@@ -836,47 +833,15 @@ index 58bb912..8bf34c3 100644
  };
  
  static const struct mhi_channel_config mhi_qcom_sa8775p_channels[] = {
-@@ -394,6 +397,29 @@ static const struct mhi_controller_config modem_embedded_sdx55_config = {
- 	.event_cfg = modem_embedded_sdx55_events,
- };
- 
-+static const char * const chimera_sdx55_image_table[] = {
-+	[23] = "qcom/sdx55m/aop.mbn",
-+	[25] = "qcom/sdx55m/tz.mbn",
-+	[33] = "qcom/sdx55m/hyp.mbn",
-+	[34] = "qcom/sdx55m/mdmddr.mbn",
-+	[36] = "qcom/sdx55m/multi_image_qti.mbn",
-+	[37] = "qcom/sdx55m/multi_image.mbn",
-+	[40] = "qcom/sdx55m/apdp.mbn",
-+	[41] = "qcom/sdx55m/devcfg.mbn",
-+	[42] = "qcom/sdx55m/sec.elf",
-+};
-+
-+static const struct mhi_sahara_fw_table chimera_sdx55_sahara_fw = {
-+	.image_table = chimera_sdx55_image_table,
-+	.table_size = ARRAY_SIZE(chimera_sdx55_image_table),
-+	.fw_folder = "sdx55m",
-+	.non_streaming = false,
-+	.allow_unknown_id_fallback = false,
-+	.allow_memory_dump = false,
-+	.allow_command_mode = false,
-+	.force_image_tx = true,
-+};
-+
- static const struct mhi_channel_config modem_qcom_v1_mhi_channels[] = {
- 	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
- 	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
-@@ -645,8 +671,8 @@ static const struct mhi_pci_dev_info mhi_embedded_sdx55_info = {
+@@ -645,7 +648,6 @@ static const struct mhi_pci_dev_info mhi_embedded_sdx55_info = {
  	.mru_default = 32768,
  	.sideband_wake = false,
  	.no_m3 = true,
 -	.poll_events = true,
  	.embedded_sbl = true,
-+	.sahara_fw = &chimera_sdx55_sahara_fw,
  };
  
- static const struct mhi_pci_dev_info mhi_foxconn_t99w175_info = {
-@@ -1155,7 +1181,6 @@ MODULE_DEVICE_TABLE(pci, mhi_pci_id_table);
+@@ -1155,7 +1157,6 @@ MODULE_DEVICE_TABLE(pci, mhi_pci_id_table);
  enum mhi_pci_device_status {
  	MHI_PCI_DEV_STARTED,
  	MHI_PCI_DEV_SUSPENDED,
@@ -884,7 +849,7 @@ index 58bb912..8bf34c3 100644
  };
  
  struct mhi_pci_device {
-@@ -1163,9 +1188,7 @@ struct mhi_pci_device {
+@@ -1163,9 +1164,7 @@ struct mhi_pci_device {
  	struct pci_saved_state *pci_state;
  	struct work_struct recovery_work;
  	struct timer_list health_check_timer;
@@ -894,7 +859,7 @@ index 58bb912..8bf34c3 100644
  	unsigned long status;
  	bool reset_on_remove;
  };
-@@ -1324,11 +1347,6 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
+@@ -1324,11 +1323,6 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
  	pm_runtime_put(mhi_cntrl->cntrl_dev);
  }
  
@@ -906,7 +871,7 @@ index 58bb912..8bf34c3 100644
  static void mhi_pci_recovery_work(struct work_struct *work)
  {
  	struct mhi_pci_device *mhi_pdev = container_of(work, struct mhi_pci_device,
-@@ -1341,7 +1359,6 @@ static void mhi_pci_recovery_work(struct work_struct *work)
+@@ -1341,7 +1335,6 @@ static void mhi_pci_recovery_work(struct work_struct *work)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
@@ -914,7 +879,7 @@ index 58bb912..8bf34c3 100644
  
  	pm_runtime_forbid(&pdev->dev);
  
-@@ -1372,7 +1389,6 @@ static void mhi_pci_recovery_work(struct work_struct *work)
+@@ -1372,7 +1365,6 @@ static void mhi_pci_recovery_work(struct work_struct *work)
  
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -922,7 +887,7 @@ index 58bb912..8bf34c3 100644
  
  	return;
  
-@@ -1438,77 +1454,6 @@ err_get_chdb:
+@@ -1438,77 +1430,6 @@ err_get_chdb:
  	return ret;
  }
  
@@ -1000,7 +965,7 @@ index 58bb912..8bf34c3 100644
  static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  {
  	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
-@@ -1527,8 +1472,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1527,8 +1448,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  
  	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
  	mhi_pdev->info = info;
@@ -1009,7 +974,7 @@ index 58bb912..8bf34c3 100644
  
  	if (pdev->is_virtfn && info->vf_config)
  		mhi_cntrl_config = info->vf_config;
-@@ -1585,8 +1528,10 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1585,8 +1504,10 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	 * Provide Sahara firmware mapping. Sahara consumes it via
  	 * mhi_dev->mhi_cntrl->sahara_fw at probe time.
  	 */
@@ -1022,7 +987,7 @@ index 58bb912..8bf34c3 100644
  		mhi_cntrl->sahara_fw = &qdu100_sahara_fw;
  
  	/* Have stored pci confspace at hand for restore in sudden PCI error.
-@@ -1619,11 +1564,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1619,11 +1540,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
  
@@ -1034,7 +999,7 @@ index 58bb912..8bf34c3 100644
  	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
  	if (pci_pme_capable(pdev, PCI_D3hot) && !(info->no_m3)) {
  		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
-@@ -1653,7 +1593,6 @@ static void mhi_pci_remove(struct pci_dev *pdev)
+@@ -1653,7 +1569,6 @@ static void mhi_pci_remove(struct pci_dev *pdev)
  	if (!pdev->is_virtfn)
  		timer_delete_sync(&mhi_pdev->health_check_timer);
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -1042,7 +1007,7 @@ index 58bb912..8bf34c3 100644
  
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
  		mhi_power_down(mhi_cntrl, true);
-@@ -1685,7 +1624,6 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
+@@ -1685,7 +1600,6 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
@@ -1050,7 +1015,7 @@ index 58bb912..8bf34c3 100644
  
  	/* Clean up MHI state */
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
-@@ -1732,7 +1670,6 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
+@@ -1732,7 +1646,6 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
  	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -1058,7 +1023,7 @@ index 58bb912..8bf34c3 100644
  }
  
  static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
-@@ -1742,7 +1679,6 @@ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
+@@ -1742,7 +1655,6 @@ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
  	dev_err(&pdev->dev, "PCI error detected, state = %u\n", state);
@@ -1066,7 +1031,7 @@ index 58bb912..8bf34c3 100644
  
  	if (state == pci_channel_io_perm_failure)
  		return PCI_ERS_RESULT_DISCONNECT;
-@@ -1802,7 +1738,6 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1802,7 +1714,6 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  		timer_delete(&mhi_pdev->health_check_timer);
  
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -1074,7 +1039,7 @@ index 58bb912..8bf34c3 100644
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS)
-@@ -1813,7 +1748,6 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1813,7 +1724,6 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  	if (err) {
  		dev_err(&pdev->dev, "failed to suspend device: %d\n", err);
  		clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
@@ -1082,7 +1047,7 @@ index 58bb912..8bf34c3 100644
  		return -EBUSY;
  	}
  
-@@ -1843,7 +1777,6 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1843,7 +1753,6 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS) {
@@ -1090,7 +1055,7 @@ index 58bb912..8bf34c3 100644
  		return 0; /* Nothing to do at MHI level */
  	}
  
-@@ -1857,7 +1790,6 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1857,7 +1766,6 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  	/* Resume health check */
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -1098,7 +1063,7 @@ index 58bb912..8bf34c3 100644
  
  	/* It can be a remote wakeup (no mhi runtime_get), update access time */
  	pm_runtime_mark_last_busy(dev);
-@@ -1906,7 +1838,6 @@ static int __maybe_unused mhi_pci_freeze(struct device *dev)
+@@ -1906,7 +1814,6 @@ static int __maybe_unused mhi_pci_freeze(struct device *dev)
  	 * context.
  	 */
  	flush_work(&mhi_pdev->recovery_work);

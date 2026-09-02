@@ -1,0 +1,31 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] bus: mhi: route embedded Sahara transport to userspace
+
+The embedded modem's stock boot architecture keeps MHI transport in the
+kernel and runs Sahara image selection in a privileged userspace loader.
+Expose SBL channels 2/3 through the existing WWAN firehose character port
+instead of binding the in-kernel Sahara client. Expose AMSS channels 10/11
+through the same port type; the execution environments are disjoint, so the
+boot and runtime channels never coexist. This permits tightly bounded
+userspace policy without adding block I/O to the generic kernel driver.
+
+The change is confined to the exact embedded PCI profile.  Generic devices
+continue to use the in-kernel Sahara client and its existing policy tables.
+
+diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
+index 8bf34c3..dc58433 100644
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -631,8 +631,10 @@ static const struct mhi_controller_config mhi_qcom_sa8775p_config = {
+ /* Embedded SDX55 modem: SAHARA (PBL+SBL) + standard modem (AMSS) channels */
+ static const struct mhi_channel_config modem_embedded_sdx55_channels[] = {
+ 	/* SAHARA channels for firmware loading - SBL only, dedicated event ring 1 */
+-	MHI_CHANNEL_CONFIG_UL_SBL(2, "SAHARA", 128, 1),
+-	MHI_CHANNEL_CONFIG_DL_SBL(3, "SAHARA", 128, 1),
++	MHI_CHANNEL_CONFIG_UL_SBL(2, "FIREHOSE", 128, 1),
++	MHI_CHANNEL_CONFIG_DL_SBL(3, "FIREHOSE", 128, 1),
+ 	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
+ 	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
++	MHI_CHANNEL_CONFIG_UL(10, "FIREHOSE", 64, 1),
++	MHI_CHANNEL_CONFIG_DL(11, "FIREHOSE", 64, 1),
+ 	MHI_CHANNEL_CONFIG_UL(12, "MBIM", 4, 0),

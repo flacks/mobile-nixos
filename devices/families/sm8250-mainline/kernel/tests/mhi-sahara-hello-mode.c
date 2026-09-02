@@ -28,17 +28,6 @@ static void safe_hello_mode_requests_image_transfer(uint32_t requested_mode)
 	close(sockets[1]);
 }
 
-static void image_sources_are_mission_firmware_only(void)
-{
-	size_t i;
-
-	assert(find_source(16) == NULL);
-	assert(find_source(17) == NULL);
-	assert(find_source(20) == NULL);
-	for (i = 0; i < sizeof(image_sources) / sizeof(image_sources[0]); i++)
-		assert(image_sources[i].relative_to_firmware_dir);
-}
-
 static void hello_mode_is_refused_without_a_response(uint32_t requested_mode,
 						     int expected_errno)
 {
@@ -62,15 +51,15 @@ static void hello_mode_is_refused_without_a_response(uint32_t requested_mode,
 static void unsupported_command_diagnostics_are_accurate(void)
 {
 	assert(strcmp(sahara_command_diagnostic(0x0b),
-		      "SAHARA CMD_READY received while image transfer was requested") == 0);
+		      "SAHARA command mode is unsupported") == 0);
 	assert(strcmp(sahara_command_diagnostic(0x09),
-		      "SAHARA memory-debug/read command received; refusing dump mode") == 0);
+		      "SAHARA memory-debug mode is unsupported") == 0);
 	assert(strcmp(sahara_command_diagnostic(0x0a),
-		      "SAHARA memory-debug/read command received; refusing dump mode") == 0);
+		      "SAHARA memory-debug mode is unsupported") == 0);
 	assert(strcmp(sahara_command_diagnostic(0x10),
-		      "SAHARA memory-debug/read command received; refusing dump mode") == 0);
+		      "SAHARA memory-debug mode is unsupported") == 0);
 	assert(strcmp(sahara_command_diagnostic(0x11),
-		      "SAHARA memory-debug/read command received; refusing dump mode") == 0);
+		      "SAHARA memory-debug mode is unsupported") == 0);
 	assert(strcmp(sahara_command_diagnostic(UINT32_MAX),
 		      "unsupported SAHARA command") == 0);
 }
@@ -138,7 +127,6 @@ static void read_packet_metadata_is_logged(void)
 
 int main(void)
 {
-	image_sources_are_mission_firmware_only();
 	safe_hello_mode_requests_image_transfer(SAHARA_MODE_IMAGE_TX_PENDING);
 	safe_hello_mode_requests_image_transfer(SAHARA_MODE_IMAGE_TX_COMPLETE);
 	safe_hello_mode_requests_image_transfer(SAHARA_MODE_COMMAND);

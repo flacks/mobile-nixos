@@ -18,6 +18,32 @@ let
     dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
     inherit kernelBuilder useCcache;
   };
+  saharaLoader = pkgs.stdenv.mkDerivation {
+    pname = "mhi-sahara-manifest-loader";
+    version = "1";
+    src = ./modem/mhi-sahara-readonly.c;
+    dontUnpack = true;
+    hardeningEnable = [
+      "bindnow"
+      "fortify3"
+      "pic"
+      "relro"
+      "stackprotector"
+      "stackclashprotection"
+    ];
+    strictDeps = true;
+    buildPhase = ''
+      runHook preBuild
+      $CC -std=gnu11 -O2 -Wall -Wextra -Wpedantic -Werror \
+        "$src" -o mhi-sahara-readonly
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm0555 mhi-sahara-readonly "$out/bin/mhi-sahara-readonly"
+      runHook postInstall
+    '';
+  };
 in
 {
   mobile.hardware.soc = "qualcomm-sm8250";
@@ -130,6 +156,7 @@ in
   ];
 
   hardware.enableRedistributableFirmware = true;
+  environment.systemPackages = [ saharaLoader ];
 
   mobile.system.type = "android";
   mobile.system.android = {
