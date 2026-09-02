@@ -48,10 +48,7 @@ for required in \
   'bool allow_unknown_id_fallback;' \
   'bool allow_memory_dump;' \
   'bool allow_command_mode;' \
-  'bool force_image_tx;' \
-  'u32 unavailable_image_reset_id;' \
-  'u32 unavailable_image_reset_offset;' \
-  'u32 unavailable_image_reset_length;'; do
+  'bool force_image_tx;'; do
   grep -Fq "$required" "$header" || fail "missing Sahara policy field: $required"
 done
 
@@ -76,9 +73,6 @@ for required in \
   '.allow_memory_dump = false' \
   '.allow_command_mode = false' \
   '.force_image_tx = true' \
-  '.unavailable_image_reset_id = 16' \
-  '.unavailable_image_reset_offset = 0' \
-  '.unavailable_image_reset_length = 40' \
   '.sahara_fw = &chimera_sdx55_sahara_fw'; do
   grep -Fq "$required" "$pci" || fail "missing Chimera Sahara policy: $required"
 done
@@ -95,32 +89,12 @@ grep -Fq 'if (!context->allow_unknown_id_fallback)' "$sahara" ||
   fail "numeric firmware fallback is not policy gated"
 grep -Pzq 'if \(!context->allow_unknown_id_fallback\) \{[^}]*return -EACCES;\s*\}' "$sahara" ||
   fail "prohibited or unknown image IDs are not refused without RESET"
-grep -Pzq 'ret = sahara_find_image\(context, image_id\);\s*if \(ret\) \{\s*if \(!context->force_image_tx\)\s*sahara_send_reset\(context\);\s*else\s*sahara_report_unavailable_image\(context,\s*image_id,\s*data_offset,\s*data_len,\s*ret\);\s*return;\s*\}' "$sahara" ||
-  fail "Chimera unavailable-image handling is not isolated from generic RESET behavior"
-grep -Pzq 'if \(ret != -EACCES \|\|\s*image_id != context->unavailable_image_reset_id \|\|\s*data_offset != context->unavailable_image_reset_offset \|\|\s*data_len != context->unavailable_image_reset_length\)\s*return;' "$sahara" ||
-  fail "Chimera RESET is not restricted to exact ID 16 offset 0 length 40 refusal"
-grep -Pzq 'mutex_lock\(&state->lock\);\s*if \(state->sent\)\s*goto out_unlock;\s*state->sent = true;\s*ret = sahara_send_reset\(context\);[^}]*chimera_sahara_reset_attempt[^}]*out_unlock:\s*mutex_unlock\(&state->lock\);' "$sahara" ||
-  fail "unavailable-image RESET is not controller-scoped, single-shot, and recorded"
-grep -Pzq 'return devres_get\(dev, state, sahara_unavailable_reset_match, NULL\);' "$sahara" ||
-  fail "single-shot RESET state is not atomically retained by the MHI controller"
-grep -Pzq 'static void sahara_report_unavailable_image\([^}]*\{\s*struct device \*dev = &context->mhi_dev->mhi_cntrl->mhi_dev->dev;' "$sahara" ||
-  fail "single-shot RESET state is not owned by the MHI controller device"
-grep -Pzq 'static int sahara_unavailable_reset_match\([^}]*\{\s*return 1;\s*\}' "$sahara" ||
-  fail "controller RESET state resources do not match for atomic reuse"
-grep -Pzq 'struct sahara_unavailable_reset_state \{\s*struct mutex lock;\s*bool sent;\s*bool event_logged;\s*\};' "$sahara" ||
-  fail "controller RESET state does not bound first-event observability"
-grep -Pzq 'context->ctrl_tx->cmd = cpu_to_le32\(SAHARA_RESET_CMD\);\s*context->ctrl_tx->length = cpu_to_le32\(SAHARA_RESET_LENGTH\);\s*ret = mhi_queue_buf\([^;]*context->ctrl_tx,\s*SAHARA_RESET_LENGTH, MHI_EOT\);' "$sahara" ||
-  fail "unavailable-image response does not reuse the standard eight-byte Sahara RESET encoder"
-reset_fn=$(perl -0777 -ne 'print $1 if /(static int sahara_send_reset\(.*?\n}\n)/s' "$sahara")
+grep -Pzq 'ret = sahara_find_image\(context, image_id\);\s*if \(ret\) \{\s*if \(!context->force_image_tx\)\s*sahara_send_reset\(context\);\s*return;\s*\}' "$sahara" ||
+  fail "forced image-transfer missing-image paths are not output-free"
+reset_fn=$(perl -0777 -ne 'print $1 if /(static void sahara_send_reset\(.*?\n}\n)/s' "$sahara")
 [[ -n $reset_fn ]] || fail "could not extract Sahara RESET encoder"
 grep -Pzq '(?s)spin_lock_irqsave\(&context->image_state_lock, flags\);.*?context->read_data_offset = 0;.*?context->read_data_length = 0;.*?context->request_failed = true;.*?spin_unlock_irqrestore' <<<"$reset_fn" ||
   fail "RESET does not serialize transfer-state invalidation"
-[[ $(grep -Fc 'state->sent = false;' "$sahara") == 1 &&
-   $(grep -Fc 'state->sent = true;' "$sahara") == 1 ]] ||
-  fail "single-shot RESET state has an unexpected re-arm or extra consume path"
-if grep -Eq 'devres_release\([^;]*sahara_unavailable_reset' "$sahara"; then
-  fail "controller RESET devres can be released and rearmed before controller teardown"
-fi
 [[ $(grep -Ec 'context->rx_size[[:space:]]*=[^=]' "$sahara") == 1 ]] ||
   fail "rx_size can be overwritten outside the MHI downlink completion"
 grep -Fq 'context->rx_size = mhi_result->bytes_xferd;' "$sahara" ||
@@ -219,31 +193,18 @@ processing_fn=$(perl -0777 -ne 'print $1 if /(static void sahara_processing\(.*?
 if grep -Fq 'sahara_send_reset(context)' <<<"$processing_fn"; then
   fail "command dispatcher can emit unconditional RESET"
 fi
-grep -Pzq 'sahara_log_unavailable_reset_event\(context\);\s*if \(context->rx_size < sizeof\(context->rx->cmd\) \+\s*sizeof\(context->rx->length\)\)\s*goto requeue;\s*switch' <<<"$processing_fn" ||
-  fail "first post-RESET event is not logged before bounded header validation"
 grep -Pzq 'case SAHARA_DONE_RESP_CMD:\s*/\* Intentional do nothing as we don.t need to exit an app \*/\s*break;' <<<"$processing_fn" ||
   fail "DONE_RESP can emit prohibited protocol output"
 grep -Pzq 'case SAHARA_RESET_RESP_CMD:\s*/\* Intentional do nothing as we don.t need to exit an app \*/\s*break;' <<<"$processing_fn" ||
   fail "RESET_RESP can emit prohibited protocol output"
 grep -Pzq 'default:\s*dev_err\(&context->mhi_dev->dev, "Unknown command %d\\n",\s*le32_to_cpu\(context->rx->cmd\)\);\s*break;' <<<"$processing_fn" ||
   fail "unknown Sahara commands can emit prohibited protocol output"
-event_fn=$(perl -0777 -ne 'print $1 if /(static void sahara_log_unavailable_reset_event\(.*?\n}\n)/s' "$sahara")
-[[ -n $event_fn ]] || fail "could not extract bounded first-event logger"
-grep -Pzq '(?s)state->event_logged = true;.*?if \(context->rx_size < sizeof\(context->rx->cmd\) \+.*?sizeof\(context->rx->length\)\).*?return;.*?cmd = le32_to_cpu\(context->rx->cmd\);' <<<"$event_fn" ||
-  fail "first-event logger reads a command before bounded header validation"
-grep -Pzq '(?s)cmd == SAHARA_READ_DATA_CMD &&\s*context->rx_size == SAHARA_READ_DATA_LENGTH.*?chimera_sahara_reset_event cmd=%u image=%u offset=%u length=%u.*?return;' <<<"$event_fn" ||
-  fail "first-event logger reads READ_DATA tuple fields without exact length"
-grep -Fq 'chimera_sahara_reset_event cmd=%u bytes=%zu' <<<"$event_fn" ||
-  fail "first-event logger lacks bounded generic command metadata"
-report_fn=$(perl -0777 -ne 'print $1 if /(static void sahara_report_unavailable_image\(.*?\n}\n)/s' "$sahara")
-[[ -n $report_fn ]] || fail "could not extract unavailable-image reporter"
-grep -Pzq '(?s)state->sent = true;.*?ret = sahara_send_reset\(context\);.*?chimera_sahara_reset_attempt image=%u offset=%u length=%u result=%d.*?mutex_unlock\(&state->lock\);' <<<"$report_fn" ||
-  fail "one RESET attempt is not consumed and positively recorded with bounded metadata"
-disconnect_fn=$(perl -0777 -ne 'print $1 if /(static void sahara_log_unavailable_reset_disconnect\(.*?\n}\n)/s' "$sahara")
-[[ -n $disconnect_fn ]] || fail "could not extract bounded disconnect logger"
-grep -Pzq '(?s)state->sent && !state->event_logged.*?state->event_logged = true;.*?chimera_sahara_reset_event disconnect' <<<"$disconnect_fn" ||
-  fail "transport removal cannot provide a bounded terminal event"
-grep -Pzq 'static void sahara_mhi_remove\([^}]*mhi_unprepare_from_transfer\(mhi_dev\);\s*cancel_work_sync\(&context->fw_work\);\s*cancel_work_sync\(&context->dump_work\);\s*cancel_work_sync\(&context->read_data_work\);\s*cancel_work_sync\(&context->cmd_work\);\s*cancel_work_sync\(&context->eoi_work\);\s*sahara_log_unavailable_reset_disconnect\(context\);\s*vfree\(context->mem_dump\);\s*sahara_release_image\(context\);' "$sahara" ||
+for retired in unavailable_image_reset sahara_unavailable_reset sahara_report_unavailable_image chimera_sahara_reset; do
+  if grep -Fq "$retired" "$sahara"; then
+    fail "retired target-specific RESET experiment remains: $retired"
+  fi
+done
+grep -Pzq 'static void sahara_mhi_remove\([^}]*mhi_unprepare_from_transfer\(mhi_dev\);\s*cancel_work_sync\(&context->fw_work\);\s*cancel_work_sync\(&context->dump_work\);\s*cancel_work_sync\(&context->read_data_work\);\s*cancel_work_sync\(&context->cmd_work\);\s*cancel_work_sync\(&context->eoi_work\);\s*vfree\(context->mem_dump\);\s*sahara_release_image\(context\);' "$sahara" ||
   fail "Sahara remove does not quiesce MHI transfers before synchronously cancelling every queued worker"
 
 printf 'PASS: embedded SDX55 uses the upstream kernel Sahara client with strict no-EFS policy\n'

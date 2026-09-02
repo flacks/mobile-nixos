@@ -4,14 +4,9 @@ Subject: [PATCH] bus: mhi: add strict embedded SDX55 Sahara policy
 Use the reusable MHI Sahara client for Chimera's embedded SDX55 while
 confining firmware transfer to the nine observed Mission images. Disable
 numeric fallback, memory dump, and command-mode capture, and force known
-non-debug HELLO modes into image transfer.
-
-For the one bounded unavailable-image experiment, permit exactly one
-controller-lifetime RESET only when the target requests unmapped image ID
-16 at offset 0 for 40 bytes. Mark the RESET consumed before queueing it so
-queue failures and MHI Sahara reprobes cannot create a retry loop. Every
-other prohibited ID, range, mode, or missing approved Mission file remains
-output-free; no EFS bytes are mapped or supplied.
+non-debug HELLO modes into image transfer. Prohibited, malformed, unknown,
+and missing-image requests remain output-free; no EFS bytes are mapped or
+supplied.
 
 The routed GIC Message-Based Interrupt topology now delivers MHI events, so
 remove the temporary event-ring polling worker, helper API, and export.
@@ -43,7 +38,7 @@ index 1f9ef87..97361dc 100644
  
  static const char *fw_image_paths[FAMILY_MAX] = {
 diff --git a/drivers/bus/mhi/host/clients/sahara/sahara.c b/drivers/bus/mhi/host/clients/sahara/sahara.c
-index 72ac751..9dd5ff2 100644
+index 72ac751..873d34d 100644
 --- a/drivers/bus/mhi/host/clients/sahara/sahara.c
 +++ b/drivers/bus/mhi/host/clients/sahara/sahara.c
 @@ -181,15 +181,24 @@ struct sahara_memory_dump_meta_v1 {
@@ -71,7 +66,7 @@ index 72ac751..9dd5ff2 100644
  	const struct firmware		*firmware;
  	u64				dump_table_address;
  	u64				dump_table_length;
-@@ -206,6 +215,13 @@ struct sahara_context {
+@@ -206,6 +215,10 @@ struct sahara_context {
  	bool				is_mem_dump_mode;
  	bool				non_streaming;
  	const char			*fw_folder;
@@ -79,60 +74,10 @@ index 72ac751..9dd5ff2 100644
 +	bool				allow_memory_dump;
 +	bool				allow_command_mode;
 +	bool				force_image_tx;
-+	u32				unavailable_image_reset_id;
-+	u32				unavailable_image_reset_offset;
-+	u32				unavailable_image_reset_length;
  	bool				is_cmd_mode;
  	bool				receiving_training_data;
  	size_t				training_size;
-@@ -226,6 +242,12 @@ struct sahara_cntrl_training_data {
- 	bool receiving;
- };
- 
-+struct sahara_unavailable_reset_state {
-+	struct mutex lock;
-+	bool sent;
-+	bool event_logged;
-+};
-+
- static bool is_streaming(struct sahara_context *context)
- {
- 	return !context->non_streaming;
-@@ -273,6 +295,33 @@ static struct sahara_cntrl_training_data *sahara_cntrl_training_get(struct devic
- 	return ct;
- }
- 
-+static void sahara_unavailable_reset_release(struct device *dev, void *res)
-+{
-+}
-+
-+static int sahara_unavailable_reset_match(struct device *dev, void *res,
-+					  void *match_data)
-+{
-+	return 1;
-+}
-+
-+static struct sahara_unavailable_reset_state *
-+sahara_unavailable_reset_get(struct device *dev)
-+{
-+	struct sahara_unavailable_reset_state *state;
-+
-+	state = devres_alloc(sahara_unavailable_reset_release, sizeof(*state),
-+			     GFP_KERNEL);
-+	if (!state)
-+		return NULL;
-+
-+	mutex_init(&state->lock);
-+	state->sent = false;
-+	state->event_logged = false;
-+
-+	return devres_get(dev, state, sahara_unavailable_reset_match, NULL);
-+}
-+
- static ssize_t ddr_training_data_read(struct file *filp, struct kobject *kobj,
- 				      const struct bin_attribute *attr, char *buf,
- 				      loff_t offset, size_t count)
-@@ -348,6 +397,11 @@ static int sahara_find_image(struct sahara_context *context, u32 image_id)
+@@ -348,6 +361,11 @@ static int sahara_find_image(struct sahara_context *context, u32 image_id)
  	}
  
  	if (image_id >= context->table_size || !context->image_table[image_id]) {
@@ -144,7 +89,7 @@ index 72ac751..9dd5ff2 100644
  		if (!context->fw_folder) {
  			dev_err(&context->mhi_dev->dev,
  				"Request for unknown image: %u (no fw folder)\n", image_id);
-@@ -373,7 +427,8 @@ static int sahara_find_image(struct sahara_context *context, u32 image_id)
+@@ -373,7 +391,8 @@ static int sahara_find_image(struct sahara_context *context, u32 image_id)
  	}
  
  	/* DDR training special case: Try per-serial number file first */
@@ -154,7 +99,7 @@ index 72ac751..9dd5ff2 100644
  		u32 serial_num = context->mhi_dev->mhi_cntrl->serial_number;
  
  		fw_path = kasprintf(GFP_KERNEL,
-@@ -415,37 +470,167 @@ static int sahara_find_image(struct sahara_context *context, u32 image_id)
+@@ -415,37 +434,69 @@ static int sahara_find_image(struct sahara_context *context, u32 image_id)
  
  static void sahara_release_image(struct sahara_context *context)
  {
@@ -183,8 +128,7 @@ index 72ac751..9dd5ff2 100644
 +	spin_unlock_irqrestore(&context->image_state_lock, flags);
  }
  
--static void sahara_send_reset(struct sahara_context *context)
-+static int sahara_send_reset(struct sahara_context *context)
+ static void sahara_send_reset(struct sahara_context *context)
  {
 +	unsigned long flags;
  	int ret;
@@ -214,104 +158,6 @@ index 72ac751..9dd5ff2 100644
  	if (ret)
  		dev_err(&context->mhi_dev->dev, "Unable to send reset response %d\n", ret);
 +
-+	return ret;
-+}
-+
-+static void sahara_report_unavailable_image(struct sahara_context *context,
-+					    u32 image_id, u32 data_offset,
-+					    u32 data_len, int ret)
-+{
-+	struct device *dev = &context->mhi_dev->mhi_cntrl->mhi_dev->dev;
-+	struct sahara_unavailable_reset_state *state;
-+
-+	if (ret != -EACCES ||
-+	    image_id != context->unavailable_image_reset_id ||
-+	    data_offset != context->unavailable_image_reset_offset ||
-+	    data_len != context->unavailable_image_reset_length)
-+		return;
-+
-+	state = sahara_unavailable_reset_get(dev);
-+	if (!state)
-+		return;
-+
-+	mutex_lock(&state->lock);
-+	if (state->sent)
-+		goto out_unlock;
-+	state->sent = true;
-+	ret = sahara_send_reset(context);
-+	dev_info(&context->mhi_dev->dev,
-+		 "chimera_sahara_reset_attempt image=%u offset=%u length=%u result=%d\n",
-+		 image_id, data_offset, data_len, ret);
-+out_unlock:
-+	mutex_unlock(&state->lock);
-+}
-+
-+static void sahara_log_unavailable_reset_event(struct sahara_context *context)
-+{
-+	struct device *dev = &context->mhi_dev->mhi_cntrl->mhi_dev->dev;
-+	struct sahara_unavailable_reset_state *state;
-+	u32 cmd;
-+
-+	if (!context->unavailable_image_reset_length)
-+		return;
-+	state = sahara_unavailable_reset_get(dev);
-+	if (!state)
-+		return;
-+
-+	mutex_lock(&state->lock);
-+	if (!state->sent || state->event_logged) {
-+		mutex_unlock(&state->lock);
-+		return;
-+	}
-+	state->event_logged = true;
-+	mutex_unlock(&state->lock);
-+
-+	if (context->rx_size < sizeof(context->rx->cmd) +
-+	    sizeof(context->rx->length)) {
-+		dev_info(&context->mhi_dev->dev,
-+			 "chimera_sahara_reset_event short bytes=%zu\n",
-+			 context->rx_size);
-+		return;
-+	}
-+
-+	cmd = le32_to_cpu(context->rx->cmd);
-+	if (cmd == SAHARA_READ_DATA_CMD &&
-+	    context->rx_size == SAHARA_READ_DATA_LENGTH) {
-+		dev_info(&context->mhi_dev->dev,
-+			 "chimera_sahara_reset_event cmd=%u image=%u offset=%u length=%u\n",
-+			 cmd, le32_to_cpu(context->rx->read_data.image),
-+			 le32_to_cpu(context->rx->read_data.offset),
-+			 le32_to_cpu(context->rx->read_data.length));
-+		return;
-+	}
-+
-+	dev_info(&context->mhi_dev->dev,
-+		 "chimera_sahara_reset_event cmd=%u bytes=%zu\n",
-+		 cmd, context->rx_size);
-+}
-+
-+static void sahara_log_unavailable_reset_disconnect(struct sahara_context *context)
-+{
-+	struct device *dev = &context->mhi_dev->mhi_cntrl->mhi_dev->dev;
-+	struct sahara_unavailable_reset_state *state;
-+	bool log = false;
-+
-+	if (!context->unavailable_image_reset_length)
-+		return;
-+	state = sahara_unavailable_reset_get(dev);
-+	if (!state)
-+		return;
-+
-+	mutex_lock(&state->lock);
-+	if (state->sent && !state->event_logged) {
-+		state->event_logged = true;
-+		log = true;
-+	}
-+	mutex_unlock(&state->lock);
-+
-+	if (log)
-+		dev_info(&context->mhi_dev->dev,
-+			 "chimera_sahara_reset_event disconnect\n");
  }
  
  static void sahara_hello(struct sahara_context *context)
@@ -329,7 +175,7 @@ index 72ac751..9dd5ff2 100644
  	dev_dbg(&context->mhi_dev->dev,
  		"HELLO cmd received. length:%d version:%d version_compat:%d max_length:%d mode:%d\n",
  		le32_to_cpu(context->rx->length),
-@@ -465,23 +650,42 @@ static void sahara_hello(struct sahara_context *context)
+@@ -465,23 +516,42 @@ static void sahara_hello(struct sahara_context *context)
  		return;
  	}
  
@@ -383,7 +229,7 @@ index 72ac751..9dd5ff2 100644
  			    SAHARA_HELLO_LENGTH, MHI_EOT);
  	if (ret)
  		dev_err(&context->mhi_dev->dev, "Unable to send hello response %d\n", ret);
-@@ -491,11 +695,11 @@ static void sahara_switch_mode_to_img_tx(struct sahara_context *context)
+@@ -491,11 +561,11 @@ static void sahara_switch_mode_to_img_tx(struct sahara_context *context)
  {
  	int ret;
  
@@ -399,7 +245,7 @@ index 72ac751..9dd5ff2 100644
  			    SAHARA_SWITCH_MODE_LENGTH, MHI_EOT);
  
  	if (ret)
-@@ -506,11 +710,11 @@ static void sahara_command_execute(struct sahara_context *context, u32 client_co
+@@ -506,11 +576,11 @@ static void sahara_command_execute(struct sahara_context *context, u32 client_co
  {
  	int ret;
  
@@ -415,7 +261,7 @@ index 72ac751..9dd5ff2 100644
  			    SAHARA_COMMAND_EXECUTE_LENGTH, MHI_EOT);
  	if (ret)
  		dev_err(&context->mhi_dev->dev, "Unable to send command execute %d\n", ret);
-@@ -520,11 +724,11 @@ static void sahara_command_execute_data(struct sahara_context *context, u32 clie
+@@ -520,11 +590,11 @@ static void sahara_command_execute_data(struct sahara_context *context, u32 clie
  {
  	int ret;
  
@@ -431,7 +277,7 @@ index 72ac751..9dd5ff2 100644
  			    SAHARA_COMMAND_EXEC_DATA_LENGTH, MHI_EOT);
  	if (ret)
  		dev_err(&context->mhi_dev->dev, "Unable to send execute data %d\n", ret);
-@@ -637,27 +841,48 @@ static void sahara_command_processing(struct work_struct *work)
+@@ -637,27 +707,48 @@ static void sahara_command_processing(struct work_struct *work)
  static int read_data_helper(struct sahara_context *context, int buf_index)
  {
  	enum mhi_flags mhi_flag;
@@ -486,7 +332,7 @@ index 72ac751..9dd5ff2 100644
  		return ret;
  	}
  
-@@ -666,10 +891,19 @@ static int read_data_helper(struct sahara_context *context, int buf_index)
+@@ -666,10 +757,19 @@ static int read_data_helper(struct sahara_context *context, int buf_index)
  
  static void sahara_read_data(struct sahara_context *context)
  {
@@ -506,7 +352,7 @@ index 72ac751..9dd5ff2 100644
  	dev_dbg(&context->mhi_dev->dev,
  		"READ_DATA cmd received. length:%d image:%d offset:%d data_length:%d\n",
  		le32_to_cpu(context->rx->length),
-@@ -687,9 +921,29 @@ static void sahara_read_data(struct sahara_context *context)
+@@ -687,9 +787,26 @@ static void sahara_read_data(struct sahara_context *context)
  	data_offset = le32_to_cpu(context->rx->read_data.offset);
  	data_len = le32_to_cpu(context->rx->read_data.length);
  
@@ -531,13 +377,10 @@ index 72ac751..9dd5ff2 100644
 -		sahara_send_reset(context);
 +		if (!context->force_image_tx)
 +			sahara_send_reset(context);
-+		else
-+			sahara_report_unavailable_image(context, image_id,
-+						  data_offset, data_len, ret);
  		return;
  	}
  
-@@ -705,43 +959,114 @@ static void sahara_read_data(struct sahara_context *context)
+@@ -705,43 +822,114 @@ static void sahara_read_data(struct sahara_context *context)
  	if (context->non_streaming && data_len > SAHARA_TRANSFER_MAX_SIZE) {
  		dev_err(&context->mhi_dev->dev, "Malformed read_data packet - data len %d exceeds max xfer size %d\n",
  			data_len, SAHARA_TRANSFER_MAX_SIZE);
@@ -657,7 +500,7 @@ index 72ac751..9dd5ff2 100644
  	dev_dbg(&context->mhi_dev->dev,
  		"END_OF_IMAGE cmd received. length:%d image:%d status:%d\n",
  		le32_to_cpu(context->rx->length),
-@@ -754,25 +1079,44 @@ static void sahara_end_of_image(struct sahara_context *context)
+@@ -754,25 +942,44 @@ static void sahara_end_of_image(struct sahara_context *context)
  		return;
  	}
  
@@ -715,7 +558,7 @@ index 72ac751..9dd5ff2 100644
  }
  
  static void sahara_memory_debug64(struct sahara_context *context)
-@@ -823,14 +1167,14 @@ static void sahara_memory_debug64(struct sahara_context *context)
+@@ -823,14 +1030,14 @@ static void sahara_memory_debug64(struct sahara_context *context)
  		return;
  	}
  
@@ -735,11 +578,10 @@ index 72ac751..9dd5ff2 100644
  			    SAHARA_MEM_READ64_LENGTH, MHI_EOT);
  	if (ret)
  		dev_err(&context->mhi_dev->dev, "Unable to send read for dump table %d\n", ret);
-@@ -841,6 +1185,11 @@ static void sahara_processing(struct work_struct *work)
+@@ -841,6 +1048,10 @@ static void sahara_processing(struct work_struct *work)
  	struct sahara_context *context = container_of(work, struct sahara_context, fw_work);
  	int ret;
  
-+	sahara_log_unavailable_reset_event(context);
 +	if (context->rx_size < sizeof(context->rx->cmd) +
 +	    sizeof(context->rx->length))
 +		goto requeue;
@@ -747,7 +589,7 @@ index 72ac751..9dd5ff2 100644
  	switch (le32_to_cpu(context->rx->cmd)) {
  	case SAHARA_HELLO_CMD:
  		sahara_hello(context);
-@@ -858,10 +1207,12 @@ static void sahara_processing(struct work_struct *work)
+@@ -858,10 +1069,12 @@ static void sahara_processing(struct work_struct *work)
  		/* Intentional do nothing as we don't need to exit an app */
  		break;
  	case SAHARA_MEM_DEBUG64_CMD:
@@ -762,7 +604,7 @@ index 72ac751..9dd5ff2 100644
  		break;
  	default:
  		dev_err(&context->mhi_dev->dev, "Unknown command %d\n",
-@@ -869,6 +1220,7 @@ static void sahara_processing(struct work_struct *work)
+@@ -869,6 +1082,7 @@ static void sahara_processing(struct work_struct *work)
  		break;
  	}
  
@@ -770,7 +612,7 @@ index 72ac751..9dd5ff2 100644
  	ret = mhi_queue_buf(context->mhi_dev, DMA_FROM_DEVICE, context->rx,
  			    SAHARA_PACKET_MAX_SIZE, MHI_EOT);
  	if (ret)
-@@ -971,14 +1323,14 @@ static void sahara_parse_dump_table(struct sahara_context *context)
+@@ -971,14 +1185,14 @@ static void sahara_parse_dump_table(struct sahara_context *context)
  
  	context->dump_image_offset = dump_length;
  
@@ -790,7 +632,7 @@ index 72ac751..9dd5ff2 100644
  			    SAHARA_MEM_READ64_LENGTH, MHI_EOT);
  	if (ret)
  		dev_err(&context->mhi_dev->dev, "Unable to send read for dump content %d\n", ret);
-@@ -1017,16 +1369,16 @@ static void sahara_parse_dump_image(struct sahara_context *context)
+@@ -1017,16 +1231,16 @@ static void sahara_parse_dump_image(struct sahara_context *context)
  	if (dump_length == SAHARA_END_OF_IMAGE_LENGTH)
  		dump_length = SAHARA_END_OF_IMAGE_LENGTH / 2;
  
@@ -812,7 +654,7 @@ index 72ac751..9dd5ff2 100644
  			    SAHARA_MEM_READ64_LENGTH, MHI_EOT);
  	if (ret)
  		dev_err(&context->mhi_dev->dev,
-@@ -1121,6 +1473,13 @@ static int sahara_mhi_probe(struct mhi_device *mhi_dev, const struct mhi_device_
+@@ -1121,6 +1335,10 @@ static int sahara_mhi_probe(struct mhi_device *mhi_dev, const struct mhi_device_
  	context->table_size = sahara_fw->table_size;
  	context->non_streaming = sahara_fw->non_streaming;
  	context->fw_folder = sahara_fw->fw_folder;
@@ -820,13 +662,10 @@ index 72ac751..9dd5ff2 100644
 +	context->allow_memory_dump = sahara_fw->allow_memory_dump;
 +	context->allow_command_mode = sahara_fw->allow_command_mode;
 +	context->force_image_tx = sahara_fw->force_image_tx;
-+	context->unavailable_image_reset_id = sahara_fw->unavailable_image_reset_id;
-+	context->unavailable_image_reset_offset = sahara_fw->unavailable_image_reset_offset;
-+	context->unavailable_image_reset_length = sahara_fw->unavailable_image_reset_length;
  
  	/*
  	 * There are two firmware implementations for READ_DATA handling.
-@@ -1160,12 +1519,18 @@ static int sahara_mhi_probe(struct mhi_device *mhi_dev, const struct mhi_device_
+@@ -1160,12 +1378,18 @@ static int sahara_mhi_probe(struct mhi_device *mhi_dev, const struct mhi_device_
  	}
  
  	context->mhi_dev = mhi_dev;
@@ -846,7 +685,7 @@ index 72ac751..9dd5ff2 100644
  		context->cmd_buff[i] = devm_kzalloc(&mhi_dev->dev,
  						    SAHARA_PACKET_MAX_SIZE, GFP_KERNEL);
  		if (!context->cmd_buff[i])
-@@ -1191,7 +1556,8 @@ static int sahara_mhi_probe(struct mhi_device *mhi_dev, const struct mhi_device_
+@@ -1191,7 +1415,8 @@ static int sahara_mhi_probe(struct mhi_device *mhi_dev, const struct mhi_device_
  		return ret;
  	}
  
@@ -856,7 +695,7 @@ index 72ac751..9dd5ff2 100644
  
  	return 0;
  }
-@@ -1200,20 +1566,58 @@ static void sahara_mhi_remove(struct mhi_device *mhi_dev)
+@@ -1200,20 +1425,57 @@ static void sahara_mhi_remove(struct mhi_device *mhi_dev)
  {
  	struct sahara_context *context = dev_get_drvdata(&mhi_dev->dev);
  
@@ -866,7 +705,6 @@ index 72ac751..9dd5ff2 100644
 +	cancel_work_sync(&context->read_data_work);
  	cancel_work_sync(&context->cmd_work);
 +	cancel_work_sync(&context->eoi_work);
-+	sahara_log_unavailable_reset_disconnect(context);
  	vfree(context->mem_dump);
  	sahara_release_image(context);
 -	mhi_unprepare_from_transfer(mhi_dev);
@@ -965,7 +803,7 @@ index 5a40999..53c0ffe 100644
  {
  	struct mhi_controller *mhi_cntrl = priv;
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
-index 58bb912..d754a14 100644
+index 58bb912..8bf34c3 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
 +++ b/drivers/bus/mhi/host/pci_generic.c
 @@ -48,8 +48,8 @@
@@ -998,7 +836,7 @@ index 58bb912..d754a14 100644
  };
  
  static const struct mhi_channel_config mhi_qcom_sa8775p_channels[] = {
-@@ -394,6 +397,32 @@ static const struct mhi_controller_config modem_embedded_sdx55_config = {
+@@ -394,6 +397,29 @@ static const struct mhi_controller_config modem_embedded_sdx55_config = {
  	.event_cfg = modem_embedded_sdx55_events,
  };
  
@@ -1023,15 +861,12 @@ index 58bb912..d754a14 100644
 +	.allow_memory_dump = false,
 +	.allow_command_mode = false,
 +	.force_image_tx = true,
-+	.unavailable_image_reset_id = 16,
-+	.unavailable_image_reset_offset = 0,
-+	.unavailable_image_reset_length = 40,
 +};
 +
  static const struct mhi_channel_config modem_qcom_v1_mhi_channels[] = {
  	MHI_CHANNEL_CONFIG_UL(4, "DIAG", 16, 1),
  	MHI_CHANNEL_CONFIG_DL(5, "DIAG", 16, 1),
-@@ -645,8 +674,8 @@ static const struct mhi_pci_dev_info mhi_embedded_sdx55_info = {
+@@ -645,8 +671,8 @@ static const struct mhi_pci_dev_info mhi_embedded_sdx55_info = {
  	.mru_default = 32768,
  	.sideband_wake = false,
  	.no_m3 = true,
@@ -1041,7 +876,7 @@ index 58bb912..d754a14 100644
  };
  
  static const struct mhi_pci_dev_info mhi_foxconn_t99w175_info = {
-@@ -1155,7 +1184,6 @@ MODULE_DEVICE_TABLE(pci, mhi_pci_id_table);
+@@ -1155,7 +1181,6 @@ MODULE_DEVICE_TABLE(pci, mhi_pci_id_table);
  enum mhi_pci_device_status {
  	MHI_PCI_DEV_STARTED,
  	MHI_PCI_DEV_SUSPENDED,
@@ -1049,7 +884,7 @@ index 58bb912..d754a14 100644
  };
  
  struct mhi_pci_device {
-@@ -1163,9 +1191,7 @@ struct mhi_pci_device {
+@@ -1163,9 +1188,7 @@ struct mhi_pci_device {
  	struct pci_saved_state *pci_state;
  	struct work_struct recovery_work;
  	struct timer_list health_check_timer;
@@ -1059,7 +894,7 @@ index 58bb912..d754a14 100644
  	unsigned long status;
  	bool reset_on_remove;
  };
-@@ -1324,11 +1350,6 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
+@@ -1324,11 +1347,6 @@ static void mhi_pci_runtime_put(struct mhi_controller *mhi_cntrl)
  	pm_runtime_put(mhi_cntrl->cntrl_dev);
  }
  
@@ -1071,7 +906,7 @@ index 58bb912..d754a14 100644
  static void mhi_pci_recovery_work(struct work_struct *work)
  {
  	struct mhi_pci_device *mhi_pdev = container_of(work, struct mhi_pci_device,
-@@ -1341,7 +1362,6 @@ static void mhi_pci_recovery_work(struct work_struct *work)
+@@ -1341,7 +1359,6 @@ static void mhi_pci_recovery_work(struct work_struct *work)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
@@ -1079,7 +914,7 @@ index 58bb912..d754a14 100644
  
  	pm_runtime_forbid(&pdev->dev);
  
-@@ -1372,7 +1392,6 @@ static void mhi_pci_recovery_work(struct work_struct *work)
+@@ -1372,7 +1389,6 @@ static void mhi_pci_recovery_work(struct work_struct *work)
  
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -1087,7 +922,7 @@ index 58bb912..d754a14 100644
  
  	return;
  
-@@ -1438,77 +1457,6 @@ err_get_chdb:
+@@ -1438,77 +1454,6 @@ err_get_chdb:
  	return ret;
  }
  
@@ -1165,7 +1000,7 @@ index 58bb912..d754a14 100644
  static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  {
  	const struct mhi_pci_dev_info *info = (struct mhi_pci_dev_info *) id->driver_data;
-@@ -1527,8 +1475,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1527,8 +1472,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  
  	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
  	mhi_pdev->info = info;
@@ -1174,7 +1009,7 @@ index 58bb912..d754a14 100644
  
  	if (pdev->is_virtfn && info->vf_config)
  		mhi_cntrl_config = info->vf_config;
-@@ -1585,8 +1531,10 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1585,8 +1528,10 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	 * Provide Sahara firmware mapping. Sahara consumes it via
  	 * mhi_dev->mhi_cntrl->sahara_fw at probe time.
  	 */
@@ -1187,7 +1022,7 @@ index 58bb912..d754a14 100644
  		mhi_cntrl->sahara_fw = &qdu100_sahara_fw;
  
  	/* Have stored pci confspace at hand for restore in sudden PCI error.
-@@ -1619,11 +1567,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+@@ -1619,11 +1564,6 @@ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
  
@@ -1199,7 +1034,7 @@ index 58bb912..d754a14 100644
  	/* Allow runtime suspend only if both PME from D3Hot and M3 are supported */
  	if (pci_pme_capable(pdev, PCI_D3hot) && !(info->no_m3)) {
  		pm_runtime_set_autosuspend_delay(&pdev->dev, 2000);
-@@ -1653,7 +1596,6 @@ static void mhi_pci_remove(struct pci_dev *pdev)
+@@ -1653,7 +1593,6 @@ static void mhi_pci_remove(struct pci_dev *pdev)
  	if (!pdev->is_virtfn)
  		timer_delete_sync(&mhi_pdev->health_check_timer);
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -1207,7 +1042,7 @@ index 58bb912..d754a14 100644
  
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
  		mhi_power_down(mhi_cntrl, true);
-@@ -1685,7 +1627,6 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
+@@ -1685,7 +1624,6 @@ static void mhi_pci_reset_prepare(struct pci_dev *pdev)
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
@@ -1215,7 +1050,7 @@ index 58bb912..d754a14 100644
  
  	/* Clean up MHI state */
  	if (test_and_clear_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
-@@ -1732,7 +1673,6 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
+@@ -1732,7 +1670,6 @@ static void mhi_pci_reset_done(struct pci_dev *pdev)
  	set_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status);
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -1223,7 +1058,7 @@ index 58bb912..d754a14 100644
  }
  
  static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
-@@ -1742,7 +1682,6 @@ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
+@@ -1742,7 +1679,6 @@ static pci_ers_result_t mhi_pci_error_detected(struct pci_dev *pdev,
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
  	dev_err(&pdev->dev, "PCI error detected, state = %u\n", state);
@@ -1231,7 +1066,7 @@ index 58bb912..d754a14 100644
  
  	if (state == pci_channel_io_perm_failure)
  		return PCI_ERS_RESULT_DISCONNECT;
-@@ -1802,7 +1741,6 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1802,7 +1738,6 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  		timer_delete(&mhi_pdev->health_check_timer);
  
  	cancel_work_sync(&mhi_pdev->recovery_work);
@@ -1239,7 +1074,7 @@ index 58bb912..d754a14 100644
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS)
-@@ -1813,7 +1751,6 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
+@@ -1813,7 +1748,6 @@ static int  __maybe_unused mhi_pci_runtime_suspend(struct device *dev)
  	if (err) {
  		dev_err(&pdev->dev, "failed to suspend device: %d\n", err);
  		clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
@@ -1247,7 +1082,7 @@ index 58bb912..d754a14 100644
  		return -EBUSY;
  	}
  
-@@ -1843,7 +1780,6 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1843,7 +1777,6 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS) {
@@ -1255,7 +1090,7 @@ index 58bb912..d754a14 100644
  		return 0; /* Nothing to do at MHI level */
  	}
  
-@@ -1857,7 +1793,6 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
+@@ -1857,7 +1790,6 @@ static int __maybe_unused mhi_pci_runtime_resume(struct device *dev)
  	/* Resume health check */
  	if (!pdev->is_virtfn)
  		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
@@ -1263,7 +1098,7 @@ index 58bb912..d754a14 100644
  
  	/* It can be a remote wakeup (no mhi runtime_get), update access time */
  	pm_runtime_mark_last_busy(dev);
-@@ -1906,7 +1841,6 @@ static int __maybe_unused mhi_pci_freeze(struct device *dev)
+@@ -1906,7 +1838,6 @@ static int __maybe_unused mhi_pci_freeze(struct device *dev)
  	 * context.
  	 */
  	flush_work(&mhi_pdev->recovery_work);
@@ -1284,10 +1119,10 @@ index 75625a4..fa73861 100644
  	{},
  };
 diff --git a/include/linux/mhi.h b/include/linux/mhi.h
-index e6bf00a..4d9f415 100644
+index e6bf00a..2c2d171 100644
 --- a/include/linux/mhi.h
 +++ b/include/linux/mhi.h
-@@ -256,6 +256,13 @@ struct mhi_channel_config {
+@@ -256,6 +256,10 @@ struct mhi_channel_config {
   * @table_size: Size of @image_table
   * @fw_folder: Firmware folder name.
   * @non_streaming: Streaming feature support (optional)
@@ -1295,13 +1130,10 @@ index e6bf00a..4d9f415 100644
 + * @allow_memory_dump: Permit Sahara memory-debug collection
 + * @allow_command_mode: Permit Sahara command-mode data exchange
 + * @force_image_tx: Answer known non-debug HELLO modes with image mode
-+ * @unavailable_image_reset_id: Exact unavailable image eligible for RESET
-+ * @unavailable_image_reset_offset: Exact request offset eligible for RESET
-+ * @unavailable_image_reset_length: Exact request length eligible for RESET
   *
   */
  struct mhi_sahara_fw_table {
-@@ -263,6 +270,13 @@ struct mhi_sahara_fw_table {
+@@ -263,6 +267,10 @@ struct mhi_sahara_fw_table {
  	u32 table_size;
  	const char *fw_folder;
  	bool non_streaming;
@@ -1309,9 +1141,6 @@ index e6bf00a..4d9f415 100644
 +	bool allow_memory_dump;
 +	bool allow_command_mode;
 +	bool force_image_tx;
-+	u32 unavailable_image_reset_id;
-+	u32 unavailable_image_reset_offset;
-+	u32 unavailable_image_reset_length;
  };
  
  /**
