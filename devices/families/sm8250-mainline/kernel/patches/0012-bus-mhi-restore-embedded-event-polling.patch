@@ -97,6 +97,10 @@ index c872d31..411d625 100644
 +	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
 +		return;
 +
++	dev_info_once(mhi_cntrl->cntrl_dev,
++		      "Event poll worker entered ee=%d pm=%x\n",
++		      mhi_cntrl->ee, mhi_cntrl->pm_state);
++
 +	read_lock_bh(&mhi_cntrl->pm_lock);
 +	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
 +	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
