@@ -1,0 +1,52 @@
+diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
+index 411d625..04e234f 100644
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -1163,6 +1163,7 @@ enum mhi_pci_device_status {
+ 	MHI_PCI_DEV_STARTED,
+ 	MHI_PCI_DEV_SUSPENDED,
+ 	MHI_PCI_DEV_POLL_ENABLED,
++	MHI_PCI_DEV_MISSION_QUEUED,
+ };
+ 
+ struct mhi_pci_device {
+@@ -1337,6 +1338,7 @@ static void mhi_pci_poll_worker(struct work_struct *work)
+ 	struct mhi_pci_device *mhi_pdev =
+ 		container_of(work, struct mhi_pci_device, poll_work.work);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
++	bool queue_mission = false;
+ 
+ 	if (!test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status) ||
+ 	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
+@@ -1344,10 +1346,21 @@ static void mhi_pci_poll_worker(struct work_struct *work)
+ 
+ 	read_lock_bh(&mhi_cntrl->pm_lock);
+ 	if (MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
+-	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
++	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+ 		mhi_poll_event_rings(mhi_cntrl);
++		queue_mission = mhi_get_exec_env(mhi_cntrl) == MHI_EE_AMSS &&
++			mhi_cntrl->ee != MHI_EE_AMSS;
++	}
+ 	read_unlock_bh(&mhi_cntrl->pm_lock);
+ 
++	if (queue_mission &&
++	    !test_and_set_bit(MHI_PCI_DEV_MISSION_QUEUED, &mhi_pdev->status)) {
++		dev_info(mhi_cntrl->cntrl_dev,
++			 "Hardware entered AMSS without an event; queuing Mission transition\n");
++		mhi_queue_state_transition(mhi_cntrl,
++					   DEV_ST_TRANSITION_MISSION_MODE);
++	}
++
+ 	if (test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))
+ 		schedule_delayed_work(&mhi_pdev->poll_work,
+ 				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
+@@ -1367,6 +1380,8 @@ static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev)
+ 	if (!mhi_pdev->info->poll_events ||
+ 	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
+ 		return;
++	if (mhi_pdev->mhi_cntrl.ee != MHI_EE_AMSS)
++		clear_bit(MHI_PCI_DEV_MISSION_QUEUED, &mhi_pdev->status);
+ 
+ 	set_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status);
+ 	schedule_delayed_work(&mhi_pdev->poll_work,
