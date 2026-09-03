@@ -8,6 +8,7 @@ default_nix="$kernel_dir/default.nix"
 
 python3 - "$patch" "$config" "$default_nix" <<'PY'
 from pathlib import Path
+import re
 import sys
 
 patch_path, config_path, default_path = map(Path, sys.argv[1:])
@@ -34,6 +35,46 @@ def added(path: str) -> str:
     ) + "\n"
 
 
+def strip_c_comments(text: str) -> str:
+    text = re.sub(
+        r"/\*.*?\*/",
+        lambda match: "\n" * match.group(0).count("\n"),
+        text,
+        flags=re.DOTALL,
+    )
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def require_gpio_mapping(text: str, label: str) -> None:
+    properties = (
+        "mdm2ap-errfatal-gpios",
+        "mdm2ap-status-gpios",
+        "ap2mdm-errfatal-gpios",
+        "ap2mdm-status-gpios",
+    )
+    expected = {
+        "mdm2ap-errfatal-gpios": (1, "GPIO_ACTIVE_HIGH"),
+        "mdm2ap-status-gpios": (3, "GPIO_ACTIVE_HIGH"),
+        "ap2mdm-errfatal-gpios": (57, "GPIO_ACTIVE_HIGH"),
+        "ap2mdm-status-gpios": (56, "GPIO_ACTIVE_HIGH"),
+    }
+    pattern = re.compile(
+        rf"^[ \t]*({'|'.join(properties)})\s*=\s*"
+        r"<&tlmm\s+([0-9]+)\s+(GPIO_ACTIVE_HIGH|GPIO_ACTIVE_LOW)\s*>\s*;[ \t]*$",
+        re.MULTILINE,
+    )
+    matches = pattern.findall(strip_c_comments(text))
+    if len(matches) != len(expected):
+        fail(f"{label} must contain exactly one effective assignment for each lifecycle GPIO")
+    actual = {}
+    for prop, pin, polarity in matches:
+        if prop in actual:
+            fail(f"{label} contains duplicate lifecycle GPIO assignment: {prop}")
+        actual[prop] = (int(pin), polarity)
+    if actual != expected:
+        fail(f"{label} lifecycle mapping differs from stock: {actual!r}")
+
+
 if "./patches/0015-soc-qcom-add-instantnoodle-sdx55-lifecycle.patch" not in default:
     fail("lifecycle patch is not enabled")
 
@@ -55,14 +96,7 @@ for forbidden in (
     if forbidden in dts:
         fail(f"DTS imposes unproven electrical configuration: {forbidden}")
 
-for required in (
-    "mdm2ap-errfatal-gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;",
-    "mdm2ap-status-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;",
-    "ap2mdm-errfatal-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;",
-    "ap2mdm-status-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;",
-):
-    if required not in dts:
-        fail(f"DTS lacks stock-proven lifecycle mapping: {required}")
+require_gpio_mapping(dts, "DTS")
 
 if "CONFIG_QCOM_INSTANTNOODLE_SDX55_LIFECYCLE=y" not in config:
     fail("dedicated lifecycle Kconfig symbol is not built in")
@@ -138,14 +172,7 @@ for required in (
 ):
     if required not in binding:
         fail(f"binding lacks: {required}")
-for required in (
-    "mdm2ap-errfatal-gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;",
-    "mdm2ap-status-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;",
-    "ap2mdm-errfatal-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;",
-    "ap2mdm-status-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;",
-):
-    if required not in binding:
-        fail(f"binding example lacks stock-proven lifecycle mapping: {required}")
+require_gpio_mapping(binding, "binding example")
 
 for forbidden in (
     "reset_control",

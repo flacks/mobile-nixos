@@ -72,8 +72,8 @@ index 0000000..c16c261
 +        compatible = "oneplus,instantnoodle-sdx55-lifecycle";
 +        mdm2ap-errfatal-gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;
 +        mdm2ap-status-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
-+        ap2mdm-errfatal-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
-+        ap2mdm-status-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
++        ap2mdm-errfatal-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
++        ap2mdm-status-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
 +    };
 diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
 index 7751284..d56aa85 100644
@@ -88,8 +88,8 @@ index 7751284..d56aa85 100644
 +
 +		mdm2ap-errfatal-gpios = <&tlmm 1 GPIO_ACTIVE_HIGH>;
 +		mdm2ap-status-gpios = <&tlmm 3 GPIO_ACTIVE_HIGH>;
-+		ap2mdm-errfatal-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
-+		ap2mdm-status-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
++		ap2mdm-errfatal-gpios = <&tlmm 57 GPIO_ACTIVE_HIGH>;
++		ap2mdm-status-gpios = <&tlmm 56 GPIO_ACTIVE_HIGH>;
 +	};
 +
  	wcd938x: audio-codec {
