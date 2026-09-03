@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Thu, 3 Sep 2026 12:00:00 -0400
+Subject: [PATCH] bus: mhi: match embedded SDX55 IPCR ring layout
+
+The embedded SDX55 reaches AMSS and exposes the IPCR channel pair, but no
+QRTR packets arrive from that endpoint.  Its stock kona-mhi description
+places channels 20 and 21 on software-data event ring 2 with 64 transfer
+ring elements each.  The embedded mainline profile instead inherited the
+generic SDX55 values of eight elements on the combined control event ring.
+
+Use the stock-proven IPCR transfer-ring depth and event-ring assignment for
+this embedded profile.  Event ring 2 is already configured as a 64-element
+software-data ring; no other channel or controller behavior changes.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ drivers/bus/mhi/host/pci_generic.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
+index 111111111111..222222222222 100644
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -319,8 +319,8 @@ static const struct mhi_channel_config modem_embedded_sdx55_channels[] = {
+ 	MHI_CHANNEL_CONFIG_DL(13, "MBIM", 4, 0),
+ 	MHI_CHANNEL_CONFIG_UL(14, "QMI", 4, 0),
+ 	MHI_CHANNEL_CONFIG_DL(15, "QMI", 4, 0),
+-	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 8, 0),
+-	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 8, 0),
++	MHI_CHANNEL_CONFIG_UL(20, "IPCR", 64, 2),
++	MHI_CHANNEL_CONFIG_DL(21, "IPCR", 64, 2),
+ 	MHI_CHANNEL_CONFIG_UL_FP(34, "FIREHOSE", 32, 0),
+ 	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
+ 	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
+-- 
+2.51.0
