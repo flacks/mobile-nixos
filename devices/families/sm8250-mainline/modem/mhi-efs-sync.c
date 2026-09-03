@@ -10,6 +10,7 @@
 #include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <linux/fs.h>
 #include <poll.h>
@@ -545,6 +546,9 @@ static int parse_table(const unsigned char *table, size_t table_length,
 	unsigned int i;
 
 	if (table_length != EFS_PARTITION_COUNT * entry_size) {
+		fprintf(stderr,
+			"EFS table metadata invalid length=%zu expected=%zu\n",
+			table_length, EFS_PARTITION_COUNT * entry_size);
 		errno = EPROTO;
 		return -1;
 	}
@@ -567,6 +571,13 @@ static int parse_table(const unsigned char *table, size_t table_length,
 		if (!matched || seen[partition_index] || save_pref != 1u ||
 		    address == 0 || length != EFS_PARTITION_SIZE ||
 		    address > UINT64_MAX - length || total > UINT64_MAX - length) {
+			fprintf(stderr,
+				"EFS table entry=%u allowed-name=%u duplicate=%u save-pref=%" PRIu64 " nonzero-address=%u length=%" PRIu64 " range-valid=%u\n",
+				i + 1u, (unsigned int)matched,
+				(unsigned int)(matched && seen[partition_index]),
+				save_pref, (unsigned int)(address != 0), length,
+				(unsigned int)(address <= UINT64_MAX - length &&
+				total <= UINT64_MAX - length));
 			errno = EPROTO;
 			return -1;
 		}
@@ -670,6 +681,15 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
 	if (packet_length < 0)
 		goto out;
+	if (packet_length >= 24)
+		fprintf(stderr,
+			"EFS HELLO metadata command=%u length=%d version=%u compatible=%u max-command=%u mode=%u\n",
+			load_le32(packet), packet_length, load_le32(packet + 8u),
+			load_le32(packet + 12u), load_le32(packet + 16u),
+			load_le32(packet + 20u));
+	else
+		fprintf(stderr, "EFS HELLO metadata command=%u length=%d\n",
+			load_le32(packet), packet_length);
 	stage = "validate-hello";
 	if (packet_length != (int)SAHARA_HELLO_LENGTH ||
 	    load_le32(packet) != SAHARA_HELLO_CMD ||
@@ -689,6 +709,8 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
 	if (packet_length < 0)
 		goto out;
+	fprintf(stderr, "EFS memory descriptor metadata command=%u length=%d\n",
+		load_le32(packet), packet_length);
 	stage = "validate-memory-descriptor";
 	if (load_le32(packet) == SAHARA_MEMORY_DEBUG32_CMD &&
 	    packet_length == (int)SAHARA_MEMORY_DEBUG32_LEN) {
@@ -704,6 +726,8 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 		errno = EPROTO;
 		goto out;
 	}
+	fprintf(stderr, "EFS memory descriptor bits=%u table-length=%" PRIu64 "\n",
+		is_64bit ? 64u : 32u, table_length);
 	if (table_address == 0 ||
 	    table_length != EFS_PARTITION_COUNT *
 			    (is_64bit ? EFS_ENTRY64_SIZE : EFS_ENTRY32_SIZE) ||
