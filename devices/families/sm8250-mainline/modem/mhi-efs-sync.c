@@ -660,11 +660,16 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	unsigned int i;
 	int packet_length;
 	int result = -1;
+	const char *stage = "clock";
 
 	if (now < 0)
 		return -1;
 	deadline = now + EFS_CYCLE_TIMEOUT_MS;
+	stage = "receive-hello";
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
+	if (packet_length < 0)
+		goto out;
+	stage = "validate-hello";
 	if (packet_length != (int)SAHARA_HELLO_LENGTH ||
 	    load_le32(packet) != SAHARA_HELLO_CMD ||
 	    load_le32(packet + 8u) != SAHARA_VERSION ||
@@ -675,12 +680,15 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 		errno = EPROTO;
 		goto out;
 	}
+	stage = "send-hello-response";
 	if (send_hello_response(modem_fd, deadline) < 0)
 		goto out;
 
+	stage = "receive-memory-descriptor";
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
 	if (packet_length < 0)
 		goto out;
+	stage = "validate-memory-descriptor";
 	if (load_le32(packet) == SAHARA_MEMORY_DEBUG32_CMD &&
 	    packet_length == (int)SAHARA_MEMORY_DEBUG32_LEN) {
 		is_64bit = false;
@@ -702,20 +710,29 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 		errno = EPROTO;
 		goto out;
 	}
+	stage = "read-memory-table";
 	if (send_memory_read(modem_fd, is_64bit, table_address, table_length,
 			     deadline) < 0 ||
-	    read_exact(modem_fd, table, (size_t)table_length, deadline) < 0 ||
-	    parse_table(table, (size_t)table_length, is_64bit, regions) < 0)
+	    read_exact(modem_fd, table, (size_t)table_length, deadline) < 0)
+		goto out;
+	stage = "validate-memory-table";
+	if (parse_table(table, (size_t)table_length, is_64bit, regions) < 0)
 		goto out;
 
 	for (i = 0; i < EFS_PARTITION_COUNT; i++) {
+		stage = "compare-region";
 		if (compare_region(modem_fd, &regions[i], is_64bit, target_buffer,
 				   local_buffer, deadline) < 0)
 			goto out;
 	}
+	stage = "send-reset";
 	if (send_reset(modem_fd, deadline) < 0)
 		goto out;
+	stage = "receive-reset-response";
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
+	if (packet_length < 0)
+		goto out;
+	stage = "validate-reset-response";
 	if (packet_length != (int)SAHARA_RESET_LENGTH ||
 	    load_le32(packet) != SAHARA_RESET_RESP_CMD) {
 		errno = EPROTO;
@@ -724,6 +741,9 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	result = 0;
 
 out:
+	if (result < 0)
+		fprintf(stderr, "EFS verify-only failure stage=%s errno=%d\n",
+			stage, errno);
 	secure_clear(packet, sizeof(packet));
 	secure_clear(table, sizeof(table));
 	secure_clear(regions, sizeof(regions));
