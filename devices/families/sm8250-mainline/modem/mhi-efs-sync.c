@@ -660,10 +660,11 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	unsigned int i;
 	int packet_length;
 	int result = -1;
+	int failure_errno = 0;
 	const char *stage = "clock";
 
 	if (now < 0)
-		return -1;
+		goto out;
 	deadline = now + EFS_CYCLE_TIMEOUT_MS;
 	stage = "receive-hello";
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
@@ -741,12 +742,16 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	result = 0;
 
 out:
-	if (result < 0)
+	if (result < 0) {
+		failure_errno = errno;
 		fprintf(stderr, "EFS verify-only failure stage=%s errno=%d\n",
-			stage, errno);
+			stage, failure_errno);
+	}
 	secure_clear(packet, sizeof(packet));
 	secure_clear(table, sizeof(table));
 	secure_clear(regions, sizeof(regions));
+	if (result < 0)
+		errno = failure_errno;
 	return result;
 }
 
