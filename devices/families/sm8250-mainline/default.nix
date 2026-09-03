@@ -44,6 +44,32 @@ let
       runHook postInstall
     '';
   };
+  efsVerifier = pkgs.stdenv.mkDerivation {
+    pname = "mhi-efs-verify";
+    version = "1";
+    src = ./modem/mhi-efs-sync.c;
+    dontUnpack = true;
+    hardeningEnable = [
+      "bindnow"
+      "fortify3"
+      "pic"
+      "relro"
+      "stackprotector"
+      "stackclashprotection"
+    ];
+    strictDeps = true;
+    buildPhase = ''
+      runHook preBuild
+      $CC -std=gnu11 -O2 -Wall -Wextra -Wpedantic -Werror \
+        "$src" -o mhi-efs-verify
+      runHook postBuild
+    '';
+    installPhase = ''
+      runHook preInstall
+      install -Dm0555 mhi-efs-verify "$out/bin/mhi-efs-verify"
+      runHook postInstall
+    '';
+  };
 in
 {
   mobile.hardware.soc = "qualcomm-sm8250";
@@ -156,7 +182,10 @@ in
   ];
 
   hardware.enableRedistributableFirmware = true;
-  environment.systemPackages = [ saharaLoader ];
+  environment.systemPackages = [
+    saharaLoader
+    efsVerifier
+  ];
 
   mobile.system.type = "android";
   mobile.system.android = {
