@@ -16,7 +16,6 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <linux/fs.h>
-#include <poll.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -563,24 +562,6 @@ static int send_hello_response(int modem_fd, const struct sahara_packet *request
 	return write_all(modem_fd, &response, 48);
 }
 
-static void hold_completed_channel(int modem_fd)
-{
-	struct pollfd descriptor = {
-		.fd = modem_fd,
-		.events = 0,
-	};
-	int result;
-
-	fprintf(stderr, "SAHARA holding completed channel for 15000 ms\n");
-	do {
-		result = poll(&descriptor, 1, 15000);
-	} while (result < 0 && errno == EINTR);
-	if (result < 0)
-		perror("SAHARA completion hold");
-	else
-		fprintf(stderr, "SAHARA completion hold ended revents=%#x\n",
-			descriptor.revents);
-}
 
 static int send_simple(int modem_fd, uint32_t command)
 {
@@ -778,10 +759,8 @@ int main(int argc, char **argv)
 				     SYS_DEV_BLOCK_DIRECTORY);
 	if (result < 0)
 		perror("SAHARA transfer");
-	else {
+	else
 		fprintf(stderr, "SAHARA image transfer complete\n");
-		hold_completed_channel(modem_fd);
-	}
 	(void)close(modem_fd);
 	manifest_destroy(&manifest);
 	return result < 0 ? 1 : 0;
