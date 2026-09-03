@@ -1839,6 +1839,7 @@ CONFIG_MHI_BUS_PCI_GENERIC=m
 # MHI host client drivers
 #
 CONFIG_MHI_SAHARA=m
+CONFIG_MHI_EFS=m
 # end of MHI host client drivers
 # end of Bus devices
 

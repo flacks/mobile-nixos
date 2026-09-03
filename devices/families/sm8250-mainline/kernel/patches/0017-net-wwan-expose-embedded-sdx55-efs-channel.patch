@@ -1,72 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Jean Lucas <jean@4ray.co>
 Date: Thu, 3 Sep 2026 12:22:38 -0400
-Subject: [PATCH] net: wwan: expose embedded SDX55 EFS channel
+Subject: [PATCH] bus: mhi: expose embedded SDX55 EFS channel
 
 The embedded SDX55 stock MHI description configures channels 10 and 11 as
 a 64-element Mission-mode pair on event ring 1.  Stock userspace opens this
 pair as the EFS synchronization transport before reporting modem boot
 complete.
 
-Model the pair in the dedicated embedded profile and expose it as a typed
-WWAN character port.  This only provides the transport endpoint; it does
-not start synchronization or read or write EFS data.
+Name the pair EFS in the dedicated embedded profile so a purpose-built MHI
+client can bind it.  This only describes the transport channels; it does not
+start synchronization or read or write EFS data.
 
 Signed-off-by: Jean Lucas <jean@4ray.co>
 ---
  drivers/bus/mhi/host/pci_generic.c | 4 ++--
- drivers/net/wwan/mhi_wwan_ctrl.c   | 1 +
- drivers/net/wwan/wwan_core.c       | 4 ++++
- include/linux/wwan.h                | 2 ++
- 4 files changed, 9 insertions(+), 2 deletions(-)
+ 1 file changed, 2 insertions(+), 2 deletions(-)
 
-diff --git a/include/linux/wwan.h b/include/linux/wwan.h
-index 111111111111..222222222222 100644
---- a/include/linux/wwan.h
-+++ b/include/linux/wwan.h
-@@ -20,6 +20,7 @@
-  * @WWAN_PORT_ADB: ADB protocol control
-  * @WWAN_PORT_MIPC: MTK MIPC diagnostic interface
-  * @WWAN_PORT_NMEA: embedded GNSS receiver with NMEA output
-+ * @WWAN_PORT_EFS: Qualcomm external modem EFS synchronization
-  *
-  * @WWAN_PORT_MAX: Highest supported port types
-  * @WWAN_PORT_UNKNOWN: Special value to indicate an unknown port type
-@@ -36,6 +37,7 @@ enum wwan_port_type {
- 	WWAN_PORT_ADB,
- 	WWAN_PORT_MIPC,
- 	WWAN_PORT_NMEA,
-+	WWAN_PORT_EFS,
- 
- 	/* Add new port types above this line */
- 
-diff --git a/drivers/net/wwan/wwan_core.c b/drivers/net/wwan/wwan_core.c
-index 111111111111..222222222222 100644
---- a/drivers/net/wwan/wwan_core.c
-+++ b/drivers/net/wwan/wwan_core.c
-@@ -349,6 +349,10 @@ static const struct {
- 		.name = "MIPC",
- 		.devsuf = "mipc",
- 	},
-+	[WWAN_PORT_EFS] = {
-+		.name = "EFS",
-+		.devsuf = "efs",
-+	},
- 	/* WWAN_PORT_NMEA is exported via the GNSS subsystem */
- };
- 
-diff --git a/drivers/net/wwan/mhi_wwan_ctrl.c b/drivers/net/wwan/mhi_wwan_ctrl.c
-index 111111111111..222222222222 100644
---- a/drivers/net/wwan/mhi_wwan_ctrl.c
-+++ b/drivers/net/wwan/mhi_wwan_ctrl.c
-@@ -263,6 +263,7 @@ static const struct mhi_device_id mhi_wwan_ctrl_match_table[] = {
- 	{ .chan = "QMI", .driver_data = WWAN_PORT_QMI },
- 	{ .chan = "DIAG", .driver_data = WWAN_PORT_QCDM },
- 	{ .chan = "FIREHOSE", .driver_data = WWAN_PORT_FIREHOSE },
-+	{ .chan = "EFS", .driver_data = WWAN_PORT_EFS },
- 	{ .chan = "NMEA", .driver_data = WWAN_PORT_NMEA },
- 	{},
- };
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
 index 111111111111..222222222222 100644
 --- a/drivers/bus/mhi/host/pci_generic.c

@@ -47,7 +47,7 @@ kernelBuilder (
       ./patches/0015-soc-qcom-add-instantnoodle-sdx55-lifecycle.patch
       ./patches/0016-bus-mhi-match-embedded-sdx55-ipcr-ring-layout.patch
       ./patches/0017-net-wwan-expose-embedded-sdx55-efs-channel.patch
-      ./patches/0018-net-wwan-match-sdx55-efs-transfer-size.patch
+      ./patches/0019-bus-mhi-add-efs-character-transport.patch
     ];
 
     isCompressed = "gz";

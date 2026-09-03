@@ -1,0 +1,652 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Thu, 3 Sep 2026 16:02:05 -0400
+Subject: [PATCH] bus: mhi: add narrow EFS character transport
+
+The embedded SDX55 firmware expects its EFS synchronization client to use the raw-buffer behavior of Qualcomm stock GPL MHI UCI driver. The generic WWAN control client changes both allocation and userspace transport semantics.
+
+Add a deliberately narrow GPL-2.0-only MHI client which binds only EFS and creates /dev/mhi_efs. Prepare the channel on first open, populate the receive ring with separately tracked 4064-byte kmalloc buffers, and preserve completion order and partial-read position.
+
+Bound each userspace transmit command to one 4096-byte MHI_EOT transfer. Serialize channel API calls against last-close and remove, retain the object while file descriptors remain open, wake blocked I/O during teardown, and unprepare before releasing buffers.
+
+This is adapted from downstream Qualcomm mhi_uci.c, with broad channel matching, ipc_logging, private ioctls, and dynamic char-class plumbing removed.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ drivers/bus/mhi/host/clients/Kconfig       |   2 +
+ drivers/bus/mhi/host/clients/Makefile      |   1 +
+ drivers/bus/mhi/host/clients/efs/Kconfig   |  14 +
+ drivers/bus/mhi/host/clients/efs/Makefile  |   1 +
+ drivers/bus/mhi/host/clients/efs/mhi_efs.c | 576 +++++++++++++++++++++
+ 5 files changed, 594 insertions(+)
+ create mode 100644 drivers/bus/mhi/host/clients/efs/Kconfig
+ create mode 100644 drivers/bus/mhi/host/clients/efs/Makefile
+ create mode 100644 drivers/bus/mhi/host/clients/efs/mhi_efs.c
+
+diff --git a/drivers/bus/mhi/host/clients/Kconfig b/drivers/bus/mhi/host/clients/Kconfig
+index a4f2a3c..d91514a 100644
+--- a/drivers/bus/mhi/host/clients/Kconfig
++++ b/drivers/bus/mhi/host/clients/Kconfig
+@@ -2,4 +2,6 @@ menu "MHI host client drivers"
+ 
+ source "drivers/bus/mhi/host/clients/sahara/Kconfig"
+ 
++source "drivers/bus/mhi/host/clients/efs/Kconfig"
++
+ endmenu
+diff --git a/drivers/bus/mhi/host/clients/Makefile b/drivers/bus/mhi/host/clients/Makefile
+index 62e2fa1..3af5717 100644
+--- a/drivers/bus/mhi/host/clients/Makefile
++++ b/drivers/bus/mhi/host/clients/Makefile
+@@ -1 +1,2 @@
+ obj-$(CONFIG_MHI_SAHARA) += sahara/
++obj-$(CONFIG_MHI_EFS) += efs/
+diff --git a/drivers/bus/mhi/host/clients/efs/Kconfig b/drivers/bus/mhi/host/clients/efs/Kconfig
+new file mode 100644
+index 0000000..edd6c35
+--- /dev/null
++++ b/drivers/bus/mhi/host/clients/efs/Kconfig
+@@ -0,0 +1,14 @@
++config MHI_EFS
++	tristate "MHI EFS character transport"
++	depends on MHI_BUS
++	help
++	  Expose the Qualcomm MHI EFS channel as /dev/mhi_efs.  The channel is
++	  prepared only while the character device is open and uses the raw
++	  receive and transmit buffer sizes expected by stock SDX55 firmware.
++
++	  This driver intentionally binds only a channel named EFS.  Say M only
++	  when a userspace EFS synchronization client requires this transport.
++
++	  To compile this driver as a module, choose M here: the module will be
++	  called mhi_efs.
++
+diff --git a/drivers/bus/mhi/host/clients/efs/Makefile b/drivers/bus/mhi/host/clients/efs/Makefile
+new file mode 100644
+index 0000000..a97106f
+--- /dev/null
++++ b/drivers/bus/mhi/host/clients/efs/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_MHI_EFS) += mhi_efs.o
+diff --git a/drivers/bus/mhi/host/clients/efs/mhi_efs.c b/drivers/bus/mhi/host/clients/efs/mhi_efs.c
+new file mode 100644
+index 0000000..ae9b810
+--- /dev/null
++++ b/drivers/bus/mhi/host/clients/efs/mhi_efs.c
+@@ -0,0 +1,576 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Narrow MHI EFS userspace transport.
++ *
++ * Adapted from the downstream Qualcomm MHI UCI driver.  This intentionally
++ * binds only the EFS channel and exposes one raw character endpoint.
++ */
++
++#include <linux/dma-direction.h>
++#include <linux/fs.h>
++#include <linux/kref.h>
++#include <linux/list.h>
++#include <linux/mhi.h>
++#include <linux/miscdevice.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/poll.h>
++#include <linux/slab.h>
++#include <linux/spinlock.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#define MHI_EFS_RX_SIZE	4064
++#define MHI_EFS_TX_SIZE	4096
++
++struct mhi_efs_rx_buf {
++	struct list_head all_node;
++	struct list_head pending_node;
++	void *data;
++	size_t len;
++	size_t offset;
++	bool queued;
++};
++
++struct mhi_efs_dev {
++	struct mhi_device *mhi_dev;
++	struct miscdevice miscdev;
++	struct kref ref;
++
++	/* Serializes open/close/remove and every call into the MHI channel API. */
++	struct mutex state_lock;
++	/* Keeps partial reads ordered and pins the current RX buffer while copied. */
++	struct mutex read_lock;
++	/* Keeps chunks from concurrent writes ordered. */
++	struct mutex write_lock;
++	spinlock_t rx_lock;
++	struct list_head rx_all;
++	struct list_head rx_pending;
++	struct mhi_efs_rx_buf *rx_current;
++	wait_queue_head_t rx_wait;
++	wait_queue_head_t tx_wait;
++	atomic_t rx_pending_count;
++	atomic_t tx_free;
++	unsigned int open_count;
++	bool present;
++	bool prepared;
++};
++
++/* There is one embedded EFS endpoint and therefore one deterministic node. */
++static DEFINE_MUTEX(mhi_efs_global_lock);
++static struct mhi_efs_dev *mhi_efs_endpoint;
++
++static void mhi_efs_free(struct kref *ref)
++{
++	struct mhi_efs_dev *efs = container_of(ref, struct mhi_efs_dev, ref);
++
++	kfree(efs);
++}
++
++static struct mhi_efs_rx_buf *mhi_efs_find_rx_locked(struct mhi_efs_dev *efs,
++						     void *data)
++{
++	struct mhi_efs_rx_buf *rx;
++
++	list_for_each_entry(rx, &efs->rx_all, all_node) {
++		if (rx->data == data)
++			return rx;
++	}
++
++	return NULL;
++}
++
++static void mhi_efs_free_rx(struct mhi_efs_rx_buf *rx)
++{
++	kfree(rx->data);
++	kfree(rx);
++}
++
++/* MHI must already have stopped returning buffers before this is called. */
++static void mhi_efs_purge_rx(struct mhi_efs_dev *efs)
++{
++	LIST_HEAD(free_list);
++	struct mhi_efs_rx_buf *rx, *tmp;
++	unsigned long flags;
++
++	spin_lock_irqsave(&efs->rx_lock, flags);
++	list_for_each_entry_safe(rx, tmp, &efs->rx_all, all_node) {
++		if (!list_empty(&rx->pending_node))
++			list_del_init(&rx->pending_node);
++		list_move_tail(&rx->all_node, &free_list);
++	}
++	efs->rx_current = NULL;
++	atomic_set(&efs->rx_pending_count, 0);
++	spin_unlock_irqrestore(&efs->rx_lock, flags);
++
++	list_for_each_entry_safe(rx, tmp, &free_list, all_node) {
++		list_del(&rx->all_node);
++		mhi_efs_free_rx(rx);
++	}
++}
++
++static int mhi_efs_queue_rx(struct mhi_efs_dev *efs)
++{
++	int count, i, ret;
++
++	count = mhi_get_free_desc_count(efs->mhi_dev, DMA_FROM_DEVICE);
++	if (count <= 0)
++		return count ? count : -ENOSPC;
++
++	for (i = 0; i < count; i++) {
++		struct mhi_efs_rx_buf *rx;
++		unsigned long flags;
++
++		rx = kzalloc(sizeof(*rx), GFP_KERNEL);
++		if (!rx)
++			return -ENOMEM;
++
++		rx->data = kmalloc(MHI_EFS_RX_SIZE, GFP_KERNEL);
++		if (!rx->data) {
++			kfree(rx);
++			return -ENOMEM;
++		}
++
++		INIT_LIST_HEAD(&rx->pending_node);
++		rx->queued = true;
++		spin_lock_irqsave(&efs->rx_lock, flags);
++		list_add_tail(&rx->all_node, &efs->rx_all);
++		spin_unlock_irqrestore(&efs->rx_lock, flags);
++
++		ret = mhi_queue_buf(efs->mhi_dev, DMA_FROM_DEVICE, rx->data,
++				    MHI_EFS_RX_SIZE, MHI_EOT);
++		if (ret) {
++			spin_lock_irqsave(&efs->rx_lock, flags);
++			list_del(&rx->all_node);
++			spin_unlock_irqrestore(&efs->rx_lock, flags);
++			mhi_efs_free_rx(rx);
++			return ret;
++		}
++	}
++
++	return 0;
++}
++
++static int mhi_efs_open(struct inode *inode, struct file *file)
++{
++	struct miscdevice *misc = file->private_data;
++	struct mhi_efs_dev *efs = container_of(misc, struct mhi_efs_dev, miscdev);
++	int ret = 0;
++
++	ret = nonseekable_open(inode, file);
++	if (ret)
++		return ret;
++
++	/* Pair the endpoint lookup with remove before dereferencing it. */
++	mutex_lock(&mhi_efs_global_lock);
++	if (mhi_efs_endpoint != efs) {
++		mutex_unlock(&mhi_efs_global_lock);
++		return -ENODEV;
++	}
++	kref_get(&efs->ref);
++	mutex_unlock(&mhi_efs_global_lock);
++
++	mutex_lock(&efs->state_lock);
++	if (!efs->present) {
++		ret = -ENODEV;
++		goto err_unlock;
++	}
++
++	if (!efs->open_count) {
++		ret = mhi_prepare_for_transfer(efs->mhi_dev);
++		if (ret)
++			goto err_unlock;
++
++		WRITE_ONCE(efs->prepared, true);
++		atomic_set(&efs->tx_free,
++			   mhi_get_free_desc_count(efs->mhi_dev, DMA_TO_DEVICE));
++		ret = mhi_efs_queue_rx(efs);
++		if (ret) {
++			WRITE_ONCE(efs->prepared, false);
++			atomic_set(&efs->tx_free, 0);
++			mhi_unprepare_from_transfer(efs->mhi_dev);
++			mhi_efs_purge_rx(efs);
++			goto err_unlock;
++		}
++	}
++
++	efs->open_count++;
++	file->private_data = efs;
++	mutex_unlock(&efs->state_lock);
++	return 0;
++
++err_unlock:
++	mutex_unlock(&efs->state_lock);
++	kref_put(&efs->ref, mhi_efs_free);
++	return ret;
++}
++
++static int mhi_efs_release(struct inode *inode, struct file *file)
++{
++	struct mhi_efs_dev *efs = file->private_data;
++
++	mutex_lock(&efs->state_lock);
++	if (--efs->open_count == 0 && efs->prepared) {
++		WRITE_ONCE(efs->prepared, false);
++		atomic_set(&efs->tx_free, 0);
++		wake_up_interruptible(&efs->rx_wait);
++		wake_up_interruptible(&efs->tx_wait);
++		mhi_unprepare_from_transfer(efs->mhi_dev);
++		mhi_efs_purge_rx(efs);
++	}
++	mutex_unlock(&efs->state_lock);
++
++	kref_put(&efs->ref, mhi_efs_free);
++	return 0;
++}
++
++static ssize_t mhi_efs_read(struct file *file, char __user *buf, size_t count,
++			    loff_t *ppos)
++{
++	struct mhi_efs_dev *efs = file->private_data;
++	struct mhi_efs_rx_buf *rx;
++	unsigned long flags;
++	size_t available, copied;
++	unsigned long not_copied;
++	int ret = 0;
++
++	if (!count)
++		return 0;
++
++	if (mutex_lock_interruptible(&efs->read_lock))
++		return -ERESTARTSYS;
++
++retry:
++	spin_lock_irqsave(&efs->rx_lock, flags);
++	if (!efs->rx_current && !list_empty(&efs->rx_pending)) {
++		rx = list_first_entry(&efs->rx_pending,
++				      struct mhi_efs_rx_buf, pending_node);
++		list_del_init(&rx->pending_node);
++		atomic_dec(&efs->rx_pending_count);
++		efs->rx_current = rx;
++	}
++	rx = efs->rx_current;
++	spin_unlock_irqrestore(&efs->rx_lock, flags);
++
++	if (!rx) {
++		if (!READ_ONCE(efs->present) || !READ_ONCE(efs->prepared)) {
++			ret = -ENODEV;
++			goto out_unlock;
++		}
++		if (file->f_flags & O_NONBLOCK) {
++			ret = -EAGAIN;
++			goto out_unlock;
++		}
++		ret = wait_event_interruptible(efs->rx_wait,
++				!READ_ONCE(efs->present) ||
++				!READ_ONCE(efs->prepared) ||
++				READ_ONCE(efs->rx_current) ||
++				atomic_read(&efs->rx_pending_count) > 0);
++		if (ret)
++			goto out_unlock;
++		goto retry;
++	}
++
++	available = rx->len - rx->offset;
++	copied = min(count, available);
++	not_copied = copy_to_user(buf, rx->data + rx->offset, copied);
++	copied -= not_copied;
++
++	mutex_lock(&efs->state_lock);
++	spin_lock_irqsave(&efs->rx_lock, flags);
++	rx->offset += copied;
++	if (rx->offset == rx->len) {
++		efs->rx_current = NULL;
++		rx->offset = 0;
++		rx->len = 0;
++		if (efs->present && efs->prepared)
++			rx->queued = true;
++		else
++			list_del(&rx->all_node);
++	} else {
++		rx = NULL;
++	}
++	spin_unlock_irqrestore(&efs->rx_lock, flags);
++
++	if (rx) {
++		if (efs->present && efs->prepared) {
++			ret = mhi_queue_buf(efs->mhi_dev, DMA_FROM_DEVICE, rx->data,
++					    MHI_EFS_RX_SIZE, MHI_EOT);
++			if (ret) {
++				spin_lock_irqsave(&efs->rx_lock, flags);
++				list_del(&rx->all_node);
++				spin_unlock_irqrestore(&efs->rx_lock, flags);
++				mhi_efs_free_rx(rx);
++			}
++		} else {
++			mhi_efs_free_rx(rx);
++		}
++	}
++	mutex_unlock(&efs->state_lock);
++
++	if (copied)
++		ret = copied;
++	else if (not_copied)
++		ret = -EFAULT;
++	else if (!ret)
++		goto retry;
++
++out_unlock:
++	mutex_unlock(&efs->read_lock);
++	return ret;
++}
++
++static ssize_t mhi_efs_write(struct file *file, const char __user *buf,
++			     size_t count, loff_t *ppos)
++{
++	struct mhi_efs_dev *efs = file->private_data;
++	void *data;
++	int ret = 0;
++
++	if (!count)
++		return 0;
++	/* EFS protocol commands are bounded to one stock-sized transfer. */
++	if (count > MHI_EFS_TX_SIZE)
++		return -EMSGSIZE;
++	if (mutex_lock_interruptible(&efs->write_lock))
++		return -ERESTARTSYS;
++
++	retry:
++		if (file->f_flags & O_NONBLOCK) {
++			if (atomic_read(&efs->tx_free) <= 0) {
++				ret = -EAGAIN;
++				goto out_unlock;
++			}
++		} else {
++			ret = wait_event_interruptible(efs->tx_wait,
++					!READ_ONCE(efs->present) ||
++					!READ_ONCE(efs->prepared) ||
++					atomic_read(&efs->tx_free) > 0);
++			if (ret)
++				goto out_unlock;
++		}
++
++		data = kmalloc(count, GFP_KERNEL);
++		if (!data) {
++			ret = -ENOMEM;
++			goto out_unlock;
++		}
++		if (copy_from_user(data, buf, count)) {
++			kfree(data);
++			ret = -EFAULT;
++			goto out_unlock;
++		}
++
++		mutex_lock(&efs->state_lock);
++		if (!efs->present || !efs->prepared) {
++			ret = -ENODEV;
++		} else if (atomic_read(&efs->tx_free) <= 0) {
++			ret = -EAGAIN;
++		} else {
++			ret = mhi_queue_buf(efs->mhi_dev, DMA_TO_DEVICE, data,
++					    count, MHI_EOT);
++			if (!ret)
++				atomic_dec(&efs->tx_free);
++		}
++		mutex_unlock(&efs->state_lock);
++
++		if (ret) {
++			kfree(data);
++			if (ret == -EAGAIN && !(file->f_flags & O_NONBLOCK))
++				goto retry;
++			goto out_unlock;
++		}
++		ret = count;
++
++	out_unlock:
++	mutex_unlock(&efs->write_lock);
++	return ret;
++}
++
++static __poll_t mhi_efs_poll(struct file *file, poll_table *wait)
++{
++	struct mhi_efs_dev *efs = file->private_data;
++	__poll_t mask = 0;
++	unsigned long flags;
++
++	poll_wait(file, &efs->rx_wait, wait);
++	poll_wait(file, &efs->tx_wait, wait);
++
++	mutex_lock(&efs->state_lock);
++	if (!efs->present || !efs->prepared) {
++		mask = EPOLLERR | EPOLLHUP;
++	} else {
++		spin_lock_irqsave(&efs->rx_lock, flags);
++		if (efs->rx_current || !list_empty(&efs->rx_pending))
++			mask |= EPOLLIN | EPOLLRDNORM;
++		spin_unlock_irqrestore(&efs->rx_lock, flags);
++		if (atomic_read(&efs->tx_free) > 0)
++			mask |= EPOLLOUT | EPOLLWRNORM;
++	}
++	mutex_unlock(&efs->state_lock);
++
++	return mask;
++}
++
++static const struct file_operations mhi_efs_fops = {
++	.owner = THIS_MODULE,
++	.open = mhi_efs_open,
++	.release = mhi_efs_release,
++	.read = mhi_efs_read,
++	.write = mhi_efs_write,
++	.poll = mhi_efs_poll,
++};
++
++static void mhi_efs_ul_xfer_cb(struct mhi_device *mhi_dev,
++			       struct mhi_result *result)
++{
++	struct mhi_efs_dev *efs = dev_get_drvdata(&mhi_dev->dev);
++
++	kfree(result->buf_addr);
++	if (READ_ONCE(efs->present) && READ_ONCE(efs->prepared))
++		atomic_inc(&efs->tx_free);
++	wake_up_interruptible(&efs->tx_wait);
++}
++
++static void mhi_efs_dl_xfer_cb(struct mhi_device *mhi_dev,
++			       struct mhi_result *result)
++{
++	struct mhi_efs_dev *efs = dev_get_drvdata(&mhi_dev->dev);
++	struct mhi_efs_rx_buf *rx;
++	unsigned long flags;
++	bool free_rx = false;
++
++	spin_lock_irqsave(&efs->rx_lock, flags);
++	rx = mhi_efs_find_rx_locked(efs, result->buf_addr);
++	if (!rx) {
++		spin_unlock_irqrestore(&efs->rx_lock, flags);
++		dev_warn(&mhi_dev->dev, "completion for unknown RX buffer\n");
++		return;
++	}
++
++	rx->queued = false;
++	if (!efs->present || !efs->prepared ||
++	    (result->transaction_status &&
++	     result->transaction_status != -EOVERFLOW)) {
++		list_del(&rx->all_node);
++		free_rx = true;
++	} else {
++		rx->len = min_t(size_t, result->bytes_xferd, MHI_EFS_RX_SIZE);
++		rx->offset = 0;
++		list_add_tail(&rx->pending_node, &efs->rx_pending);
++		atomic_inc(&efs->rx_pending_count);
++	}
++	spin_unlock_irqrestore(&efs->rx_lock, flags);
++
++	if (free_rx)
++		mhi_efs_free_rx(rx);
++	else
++		wake_up_interruptible(&efs->rx_wait);
++}
++
++static int mhi_efs_probe(struct mhi_device *mhi_dev,
++			 const struct mhi_device_id *id)
++{
++	struct mhi_efs_dev *efs;
++	int ret;
++
++	if (!mhi_dev->ul_chan || !mhi_dev->dl_chan)
++		return -ENODEV;
++
++	efs = kzalloc(sizeof(*efs), GFP_KERNEL);
++	if (!efs)
++		return -ENOMEM;
++
++	efs->mhi_dev = mhi_dev;
++	kref_init(&efs->ref);
++	mutex_init(&efs->state_lock);
++	mutex_init(&efs->read_lock);
++	mutex_init(&efs->write_lock);
++	spin_lock_init(&efs->rx_lock);
++	INIT_LIST_HEAD(&efs->rx_all);
++	INIT_LIST_HEAD(&efs->rx_pending);
++	init_waitqueue_head(&efs->rx_wait);
++	init_waitqueue_head(&efs->tx_wait);
++	atomic_set(&efs->rx_pending_count, 0);
++	atomic_set(&efs->tx_free, 0);
++	efs->present = true;
++	efs->miscdev.minor = MISC_DYNAMIC_MINOR;
++	efs->miscdev.name = "mhi_efs";
++	efs->miscdev.fops = &mhi_efs_fops;
++	efs->miscdev.parent = &mhi_dev->dev;
++
++	mutex_lock(&mhi_efs_global_lock);
++	if (mhi_efs_endpoint) {
++		ret = -EBUSY;
++		goto err_unlock;
++	}
++
++	ret = misc_register(&efs->miscdev);
++	if (ret)
++		goto err_unlock;
++
++	dev_set_drvdata(&mhi_dev->dev, efs);
++	mhi_efs_endpoint = efs;
++	mutex_unlock(&mhi_efs_global_lock);
++	return 0;
++
++err_unlock:
++	mutex_unlock(&mhi_efs_global_lock);
++	kref_put(&efs->ref, mhi_efs_free);
++	return ret;
++}
++
++static void mhi_efs_remove(struct mhi_device *mhi_dev)
++{
++	struct mhi_efs_dev *efs = dev_get_drvdata(&mhi_dev->dev);
++
++	misc_deregister(&efs->miscdev);
++
++	mutex_lock(&mhi_efs_global_lock);
++	if (mhi_efs_endpoint == efs)
++		mhi_efs_endpoint = NULL;
++	mutex_unlock(&mhi_efs_global_lock);
++
++	mutex_lock(&efs->state_lock);
++	WRITE_ONCE(efs->present, false);
++	if (efs->prepared) {
++		WRITE_ONCE(efs->prepared, false);
++		atomic_set(&efs->tx_free, 0);
++		wake_up_interruptible(&efs->rx_wait);
++		wake_up_interruptible(&efs->tx_wait);
++		mhi_unprepare_from_transfer(efs->mhi_dev);
++	}
++	mutex_unlock(&efs->state_lock);
++
++	/* A read that copied outside state_lock may still pin rx_current. */
++	mutex_lock(&efs->read_lock);
++	mhi_efs_purge_rx(efs);
++	mutex_unlock(&efs->read_lock);
++
++	wake_up_interruptible(&efs->rx_wait);
++	wake_up_interruptible(&efs->tx_wait);
++	kref_put(&efs->ref, mhi_efs_free);
++}
++
++static const struct mhi_device_id mhi_efs_match_table[] = {
++	{ .chan = "EFS" },
++	{},
++};
++MODULE_DEVICE_TABLE(mhi, mhi_efs_match_table);
++
++static struct mhi_driver mhi_efs_driver = {
++	.id_table = mhi_efs_match_table,
++	.probe = mhi_efs_probe,
++	.remove = mhi_efs_remove,
++	.ul_xfer_cb = mhi_efs_ul_xfer_cb,
++	.dl_xfer_cb = mhi_efs_dl_xfer_cb,
++	.driver = {
++		.name = "mhi_efs",
++	},
++};
++module_mhi_driver(mhi_efs_driver);
++
++MODULE_AUTHOR("Jean Lucas <jean@4ray.co>");
++MODULE_DESCRIPTION("MHI EFS character transport");
++MODULE_LICENSE("GPL v2");

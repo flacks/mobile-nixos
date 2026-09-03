@@ -90,6 +90,9 @@ in
         # closure is still mounted; stage 2 deliberately has no module tree.
         "pwrseq_qcom_wcn"
         "pci_pwrctrl_pwrseq"
+        # Register the stock-semantics EFS client before the MHI PCI
+        # controller can enumerate and bind its dedicated channel.
+        "mhi_efs"
         "qrtr_mhi"
         "ath11k_pci"
         "hci_uart"
