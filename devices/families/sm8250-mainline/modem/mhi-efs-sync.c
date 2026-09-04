@@ -2,9 +2,9 @@
 /*
  * Fail-closed, verify-only SDX55 EFS synchronization client.
  *
- * The target's complete three-part EFS cycle is compared directly with the
- * fixed local block partitions.  Target bytes are never persisted, printed,
- * hashed, or written to any block device.
+ * The target's bounded EFS cycles are compared directly with the fixed local
+ * block partitions.  Target bytes are never persisted, printed, hashed, or
+ * written to any block device.
  */
 
 #include <endian.h>
@@ -25,6 +25,10 @@
 #include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
+
+#ifndef EFS_CLOCK_GETTIME
+#define EFS_CLOCK_GETTIME clock_gettime
+#endif
 
 #define SAHARA_HELLO_CMD          0x01u
 #define SAHARA_HELLO_RESP_CMD     0x02u
@@ -57,7 +61,8 @@
 #define EFS_ENTRY64_SIZE          64u
 #define EFS_STRING_SIZE           20u
 #define EFS_COMPARE_CHUNK         32768u
-#define EFS_CYCLE_TIMEOUT_MS      180000
+#define EFS_PROTOCOL_TIMEOUT_MS   180000
+#define EFS_MAX_CYCLES            EFS_PARTITION_COUNT
 #define UEVENT_MAX_BYTES          4096u
 #define BLOCK_DIRECTORY           "/dev/disk/by-partlabel"
 #define SYS_DEV_BLOCK_DIRECTORY   "/sys/dev/block"
@@ -83,6 +88,11 @@ struct efs_region {
 	uint64_t address;
 	uint64_t length;
 	unsigned int partition_index;
+};
+
+struct verification_state {
+	bool verified[EFS_PARTITION_COUNT];
+	unsigned int verified_count;
 };
 
 struct marker_target {
@@ -130,7 +140,7 @@ static int64_t monotonic_milliseconds(void)
 {
 	struct timespec now;
 
-	if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+	if (EFS_CLOCK_GETTIME(CLOCK_MONOTONIC, &now) < 0)
 		return -1;
 	return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
@@ -263,6 +273,7 @@ static int send_memory_read(int fd, bool is_64bit, uint64_t address,
 	int result;
 
 	if (!length || length > EFS_COMPARE_CHUNK ||
+	    address > UINT64_MAX - length ||
 	    (!is_64bit &&
 	     (address > UINT32_MAX || length > UINT32_MAX ||
 	      address > UINT32_MAX - length))) {
@@ -537,22 +548,37 @@ static bool fixed_field_equals(const unsigned char *field, const char *expected)
 }
 
 static int parse_table(const unsigned char *table, size_t table_length,
-		       bool is_64bit, struct efs_region *regions)
+		       bool is_64bit, struct efs_region *regions,
+		       size_t *region_count)
 {
 	const size_t entry_size = is_64bit ? EFS_ENTRY64_SIZE : EFS_ENTRY32_SIZE;
 	const size_t filename_offset = is_64bit ? 44u : 32u;
 	bool seen[EFS_PARTITION_COUNT] = { false, false, false };
 	uint64_t total = 0;
-	unsigned int i;
+	size_t count;
+	size_t i;
 
-	if (table_length != EFS_PARTITION_COUNT * entry_size) {
+	if (!region_count) {
+		errno = EINVAL;
+		return -1;
+	}
+	*region_count = 0;
+	if (table_length == 0 || table_length % entry_size != 0) {
 		fprintf(stderr,
-			"EFS table metadata invalid length=%zu expected=%zu\n",
-			table_length, EFS_PARTITION_COUNT * entry_size);
+			"EFS table metadata invalid length=%zu entry-size=%zu\n",
+			table_length, entry_size);
 		errno = EPROTO;
 		return -1;
 	}
-	for (i = 0; i < EFS_PARTITION_COUNT; i++) {
+	count = table_length / entry_size;
+	if (count > EFS_PARTITION_COUNT) {
+		fprintf(stderr,
+			"EFS table metadata excessive entries=%zu maximum=%u\n",
+			count, EFS_PARTITION_COUNT);
+		errno = EPROTO;
+		return -1;
+	}
+	for (i = 0; i < count; i++) {
 		const unsigned char *entry = table + i * entry_size;
 		uint64_t save_pref = is_64bit ? load_le64(entry) : load_le32(entry);
 		uint64_t address = is_64bit ? load_le64(entry + 8u) : load_le32(entry + 4u);
@@ -570,14 +596,17 @@ static int parse_table(const unsigned char *table, size_t table_length,
 		}
 		if (!matched || seen[partition_index] || save_pref != 1u ||
 		    address == 0 || length != EFS_PARTITION_SIZE ||
-		    address > UINT64_MAX - length || total > UINT64_MAX - length) {
+		    address > UINT64_MAX - length ||
+		    (!is_64bit && address > UINT32_MAX - length) ||
+		    total > EFS_TOTAL_SIZE - length) {
 			fprintf(stderr,
-				"EFS table entry=%u allowed-name=%u duplicate=%u save-pref=%" PRIu64 " nonzero-address=%u length=%" PRIu64 " range-valid=%u\n",
+				"EFS table entry=%zu allowed-name=%u duplicate=%u save-pref=%" PRIu64 " nonzero-address=%u length=%" PRIu64 " range-valid=%u\n",
 				i + 1u, (unsigned int)matched,
 				(unsigned int)(matched && seen[partition_index]),
 				save_pref, (unsigned int)(address != 0), length,
 				(unsigned int)(address <= UINT64_MAX - length &&
-				total <= UINT64_MAX - length));
+				(is_64bit || address <= UINT32_MAX - length) &&
+				total <= EFS_TOTAL_SIZE - length));
 			errno = EPROTO;
 			return -1;
 		}
@@ -587,14 +616,10 @@ static int parse_table(const unsigned char *table, size_t table_length,
 		regions[i].partition_index = partition_index;
 		total += length;
 	}
-	if (total != EFS_TOTAL_SIZE) {
-		errno = EPROTO;
-		return -1;
-	}
-	for (i = 0; i < EFS_PARTITION_COUNT; i++) {
-		unsigned int j;
+	for (i = 0; i < count; i++) {
+		size_t j;
 		uint64_t end = regions[i].address + regions[i].length;
-		for (j = i + 1u; j < EFS_PARTITION_COUNT; j++) {
+		for (j = i + 1u; j < count; j++) {
 			uint64_t other_end = regions[j].address + regions[j].length;
 			if (regions[i].address < other_end && regions[j].address < end) {
 				errno = EPROTO;
@@ -602,6 +627,7 @@ static int parse_table(const unsigned char *table, size_t table_length,
 			}
 		}
 	}
+	*region_count = count;
 	return 0;
 }
 
@@ -628,7 +654,8 @@ static int pread_exact(int fd, void *buffer, size_t length, uint64_t offset)
 
 static int compare_region(int modem_fd, const struct efs_region *region,
 			  bool is_64bit, unsigned char *target_buffer,
-			  unsigned char *local_buffer, int64_t deadline)
+			  unsigned char *local_buffer, int64_t deadline,
+			  bool *reset_safe, bool *mismatch)
 {
 	uint64_t offset = 0;
 
@@ -636,20 +663,18 @@ static int compare_region(int modem_fd, const struct efs_region *region,
 		size_t chunk = region->length - offset > EFS_COMPARE_CHUNK ?
 			       EFS_COMPARE_CHUNK : (size_t)(region->length - offset);
 
+		*reset_safe = false;
 		if (send_memory_read(modem_fd, is_64bit, region->address + offset,
 				     chunk, deadline) < 0 ||
-		    read_exact(modem_fd, target_buffer, chunk, deadline) < 0 ||
-		    pread_exact(partitions[region->partition_index].fd, local_buffer,
+		    read_exact(modem_fd, target_buffer, chunk, deadline) < 0)
+			return -1;
+		*reset_safe = true;
+		if (pread_exact(partitions[region->partition_index].fd, local_buffer,
 				chunk, offset) < 0)
 			return -1;
-		if (memcmp(target_buffer, local_buffer, chunk) != 0) {
-			fprintf(stderr, "EFS partition %u mismatch present\n",
-				region->partition_index + 1u);
-			secure_clear(target_buffer, chunk);
-			secure_clear(local_buffer, chunk);
-			errno = EILSEQ;
-			return -1;
-		}
+		/* Keep draining the fixed region so RESET starts on a packet boundary. */
+		if (memcmp(target_buffer, local_buffer, chunk) != 0)
+			*mismatch = true;
 		secure_clear(target_buffer, chunk);
 		secure_clear(local_buffer, chunk);
 		offset += chunk;
@@ -657,30 +682,97 @@ static int compare_region(int modem_fd, const struct efs_region *region,
 	return 0;
 }
 
+static int validate_cycle_regions(const struct efs_region *regions,
+				  size_t region_count,
+				  const struct verification_state *state)
+{
+	bool cycle_seen[EFS_PARTITION_COUNT] = { false, false, false };
+	size_t i;
+
+	if (!region_count || region_count > EFS_PARTITION_COUNT) {
+		errno = EPROTO;
+		return -1;
+	}
+	for (i = 0; i < region_count; i++) {
+		unsigned int index = regions[i].partition_index;
+
+		if (index >= EFS_PARTITION_COUNT || state->verified[index] ||
+		    cycle_seen[index]) {
+			fprintf(stderr,
+				"EFS cycle metadata duplicate-or-invalid identity entry=%zu\n",
+				i + 1u);
+			errno = EPROTO;
+			return -1;
+		}
+		cycle_seen[index] = true;
+	}
+	return 0;
+}
+
+static void commit_cycle_regions(const struct efs_region *regions,
+				 size_t region_count,
+				 struct verification_state *state)
+{
+	size_t i;
+
+	for (i = 0; i < region_count; i++) {
+		unsigned int index = regions[i].partition_index;
+
+		state->verified[index] = true;
+		state->verified_count++;
+	}
+}
+
+static int reset_session(int modem_fd, int64_t deadline)
+{
+	unsigned char packet[SAHARA_MAX_CONTROL_PACKET];
+	int packet_length;
+	int result = -1;
+
+	if (send_reset(modem_fd, deadline) < 0)
+		goto out;
+	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
+	if (packet_length < 0)
+		goto out;
+	if (packet_length != (int)SAHARA_RESET_LENGTH ||
+	    load_le32(packet) != SAHARA_RESET_RESP_CMD) {
+		errno = EPROTO;
+		goto out;
+	}
+	result = 0;
+
+out:
+	secure_clear(packet, sizeof(packet));
+	return result;
+}
+
 static int verify_cycle(int modem_fd, unsigned char *target_buffer,
-			unsigned char *local_buffer)
+			unsigned char *local_buffer,
+			struct verification_state *state, int64_t deadline)
 {
 	unsigned char packet[SAHARA_MAX_CONTROL_PACKET];
 	unsigned char table[EFS_PARTITION_COUNT * EFS_ENTRY64_SIZE];
 	struct efs_region regions[EFS_PARTITION_COUNT];
 	uint64_t table_address;
 	uint64_t table_length;
-	int64_t now = monotonic_milliseconds();
-	int64_t deadline;
+	size_t entry_size;
+	size_t region_count = 0;
 	bool is_64bit;
-	unsigned int i;
+	bool mismatch = false;
+	bool reset_safe = false;
+	bool reset_attempted = false;
+	bool protocol_started = false;
+	size_t i;
 	int packet_length;
 	int result = -1;
 	int failure_errno = 0;
-	const char *stage = "clock";
+	const char *stage = "receive-hello";
 
-	if (now < 0)
-		goto out;
-	deadline = now + EFS_CYCLE_TIMEOUT_MS;
-	stage = "receive-hello";
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
 	if (packet_length < 0)
 		goto out;
+	protocol_started = true;
+	reset_safe = true;
 	if (packet_length >= 24)
 		fprintf(stderr,
 			"EFS HELLO metadata command=%u length=%d version=%u compatible=%u max-command=%u mode=%u\n",
@@ -702,13 +794,17 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 		goto out;
 	}
 	stage = "send-hello-response";
+	reset_safe = false;
 	if (send_hello_response(modem_fd, deadline) < 0)
 		goto out;
+	reset_safe = true;
 
 	stage = "receive-memory-descriptor";
+	reset_safe = false;
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
 	if (packet_length < 0)
 		goto out;
+	reset_safe = true;
 	fprintf(stderr, "EFS memory descriptor metadata command=%u length=%d\n",
 		load_le32(packet), packet_length);
 	stage = "validate-memory-descriptor";
@@ -728,48 +824,89 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	}
 	fprintf(stderr, "EFS memory descriptor bits=%u table-length=%" PRIu64 "\n",
 		is_64bit ? 64u : 32u, table_length);
-	if (table_address == 0 ||
-	    table_length != EFS_PARTITION_COUNT *
-			    (is_64bit ? EFS_ENTRY64_SIZE : EFS_ENTRY32_SIZE) ||
-	    table_address > UINT64_MAX - table_length) {
+	entry_size = is_64bit ? EFS_ENTRY64_SIZE : EFS_ENTRY32_SIZE;
+	if (table_address == 0 || table_length == 0 ||
+	    table_length % entry_size != 0 || table_length > sizeof(table) ||
+	    table_address > UINT64_MAX - table_length ||
+	    (!is_64bit && table_address > UINT32_MAX - table_length)) {
 		errno = EPROTO;
 		goto out;
 	}
 	stage = "read-memory-table";
+	reset_safe = false;
 	if (send_memory_read(modem_fd, is_64bit, table_address, table_length,
-			     deadline) < 0 ||
-	    read_exact(modem_fd, table, (size_t)table_length, deadline) < 0)
+			     deadline) < 0)
 		goto out;
+	if (read_exact(modem_fd, table, (size_t)table_length, deadline) < 0)
+		goto out;
+	reset_safe = true;
 	stage = "validate-memory-table";
-	if (parse_table(table, (size_t)table_length, is_64bit, regions) < 0)
+	if (parse_table(table, (size_t)table_length, is_64bit, regions,
+			&region_count) < 0)
+		goto out;
+	stage = "validate-cycle-identities";
+	if (validate_cycle_regions(regions, region_count, state) < 0)
 		goto out;
 
-	for (i = 0; i < EFS_PARTITION_COUNT; i++) {
+	for (i = 0; i < region_count; i++) {
 		stage = "compare-region";
 		if (compare_region(modem_fd, &regions[i], is_64bit, target_buffer,
-				   local_buffer, deadline) < 0)
+				   local_buffer, deadline, &reset_safe, &mismatch) < 0) {
+			if (mismatch) {
+				int drain_errno = errno ? errno : EIO;
+
+				fprintf(stderr,
+					"EFS verify-only mismatch drain failed errno=%d\n",
+					drain_errno);
+				errno = EILSEQ;
+			}
 			goto out;
+		}
 	}
-	stage = "send-reset";
-	if (send_reset(modem_fd, deadline) < 0)
-		goto out;
-	stage = "receive-reset-response";
-	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
-	if (packet_length < 0)
-		goto out;
-	stage = "validate-reset-response";
-	if (packet_length != (int)SAHARA_RESET_LENGTH ||
-	    load_le32(packet) != SAHARA_RESET_RESP_CMD) {
-		errno = EPROTO;
+	if (mismatch) {
+		int reset_errno;
+
+		stage = "comparison-result";
+		reset_attempted = true;
+		reset_safe = false;
+		if (reset_session(modem_fd, deadline) < 0) {
+			reset_errno = errno ? errno : EIO;
+			fprintf(stderr,
+				"EFS verify-only mismatch cleanup reset failed errno=%d\n",
+				reset_errno);
+		} else {
+			fprintf(stderr,
+				"EFS verify-only mismatch cleanup reset complete\n");
+		}
+		fprintf(stderr, "EFS comparison mismatch present\n");
+		errno = EILSEQ;
 		goto out;
 	}
+	stage = "reset-session";
+	reset_attempted = true;
+	reset_safe = false;
+	if (reset_session(modem_fd, deadline) < 0)
+		goto out;
+	commit_cycle_regions(regions, region_count, state);
 	result = 0;
 
 out:
 	if (result < 0) {
-		failure_errno = errno;
+		failure_errno = errno ? errno : EIO;
 		fprintf(stderr, "EFS verify-only failure stage=%s errno=%d\n",
 			stage, failure_errno);
+		if (reset_safe && !reset_attempted) {
+			if (reset_session(modem_fd, deadline) == 0)
+				fprintf(stderr,
+					"EFS verify-only cleanup reset complete\n");
+			else
+				fprintf(stderr,
+					"EFS verify-only cleanup reset failed errno=%d\n",
+					errno ? errno : EIO);
+		} else if (protocol_started && !reset_attempted) {
+			fprintf(stderr,
+				"EFS verify-only cleanup reset skipped: protocol stream not synchronized\n");
+		}
 	}
 	secure_clear(packet, sizeof(packet));
 	secure_clear(table, sizeof(table));
@@ -777,6 +914,71 @@ out:
 	if (result < 0)
 		errno = failure_errno;
 	return result;
+}
+
+typedef int (*verify_cycle_fn)(int modem_fd, unsigned char *target_buffer,
+			       unsigned char *local_buffer,
+			       struct verification_state *state,
+			       int64_t deadline);
+
+static int verify_cycles_until_with(int modem_fd, unsigned char *target_buffer,
+				    unsigned char *local_buffer,
+				    int64_t deadline,
+				    verify_cycle_fn verify_one)
+{
+	struct verification_state state = { { false, false, false }, 0 };
+	unsigned int cycle;
+	int result = -1;
+	int saved_errno = 0;
+
+	if (!verify_one) {
+		errno = EINVAL;
+		return -1;
+	}
+	for (cycle = 0; cycle < EFS_MAX_CYCLES &&
+			state.verified_count < EFS_PARTITION_COUNT; cycle++) {
+		if (verify_one(modem_fd, target_buffer, local_buffer, &state,
+			       deadline) < 0) {
+			saved_errno = errno ? errno : EIO;
+			goto out;
+		}
+		fprintf(stderr,
+			"EFS verify-only cycle=%u complete verified=%u required=%u\n",
+			cycle + 1u, state.verified_count, EFS_PARTITION_COUNT);
+	}
+	if (state.verified_count != EFS_PARTITION_COUNT) {
+		saved_errno = EPROTO;
+		goto out;
+	}
+	result = 0;
+
+out:
+	secure_clear(&state, sizeof(state));
+	if (result < 0)
+		errno = saved_errno ? saved_errno : EIO;
+	return result;
+}
+
+static int verify_cycles_until(int modem_fd, unsigned char *target_buffer,
+			       unsigned char *local_buffer, int64_t deadline)
+{
+	return verify_cycles_until_with(modem_fd, target_buffer, local_buffer,
+					deadline, verify_cycle);
+}
+
+static int verify_all_cycles(int modem_fd, unsigned char *target_buffer,
+			     unsigned char *local_buffer)
+{
+	int64_t now = monotonic_milliseconds();
+
+	if (now < 0)
+		return -1;
+	if (now > INT64_MAX - EFS_PROTOCOL_TIMEOUT_MS) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	return verify_cycles_until(modem_fd, target_buffer, local_buffer,
+				   now + EFS_PROTOCOL_TIMEOUT_MS);
 }
 
 static bool valid_component(const char *component)
@@ -962,16 +1164,16 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
-	if (verify_cycle(modem_fd, target_buffer, local_buffer) < 0) {
+	if (verify_all_cycles(modem_fd, target_buffer, local_buffer) < 0) {
 		if (errno != EILSEQ)
-			perror("EFS verify-only cycle");
+			perror("EFS verify-only protocol");
 		goto out;
 	}
 	if (create_marker(&marker) < 0) {
 		perror("create readiness marker");
 		goto out;
 	}
-	fprintf(stderr, "EFS verify-only first cycle complete\n");
+	fprintf(stderr, "EFS verify-only required cycles complete\n");
 	result = 0;
 
 out:

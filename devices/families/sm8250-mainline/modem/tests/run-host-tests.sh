@@ -20,6 +20,11 @@ cc -std=gnu11 -Wall -Wextra -Wpedantic -Werror -pthread \
   -o "$build_dir/test-sahara-protocol"
 "$build_dir/test-sahara-protocol"
 
+cc -std=gnu11 -Wall -Wextra -Wpedantic -Werror -pthread \
+  "$test_dir/test-efs-protocol.c" \
+  -o "$build_dir/test-efs-protocol"
+"$build_dir/test-efs-protocol"
+
 cc -std=gnu11 -Wall -Wextra -Wpedantic -Werror \
   "$test_dir/../mhi-sahara-readonly.c" \
   -o "$build_dir/mhi-sahara-readonly"
