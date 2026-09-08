@@ -169,10 +169,9 @@ static int wait_ready(int fd, short events, int64_t deadline)
 			continue;
 		if (result < 0)
 			return -1;
-		if (result == 0) {
-			errno = ETIMEDOUT;
-			return -1;
-		}
+		/* poll() may cover only INT_MAX ms of a longer deadline. */
+		if (result == 0)
+			continue;
 		if (descriptor.revents & events)
 			return 0;
 		if (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL)) {
@@ -594,7 +593,10 @@ static int parse_table(const unsigned char *table, size_t table_length,
 				break;
 			}
 		}
-		if (!matched || seen[partition_index] || save_pref != 1u ||
+		/* Chimera emits 0; retain compatibility with previously accepted 1.
+		 * Neither value relaxes the exact EFS identity/range checks below.
+		 */
+		if (!matched || seen[partition_index] || save_pref > 1u ||
 		    address == 0 || length != EFS_PARTITION_SIZE ||
 		    address > UINT64_MAX - length ||
 		    (!is_64bit && address > UINT32_MAX - length) ||
@@ -658,6 +660,7 @@ static int compare_region(int modem_fd, const struct efs_region *region,
 			  bool *reset_safe, bool *mismatch)
 {
 	uint64_t offset = 0;
+	unsigned int differing_chunks = 0;
 
 	while (offset < region->length) {
 		size_t chunk = region->length - offset > EFS_COMPARE_CHUNK ?
@@ -673,12 +676,16 @@ static int compare_region(int modem_fd, const struct efs_region *region,
 				chunk, offset) < 0)
 			return -1;
 		/* Keep draining the fixed region so RESET starts on a packet boundary. */
-		if (memcmp(target_buffer, local_buffer, chunk) != 0)
+		if (memcmp(target_buffer, local_buffer, chunk) != 0) {
 			*mismatch = true;
+			differing_chunks++;
+		}
 		secure_clear(target_buffer, chunk);
 		secure_clear(local_buffer, chunk);
 		offset += chunk;
 	}
+	fprintf(stderr, "EFS comparison metadata partition-index=%u compared-bytes=%" PRIu64 " differing-chunks=%u chunk-size=%u\n",
+		region->partition_index, offset, differing_chunks, EFS_COMPARE_CHUNK);
 	return 0;
 }
 
@@ -746,9 +753,10 @@ out:
 	return result;
 }
 
-static int verify_cycle(int modem_fd, unsigned char *target_buffer,
+static int verify_cycle_with_completion(int modem_fd, unsigned char *target_buffer,
 			unsigned char *local_buffer,
-			struct verification_state *state, int64_t deadline)
+			struct verification_state *state, int64_t deadline,
+			bool *completed)
 {
 	unsigned char packet[SAHARA_MAX_CONTROL_PACKET];
 	unsigned char table[EFS_PARTITION_COUNT * EFS_ENTRY64_SIZE];
@@ -767,6 +775,9 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	int result = -1;
 	int failure_errno = 0;
 	const char *stage = "receive-hello";
+
+	if (completed)
+		*completed = false;
 
 	packet_length = receive_packet(modem_fd, packet, sizeof(packet), deadline);
 	if (packet_length < 0)
@@ -875,6 +886,8 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 				"EFS verify-only mismatch cleanup reset failed errno=%d\n",
 				reset_errno);
 		} else {
+			if (completed)
+				*completed = true;
 			fprintf(stderr,
 				"EFS verify-only mismatch cleanup reset complete\n");
 		}
@@ -887,6 +900,8 @@ static int verify_cycle(int modem_fd, unsigned char *target_buffer,
 	reset_safe = false;
 	if (reset_session(modem_fd, deadline) < 0)
 		goto out;
+	if (completed)
+		*completed = true;
 	commit_cycle_regions(regions, region_count, state);
 	result = 0;
 
@@ -914,6 +929,14 @@ out:
 	if (result < 0)
 		errno = failure_errno;
 	return result;
+}
+
+static int verify_cycle(int modem_fd, unsigned char *target_buffer,
+			unsigned char *local_buffer,
+			struct verification_state *state, int64_t deadline)
+{
+	return verify_cycle_with_completion(modem_fd, target_buffer, local_buffer,
+					    state, deadline, NULL);
 }
 
 typedef int (*verify_cycle_fn)(int modem_fd, unsigned char *target_buffer,
@@ -979,6 +1002,82 @@ static int verify_all_cycles(int modem_fd, unsigned char *target_buffer,
 	}
 	return verify_cycles_until(modem_fd, target_buffer, local_buffer,
 				   now + EFS_PROTOCOL_TIMEOUT_MS);
+}
+
+/* Diagnostic only: complete bounded exchanges without claiming persistence. */
+static int observe_cycles_until(int modem_fd, unsigned char *target_buffer,
+				unsigned char *local_buffer, int64_t deadline)
+{
+	unsigned int cycle;
+
+	for (cycle = 0; cycle < 8; cycle++) {
+		struct verification_state state = { { false, false, false }, 0 };
+		bool completed = false;
+		int result, saved_errno;
+
+		result = verify_cycle_with_completion(modem_fd, target_buffer,
+					local_buffer, &state, deadline, &completed);
+		saved_errno = errno;
+		secure_clear(&state, sizeof(state));
+		if (result < 0 && !(saved_errno == EILSEQ && completed)) {
+			errno = saved_errno;
+			return -1;
+		}
+		fprintf(stderr,
+			"EFS observation cycle=%u complete mismatch=%d persisted=0 readiness=0\n",
+			cycle + 1u, result < 0);
+	}
+	return 0;
+}
+
+/* Idle is normal between sync requests; only an active exchange has a deadline. */
+static int serve_readonly_cycle(int modem_fd, unsigned char *target_buffer,
+			       unsigned char *local_buffer, bool *mismatch)
+{
+	struct verification_state state = { { false, false, false }, 0 };
+	bool completed = false;
+	int64_t now;
+	int result, saved_errno;
+
+	*mismatch = false;
+	if (wait_ready(modem_fd, POLLIN, INT64_MAX) < 0)
+		return -1;
+	now = monotonic_milliseconds();
+	if (now < 0)
+		return -1;
+	if (now > INT64_MAX - EFS_PROTOCOL_TIMEOUT_MS) {
+		errno = EOVERFLOW;
+		return -1;
+	}
+	result = verify_cycle_with_completion(modem_fd, target_buffer, local_buffer,
+					    &state, now + EFS_PROTOCOL_TIMEOUT_MS,
+					    &completed);
+	saved_errno = errno;
+	secure_clear(&state, sizeof(state));
+	if (result < 0 && !(saved_errno == EILSEQ && completed)) {
+		errno = saved_errno;
+		return -1;
+	}
+	*mismatch = result < 0;
+	return 0;
+}
+
+static int serve_readonly(int modem_fd, unsigned char *target_buffer,
+			  unsigned char *local_buffer)
+{
+	uint64_t cycles = 0;
+	bool mismatch;
+
+	for (;;) {
+		if (serve_readonly_cycle(modem_fd, target_buffer, local_buffer,
+					&mismatch) < 0)
+			return -1;
+		if (cycles < UINT64_MAX)
+			cycles++;
+		fprintf(stderr,
+			"EFS read-only service cycle=%" PRIu64 " complete mismatch=%d persisted=0 readiness=0\n",
+			cycles, mismatch);
+	}
 }
 
 static bool valid_component(const char *component)
@@ -1133,13 +1232,14 @@ int main(int argc, char **argv)
 	struct stat status;
 	int modem_fd = -1;
 	int result = 1;
+	bool observe = argc == 2 && strcmp(argv[1], "--observe-cycles") == 0;
+	bool serve = argc == 2 && strcmp(argv[1], "--serve-readonly") == 0;
 
-	(void)argv;
-	if (argc != 1) {
-		fprintf(stderr, "mhi-efs-verify accepts no arguments\n");
+	if (argc != 1 && !observe && !serve) {
+		fprintf(stderr, "usage: mhi-efs-verify [--observe-cycles|--serve-readonly]\n");
 		return 2;
 	}
-	if (prepare_marker_target(READY_MARKER_PATH, &marker) < 0) {
+	if (!observe && !serve && prepare_marker_target(READY_MARKER_PATH, &marker) < 0) {
 		perror("prepare readiness marker");
 		goto out;
 	}
@@ -1161,6 +1261,27 @@ int main(int argc, char **argv)
 	if (!S_ISCHR(status.st_mode)) {
 		errno = ENOTTY;
 		perror("open EFS character device");
+		goto out;
+	}
+
+	if (serve) {
+		fprintf(stderr, "EFS read-only service ready; idle waits do not expire; no readiness marker\n");
+		(void)serve_readonly(modem_fd, target_buffer, local_buffer);
+		perror("EFS read-only service protocol");
+		goto out;
+	}
+	if (observe) {
+		int64_t now = monotonic_milliseconds();
+
+		if (now < 0 || now > INT64_MAX - 660000)
+			goto out;
+		fprintf(stderr, "EFS observation bounded to 8 cycles / 660 seconds; no readiness marker\n");
+		if (observe_cycles_until(modem_fd, target_buffer, local_buffer,
+					 now + 660000) < 0) {
+			perror("EFS observation protocol");
+			goto out;
+		}
+		result = 0;
 		goto out;
 	}
 

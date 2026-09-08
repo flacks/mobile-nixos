@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
+#include <sched.h>
 #include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -16,6 +17,7 @@
 #include <unistd.h>
 
 static atomic_bool fake_clock_enabled;
+static atomic_uint fake_clock_reads;
 static atomic_int_fast64_t fake_clock_milliseconds;
 
 static int efs_test_clock_gettime(clockid_t clock_id, struct timespec *value)
@@ -26,6 +28,7 @@ static int efs_test_clock_gettime(clockid_t clock_id, struct timespec *value)
 		return (int)syscall(SYS_clock_gettime, clock_id, value);
 	milliseconds = atomic_load_explicit(&fake_clock_milliseconds,
 					    memory_order_relaxed);
+	atomic_fetch_add(&fake_clock_reads, 1);
 	value->tv_sec = (time_t)(milliseconds / 1000);
 	value->tv_nsec = (long)(milliseconds % 1000) * 1000000L;
 	return 0;
@@ -107,7 +110,12 @@ static void test_store_le64(unsigned char *data, uint64_t value)
 	test_store_le32(data + 4u, (uint32_t)(value >> 32));
 }
 
+static bool run_observer;
+static unsigned int run_service_count;
+
 enum mock_plan {
+	MOCK_SERVICE_LATE_HELLO,
+	MOCK_OBSERVE_EIGHT_MISMATCHES,
 	MOCK_THREE_SUCCESS,
 	MOCK_MULTI_SUCCESS,
 	MOCK_MULTI_LATE_MISMATCH,
@@ -181,7 +189,8 @@ static void make_entry32(unsigned char entry[TEST_EFS_ENTRY32_SIZE],
 {
 	assert(partition_index < EFS_PARTITION_COUNT);
 	memset(entry, 0, TEST_EFS_ENTRY32_SIZE);
-	test_store_le32(entry, 1u);
+	/* Reproduce the save preference observed on Chimera's EFS endpoint. */
+	test_store_le32(entry, 0u);
 	test_store_le32(entry + 4u, address);
 	test_store_le32(entry + 8u, (uint32_t)TEST_EFS_PARTITION_SIZE);
 	memcpy(entry + 32u, test_target_names[partition_index],
@@ -193,7 +202,7 @@ static void make_entry64(unsigned char entry[TEST_EFS_ENTRY64_SIZE],
 {
 	assert(partition_index < EFS_PARTITION_COUNT);
 	memset(entry, 0, TEST_EFS_ENTRY64_SIZE);
-	test_store_le64(entry, 1u);
+	test_store_le64(entry, 0u);
 	test_store_le64(entry + 8u, address);
 	test_store_le64(entry + 16u, TEST_EFS_PARTITION_SIZE);
 	memcpy(entry + 44u, test_target_names[partition_index],
@@ -439,6 +448,17 @@ static void *mock_target(void *opaque)
 	unsigned int i;
 
 	switch (context->plan) {
+	case MOCK_SERVICE_LATE_HELLO:
+		while (atomic_load(&fake_clock_reads) == 0)
+			sched_yield();
+		atomic_store(&fake_clock_milliseconds, TEST_FAKE_CLOCK_START_MS + 900000);
+		serve_cycle(context->fd, 0u, true, false, false);
+		break;
+	case MOCK_OBSERVE_EIGHT_MISMATCHES:
+		for (unsigned int n = 0; n < 8; n++)
+			serve_cycle(context->fd, n % 3, true, false, false);
+		expect_no_bytes_until_eof(context->fd);
+		break;
 	case MOCK_THREE_SUCCESS:
 		for (i = 0; i < EFS_PARTITION_COUNT; i++)
 			serve_cycle(context->fd, i, false, false, false);
@@ -555,7 +575,23 @@ static int run_mock(enum mock_plan plan, bool all_cycles,
 	context.plan = plan;
 	assert(pthread_create(&thread, NULL, mock_target, &context) == 0);
 	errno = 0;
-	if (internal_deadline && cycle_fn) {
+	if (run_service_count) {
+		result = 0;
+		for (unsigned int n = 0; n < run_service_count; n++) {
+			bool mismatch = false;
+
+			result = serve_readonly_cycle(sockets[0], target_buffer,
+						local_buffer, &mismatch);
+			if (result < 0)
+				break;
+			assert(mismatch);
+		}
+	} else if (run_observer) {
+		now = monotonic_milliseconds();
+		assert(now >= 0 && now <= INT64_MAX - MOCK_DEADLINE_MS);
+		result = observe_cycles_until(sockets[0], target_buffer, local_buffer,
+					      now + MOCK_DEADLINE_MS);
+	} else if (internal_deadline && cycle_fn) {
 		now = monotonic_milliseconds();
 		assert(now >= 0 && now <= INT64_MAX - EFS_PROTOCOL_TIMEOUT_MS);
 		result = verify_cycles_until_with(sockets[0], target_buffer,
@@ -576,9 +612,14 @@ static int run_mock(enum mock_plan plan, bool all_cycles,
 			result = verify_cycles_until(sockets[0], target_buffer,
 						     local_buffer,
 						     now + MOCK_DEADLINE_MS);
-		else
-			result = verify_cycle(sockets[0], target_buffer, local_buffer,
-					      &state, now + MOCK_DEADLINE_MS);
+		else {
+			bool completed = true;
+
+			result = verify_cycle_with_completion(sockets[0], target_buffer,
+				local_buffer, &state, now + MOCK_DEADLINE_MS, &completed);
+			assert(completed == (result == 0 || plan == MOCK_MISMATCH ||
+					     plan == MOCK_MULTI_LATE_MISMATCH));
+		}
 	}
 	*saved_errno = errno;
 	if (final_state)
@@ -758,7 +799,7 @@ static void test_table_rejections(void)
 	assert(errno == EPROTO && region_count == 0u);
 
 	make_entry32(table, UINT32_C(0x100000), 0u);
-	test_store_le32(table, 0u);
+	test_store_le32(table, 2u);
 	errno = 0;
 	assert(parse_table(table, TEST_EFS_ENTRY32_SIZE, false, regions,
 			   &region_count) < 0);
@@ -987,11 +1028,73 @@ static void test_expired_deadline(void)
 	assert(close(sockets[1]) == 0);
 }
 
+static void test_save_preferences(void)
+{
+	unsigned char table[TEST_EFS_ENTRY64_SIZE];
+	struct efs_region regions[EFS_PARTITION_COUNT];
+	size_t count;
+	unsigned int pref;
+
+	for (pref = 0; pref <= 2; pref++) {
+		make_entry32(table, UINT32_C(0x100000), 0u);
+		test_store_le32(table, pref);
+		int result = parse_table(table, TEST_EFS_ENTRY32_SIZE,
+					 false, regions, &count);
+		assert(pref <= 1 ? result == 0 && count == 1 : result < 0 && count == 0);
+		make_entry64(table, UINT64_C(0x100000000), 0u);
+		test_store_le64(table, pref);
+		result = parse_table(table, TEST_EFS_ENTRY64_SIZE,
+				     true, regions, &count);
+		assert(pref <= 1 ? result == 0 && count == 1 : result < 0 && count == 0);
+	}
+}
+
+static void test_observation_continuation(void)
+{
+	int saved_errno;
+	struct verification_state state;
+
+	run_observer = true;
+	assert(run_mock(MOCK_OBSERVE_EIGHT_MISMATCHES, false, false,
+			NULL, &saved_errno, &state) == 0);
+	assert(state.verified_count == 0);
+	const enum mock_plan failures[] = {
+		MOCK_MISMATCH_BAD_RESET, MOCK_MISMATCH_DRAIN_FAILURE,
+		MOCK_INVALID_HELLO, MOCK_MALFORMED_DESCRIPTOR,
+	};
+	for (unsigned int i = 0; i < sizeof(failures) / sizeof(failures[0]); i++)
+		assert(run_mock(failures[i], false, false, NULL,
+				&saved_errno, NULL) < 0);
+	run_observer = false;
+}
+
+static void test_readonly_service(void)
+{
+	int saved_errno;
+
+	run_service_count = 8;
+	assert(run_mock(MOCK_OBSERVE_EIGHT_MISMATCHES, false, false,
+			NULL, &saved_errno, NULL) == 0);
+	run_service_count = 1;
+	assert(run_mock(MOCK_MISMATCH_BAD_RESET, false, false,
+			NULL, &saved_errno, NULL) < 0);
+	assert(run_mock(MOCK_MISMATCH_DRAIN_FAILURE, false, false,
+			NULL, &saved_errno, NULL) < 0);
+	atomic_store(&fake_clock_milliseconds, TEST_FAKE_CLOCK_START_MS);
+	atomic_store(&fake_clock_reads, 0);
+	atomic_store(&fake_clock_enabled, true);
+	assert(run_mock(MOCK_SERVICE_LATE_HELLO, false, false,
+			NULL, &saved_errno, NULL) == 0);
+	atomic_store(&fake_clock_enabled, false);
+	run_service_count = 0;
+}
+
 int main(void)
 {
 	assert(signal(SIGPIPE, SIG_IGN) != SIG_ERR);
 	test_protocol_constants_and_partition_mapping();
 	assert(EFS_MAX_CYCLES == EFS_PARTITION_COUNT);
+	test_save_preferences();
 	test_valid_tables();
 	test_table_rejections();
 	test_unique_accumulation();
@@ -999,6 +1102,8 @@ int main(void)
 	test_global_deadline_is_not_refreshed();
 	test_bounded_cycle_protocol();
 	test_protocol_cleanup();
+	test_observation_continuation();
+	test_readonly_service();
 	test_expired_deadline();
 	return 0;
 }
