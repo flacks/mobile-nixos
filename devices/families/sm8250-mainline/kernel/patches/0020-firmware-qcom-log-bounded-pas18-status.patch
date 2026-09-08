@@ -1,0 +1,99 @@
+--- a/drivers/firmware/qcom/qcom_scm.c
++++ b/drivers/firmware/qcom/qcom_scm.c
+@@ -3,6 +3,7 @@
+  * Copyright (C) 2015 Linaro Ltd.
+  */
+ 
++#include <linux/atomic.h>
+ #include <linux/arm-smccc.h>
+ #include <linux/bitfield.h>
+ #include <linux/bits.h>
+@@ -954,6 +955,7 @@
+  */
+ int qcom_scm_pas_auth_and_reset(u32 pas_id)
+ {
++	static atomic_t diag_budget = ATOMIC_INIT(12);
+ 	int ret;
+ 	struct qcom_scm_desc desc = {
+ 		.svc = QCOM_SCM_SVC_PIL,
+@@ -965,14 +967,22 @@
+ 	struct qcom_scm_res res;
+ 
+ 	ret = qcom_scm_clk_enable();
++	if (pas_id == 18 && atomic_dec_if_positive(&diag_budget) >= 0)
++		dev_info(__scm->dev, "PAS18 auth phase=clock rc=%d\n", ret);
+ 	if (ret)
+ 		return ret;
+ 
+ 	ret = qcom_scm_bw_enable();
++	if (pas_id == 18 && atomic_dec_if_positive(&diag_budget) >= 0)
++		dev_info(__scm->dev, "PAS18 auth phase=bandwidth rc=%d\n", ret);
+ 	if (ret)
+ 		goto disable_clk;
+ 
+ 	ret = qcom_scm_call(__scm->dev, &desc, &res);
++	if (pas_id == 18 && atomic_dec_if_positive(&diag_budget) >= 0)
++		dev_info(__scm->dev,
++			 "PAS18 auth phase=call rc=%d service_valid=%u service=0x%llx\n",
++			 ret, !ret, ret ? 0ULL : (unsigned long long)res.result[0]);
+ 	qcom_scm_bw_disable();
+ 
+ disable_clk:
+@@ -1003,8 +1013,12 @@
+  */
+ int qcom_scm_pas_prepare_and_auth_reset(struct qcom_scm_pas_context *ctx)
+ {
++	static atomic_t diag_budget = ATOMIC_INIT(8);
+ 	u64 handle;
+ 	int ret;
++
++	if (ctx->pas_id == 18 && atomic_dec_if_positive(&diag_budget) >= 0)
++		dev_info(__scm->dev, "PAS18 prepare use_tzmem=%u\n", ctx->use_tzmem);
+ 
+ 	/*
+ 	 * When Linux running @ EL1, Gunyah hypervisor running @ EL2 traps the
+@@ -1019,6 +1033,8 @@
+ 	 * subsequently call TrustZone for authenticate and reset.
+ 	 */
+ 	ret = qcom_tzmem_shm_bridge_create(ctx->mem_phys, ctx->mem_size, &handle);
++	if (ctx->pas_id == 18 && atomic_dec_if_positive(&diag_budget) >= 0)
++		dev_info(__scm->dev, "PAS18 prepare phase=bridge rc=%d\n", ret);
+ 	if (ret)
+ 		return ret;
+ 
+--- a/drivers/firmware/qcom/qcom_scm-smc.c
++++ b/drivers/firmware/qcom/qcom_scm-smc.c
+@@ -2,6 +2,7 @@
+ /* Copyright (c) 2015,2019 The Linux Foundation. All rights reserved.
+  */
+ 
++#include <linux/atomic.h>
+ #include <linux/cleanup.h>
+ #include <linux/io.h>
+ #include <linux/errno.h>
+@@ -152,6 +153,7 @@
+ 		   enum qcom_scm_convention qcom_convention,
+ 		   struct qcom_scm_res *res, bool atomic)
+ {
++	static atomic_t diag_budget = ATOMIC_INIT(4);
+ 	int arglen = desc->arginfo & 0xf;
+ 	int i, ret;
+ 	void *args_virt __free(qcom_tzmem) = NULL;
+@@ -201,6 +203,17 @@
+ 	}
+ 
+ 	ret = __scm_smc_do(dev, &smc, &smc_res, atomic);
++	/* Status registers only; never inspect undefined results on error. */
++	if (dev && desc->owner == ARM_SMCCC_OWNER_SIP &&
++	    desc->svc == QCOM_SCM_SVC_PIL &&
++	    desc->cmd == QCOM_SCM_PIL_PAS_AUTH_AND_RESET &&
++	    arglen == 1 && desc->args[0] == 18 &&
++	    atomic_dec_if_positive(&diag_budget) >= 0)
++		dev_info(dev,
++			 "PAS18 smc rc=%d a0_valid=%u a0=%ld a1_valid=%u a1=0x%llx\n",
++			 ret, !ret, ret ? 0L : (long)smc_res.a0,
++			 !ret && !smc_res.a0,
++			 !ret && !smc_res.a0 ? (unsigned long long)smc_res.a1 : 0ULL);
+ 	if (ret)
+ 		return ret;
+ 

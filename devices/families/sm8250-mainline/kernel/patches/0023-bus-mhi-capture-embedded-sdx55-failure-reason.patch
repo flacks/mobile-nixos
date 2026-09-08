@@ -1,0 +1,257 @@
+diff --git a/drivers/bus/mhi/common.h b/drivers/bus/mhi/common.h
+--- a/drivers/bus/mhi/common.h
++++ b/drivers/bus/mhi/common.h
+@@ -250,6 +250,7 @@
+ 	MHI_CMD_RESET_CHAN = 16,
+ 	MHI_CMD_STOP_CHAN = 17,
+ 	MHI_CMD_START_CHAN = 18,
++	MHI_CMD_SFR_CFG = 73,
+ };
+ 
+ #define EV_CTX_RESERVED_MASK		GENMASK(7, 0)
+diff --git a/include/linux/mhi.h b/include/linux/mhi.h
+--- a/include/linux/mhi.h
++++ b/include/linux/mhi.h
+@@ -349,6 +349,8 @@
+  * @seg_len: BHIe vector size (optional)
+  * @reg_len: Length of the MHI MMIO region (required)
+  * @fbc_image: Points to firmware image buffer
++ * @sfr: Private host failure-reason capture state
++ * @sfr_support: Enable the vendor 256-byte SFR command (optional)
+  * @rddm_image: Points to RAM dump buffer
+  * @mhi_chan: Points to the channel configuration table
+  * @lpm_chans: List of channels that require LPM notifications
+@@ -427,6 +429,8 @@
+ 	size_t reg_len;
+ 	struct image_info *fbc_image;
+ 	struct image_info *rddm_image;
++	struct mhi_sfr *sfr;
++	bool sfr_support;
+ 	struct mhi_chan *mhi_chan;
+ 	struct list_head lpm_chans;
+ 	int *irq;
+diff --git a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
+--- a/drivers/bus/mhi/host/internal.h
++++ b/drivers/bus/mhi/host/internal.h
+@@ -10,6 +10,21 @@
+ #include "../common.h"
+ 
+ extern const struct bus_type mhi_bus_type;
++
++#define MHI_SFR_LEN 256
++
++struct mhi_sfr {
++	void *buf;
++	dma_addr_t dma;
++	struct completion completion;
++	u32 ccs;
++	int result;
++	bool submitted;
++};
++
++void mhi_sfr_prepare(struct mhi_controller *mhi_cntrl);
++void mhi_sfr_configure(struct mhi_controller *mhi_cntrl);
++void mhi_sfr_free(struct mhi_controller *mhi_cntrl);
+ 
+ /* Host request register */
+ #define MHI_SOC_RESET_REQ_OFFSET			0xb0
+diff --git a/drivers/bus/mhi/host/Makefile b/drivers/bus/mhi/host/Makefile
+--- a/drivers/bus/mhi/host/Makefile
++++ b/drivers/bus/mhi/host/Makefile
+@@ -1,5 +1,7 @@
+ obj-$(CONFIG_MHI_BUS) += mhi.o
+-mhi-y := init.o main.o pm.o boot.o
++mhi-y := init.o main.o pm.o boot.o sfr.o
++# Require warning-clean MHI diagnostics in this development candidate.
++ccflags-y += -Werror
+ mhi-$(CONFIG_MHI_BUS_DEBUG) += debugfs.o
+ 
+ obj-$(CONFIG_MHI_BUS_PCI_GENERIC) += mhi_pci_generic.o
+diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
+--- a/drivers/bus/mhi/host/init.c
++++ b/drivers/bus/mhi/host/init.c
+@@ -260,6 +260,9 @@
+ 	struct mhi_cmd *mhi_cmd;
+ 	struct mhi_event *mhi_event;
+ 	struct mhi_ring *ring;
++
++	/* Same quiescence requirement as freeing the command/event rings. */
++	mhi_sfr_free(mhi_cntrl);
+ 
+ 	mhi_cmd = mhi_cntrl->mhi_cmd;
+ 	for (i = 0; i < NR_OF_CMD_RINGS; i++, mhi_cmd++) {
+@@ -1117,6 +1120,8 @@
+ 	if (ret)
+ 		goto error_dev_ctxt;
+ 
++	mhi_sfr_prepare(mhi_cntrl);
++
+ 	ret = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs, BHIOFF, &bhi_off);
+ 	if (ret) {
+ 		dev_err(dev, "Error getting BHI offset\n");
+diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
+--- a/drivers/bus/mhi/host/main.c
++++ b/drivers/bus/mhi/host/main.c
+@@ -800,6 +800,20 @@
+ 	}
+ 
+ 	cmd_pkt = mhi_to_virtual(mhi_ring, ptr);
++
++	/* SFR is a controller command, not a completion for channel zero. */
++	if (MHI_TRE_GET_CMD_TYPE(cmd_pkt) == MHI_CMD_SFR_CFG) {
++		struct mhi_sfr *sfr = mhi_cntrl->sfr;
++
++		if (sfr && READ_ONCE(sfr->submitted)) {
++			WRITE_ONCE(sfr->ccs, MHI_TRE_GET_EV_CODE(tre));
++			complete(&sfr->completion);
++		} else {
++			dev_warn(mhi_cntrl->cntrl_dev, "Unexpected SFR completion\n");
++		}
++		mhi_del_ring_element(mhi_cntrl, mhi_ring);
++		return;
++	}
+ 
+ 	chan = MHI_TRE_GET_CMD_CHID(cmd_pkt);
+ 
+@@ -1285,6 +1299,9 @@
+ 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
+ 	int chan = 0;
+ 
++	if (cmd == MHI_CMD_SFR_CFG && !mhi_cntrl->sfr)
++		return -ENODEV;
++
+ 	if (mhi_chan)
+ 		chan = mhi_chan->chan;
+ 
+@@ -1307,6 +1324,12 @@
+ 		cmd_tre->dword[0] = MHI_TRE_CMD_STOP_DWORD0;
+ 		cmd_tre->dword[1] = MHI_TRE_CMD_STOP_DWORD1(chan);
+ 		break;
++	case MHI_CMD_SFR_CFG:
++		cmd_tre->ptr = cpu_to_le64(mhi_cntrl->sfr->dma);
++		cmd_tre->dword[0] = cpu_to_le32(MHI_SFR_LEN - 1);
++		cmd_tre->dword[1] = cpu_to_le32(FIELD_PREP(GENMASK(23, 16),
++							MHI_CMD_SFR_CFG));
++		break;
+ 	case MHI_CMD_START_CHAN:
+ 		cmd_tre->ptr = MHI_TRE_CMD_START_PTR;
+ 		cmd_tre->dword[0] = MHI_TRE_CMD_START_DWORD0;
+diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
+--- a/drivers/bus/mhi/host/pm.c
++++ b/drivers/bus/mhi/host/pm.c
+@@ -534,6 +534,9 @@
+ 
+ 	read_unlock_bh(&mhi_cntrl->pm_lock);
+ 
++	/* Optional diagnostics must not prevent client startup. */
++	mhi_sfr_configure(mhi_cntrl);
++
+ 	/*
+ 	 * The MHI devices are only created when the client device switches its
+ 	 * Execution Environment (EE) to either SBL or AMSS states
+diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -1619,6 +1619,8 @@
+ 	mhi_cntrl->fw_image = info->fw;
+ 	mhi_cntrl->edl_image = info->edl;
+ 	mhi_cntrl->embedded_sbl = info->embedded_sbl;
++	/* This vendor command is verified in the OnePlus embedded SDX55 DT. */
++	mhi_cntrl->sfr_support = info == &mhi_embedded_sdx55_info;
+ 
+ 	mhi_cntrl->read_reg = mhi_pci_read_reg;
+ 	mhi_cntrl->write_reg = mhi_pci_write_reg;
+diff --git a/drivers/bus/mhi/host/sfr.c b/drivers/bus/mhi/host/sfr.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/bus/mhi/host/sfr.c
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: GPL-2.0
++/* Bounded vendor subsystem failure-reason capture for embedded SDX55. */
++#include <linux/device.h>
++#include <linux/dma-mapping.h>
++#include <linux/mhi.h>
++#include <linux/slab.h>
++
++#include "internal.h"
++
++/* Prepared/freed with the controller contexts, never on command timeout. */
++void mhi_sfr_prepare(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_sfr *sfr;
++
++	if (!mhi_cntrl->sfr_support)
++		return;
++
++	sfr = kzalloc(sizeof(*sfr), GFP_KERNEL);
++	if (!sfr)
++		goto alloc_failed;
++
++	sfr->buf = dma_alloc_coherent(mhi_cntrl->cntrl_dev, MHI_SFR_LEN,
++				      &sfr->dma, GFP_KERNEL);
++	if (!sfr->buf) {
++		kfree(sfr);
++		goto alloc_failed;
++	}
++
++	memset(sfr->buf, 0, MHI_SFR_LEN);
++	init_completion(&sfr->completion);
++	sfr->ccs = U32_MAX;
++	sfr->result = -ENODATA;
++	mhi_cntrl->sfr = sfr;
++	return;
++
++alloc_failed:
++	dev_warn(mhi_cntrl->cntrl_dev, "SFR buffer allocation failed\n");
++}
++
++void mhi_sfr_configure(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_sfr *sfr = mhi_cntrl->sfr;
++	int ret;
++
++	if (!sfr || sfr->submitted)
++		return;
++
++	/* One submission per context lifetime; do not race a late completion. */
++	WRITE_ONCE(sfr->submitted, true);
++	ret = mhi_send_cmd(mhi_cntrl, NULL, MHI_CMD_SFR_CFG);
++	if (!ret) {
++		if (!wait_for_completion_timeout(&sfr->completion,
++				msecs_to_jiffies(min_t(u32, mhi_cntrl->timeout_ms, 2000))))
++			ret = -ETIMEDOUT;
++		else if (READ_ONCE(sfr->ccs) != MHI_EV_CC_SUCCESS)
++			ret = -EIO;
++	}
++	sfr->result = ret;
++	dev_info(mhi_cntrl->cntrl_dev, "SFR config bytes=%u result=%d ccs=%u\n",
++		 MHI_SFR_LEN, ret, READ_ONCE(sfr->ccs));
++	/* Even a timed-out command may have published the DMA address. */
++}
++
++void mhi_sfr_free(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_sfr *sfr = mhi_cntrl->sfr;
++	u8 snapshot[MHI_SFR_LEN];
++	bool nonzero;
++	unsigned int i;
++
++	if (!sfr)
++		return;
++
++	/* Caller has quiesced controller DMA and event/command processing. */
++	memcpy(snapshot, sfr->buf, sizeof(snapshot));
++	nonzero = !!memchr_inv(snapshot, 0, sizeof(snapshot));
++	dev_info(mhi_cntrl->cntrl_dev,
++		 "SFR teardown submitted=%d result=%d ccs=%u nonzero=%d\n",
++		 sfr->submitted, sfr->result, READ_ONCE(sfr->ccs), nonzero);
++	/* Fixed chunks bound log size and escape untrusted non-printable bytes. */
++	if (nonzero)
++		for (i = 0; i < sizeof(snapshot); i += 64)
++			dev_info(mhi_cntrl->cntrl_dev, "SFR offset=%u data=%*pE\n",
++				 i, 64, snapshot + i);
++
++	dma_free_coherent(mhi_cntrl->cntrl_dev, MHI_SFR_LEN, sfr->buf, sfr->dma);
++	kfree(sfr);
++	mhi_cntrl->sfr = NULL;
++}

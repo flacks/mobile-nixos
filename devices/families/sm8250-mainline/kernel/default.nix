@@ -48,6 +48,10 @@ kernelBuilder (
       ./patches/0016-bus-mhi-match-embedded-sdx55-ipcr-ring-layout.patch
       ./patches/0017-net-wwan-expose-embedded-sdx55-efs-channel.patch
       ./patches/0019-bus-mhi-add-efs-character-transport.patch
+      ./patches/0020-firmware-qcom-log-bounded-pas18-status.patch
+      ./patches/0021-arm64-dts-qcom-instantnoodle-vote-cdsp-interconnect.patch
+      ./patches/0022-bus-mhi-extend-bounded-shutdown-samples.patch
+      ./patches/0023-bus-mhi-capture-embedded-sdx55-failure-reason.patch
     ];
 
     isCompressed = "gz";

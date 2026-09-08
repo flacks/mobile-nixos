@@ -1,0 +1,11 @@
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -821,6 +821,8 @@
+ 
+ &cdsp {
+ 	firmware-name = "qcom/sm8250/OnePlus/cdsp.mbn";
++	interconnects = <&compute_noc MASTER_NPU 0
++			&compute_noc SLAVE_CDSP_MEM_NOC 0>;
+ 	status = "okay";
+ };
+ 

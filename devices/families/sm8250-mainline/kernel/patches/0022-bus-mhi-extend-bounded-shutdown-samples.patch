@@ -1,0 +1,14 @@
+diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -1337,7 +1337,9 @@
+ static bool mhi_pci_poll_diag_sample(unsigned int count)
+ {
+ 	return count <= 4 || count == 20 || count == 40 || count == 80 ||
+-		count == 160 || count == 320 || count == 640 || count == 1280;
++		count == 160 || count == 320 || count == 640 || count == 1280 ||
++		/* Cover delayed modem shutdown: ~1s samples through ~450s. */
++		(count > 1280 && count <= 9000 && count % 20 == 0);
+ }
+ 
+ static void mhi_pci_poll_worker(struct work_struct *work)
