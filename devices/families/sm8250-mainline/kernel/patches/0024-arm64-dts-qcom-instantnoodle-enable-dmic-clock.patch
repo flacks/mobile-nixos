@@ -1,0 +1,29 @@
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: connect shared DMIC clock owner
+
+TX capture runs with VA DMIC clocks disabled and global reset asserted.
+Attach the VA component and route the bottom microphone through its
+existing DMIC power event and MCLK supply. Select the existing DMIC0/1
+pin state so the physical clock can drive the microphone. The matching
+stock project19855 overlay also powers TX DMIC1 through WCD MIC BIAS1;
+include that supply dependency without changing its configured voltage.
+
+Bring-up candidate: physical capture and power-down remain unverified.
+
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -378,10 +378,14 @@
+ &sound {
+ 	compatible = "qcom,sm8250-sndcard";
+ 	pinctrl-names = "default";
+-	pinctrl-0 = <&tert_mi2s_active>;
++	pinctrl-0 = <&tert_mi2s_active &dmic01_active>;
++	aux-devs = <&vamacro>;
+ 	model = "OnePlus8";
+ 
+ 	audio-routing =
++		"TX DMIC1", "VA DMIC1",
++		"TX DMIC1", "MIC BIAS1",
++		"VA DMIC1", "VA_MCLK",
+ 		"IN1_HPHL", "HPHL_OUT",
+ 		"IN2_HPHR", "HPHR_OUT",
+ 		"AMIC1", "MIC BIAS1",

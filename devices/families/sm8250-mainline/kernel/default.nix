@@ -52,6 +52,7 @@ kernelBuilder (
       ./patches/0021-arm64-dts-qcom-instantnoodle-vote-cdsp-interconnect.patch
       ./patches/0022-bus-mhi-extend-bounded-shutdown-samples.patch
       ./patches/0023-bus-mhi-capture-embedded-sdx55-failure-reason.patch
+      ./patches/0024-arm64-dts-qcom-instantnoodle-enable-dmic-clock.patch
     ];
 
     isCompressed = "gz";
