@@ -86,10 +86,10 @@ class Tasks::Luks < Task
             "luksOpen",
             source,
             mapper,
+            "--key-file=-",
             *@cryptsetup_args,
           ]
-          # TODO: implement with process redirection rather than shelling out
-          System.run("echo #{passphrase.shellescape} | exec cryptsetup #{args.shelljoin}")
+          System.run_with_input(passphrase, "cryptsetup", *args)
         end
         Progress.update({label: nil})
 
@@ -97,6 +97,9 @@ class Tasks::Luks < Task
         return
       rescue System::CommandError
         Progress.update({label: "Wrong passphrase given..."})
+      ensure
+        # Release this reference; Ruby strings are not secure-erasure buffers.
+        passphrase = nil
       end
     end
 

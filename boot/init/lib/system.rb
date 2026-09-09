@@ -39,6 +39,46 @@ module System
     end
   end
 
+  # Send a small secret as byte-exact stdin, never as an argument or shell text.
+  # Linux guarantees at least 4096 bytes of pipe capacity. Fill the pipe while
+  # we still own its reader, before starting the child: an early child exit
+  # therefore cannot deliver SIGPIPE to stage 1. Larger input is rejected.
+  def self.run_with_input(input, command, *args)
+    unless input.is_a?(String) && input.bytesize <= 4096
+      raise CommandError.new("Command input must be a string of at most 4096 bytes")
+    end
+    executable = command.start_with?("/") ? command : which(command)
+    # mruby-process falls back to a shell for unresolved commands or paths with
+    # spaces. Require a resolved executable to keep this an argv-only interface.
+    unless executable && !executable.include?(" ") && File.file?(executable) && File.stat(executable).executable?
+      raise CommandNotFound.new("Input command executable could not be resolved")
+    end
+    pretty_command = prettify_command(executable, *args)
+    $logger.debug(" $ #{pretty_command} (stdin supplied)")
+
+    reader, writer = IO.pipe
+    begin
+      reader.close_on_exec = true
+      writer.close_on_exec = true
+      offset = 0
+      while offset < input.bytesize
+        written = writer.write(input.byteslice(offset, input.bytesize - offset))
+        raise CommandError.new("Could not write command input") unless written && written > 0
+        offset += written
+      end
+      writer.close
+      # This mruby-process version accepts descriptor integers, not IO objects.
+      pid = Kernel.spawn(executable, *args, in: reader.fileno)
+    ensure
+      writer.close unless writer.closed?
+      reader.close unless reader.closed?
+    end
+    Process.wait(pid)
+    unless $?.success?
+      raise CommandError.new("Command failed... `#{pretty_command}` (#{$?.exitstatus})")
+    end
+  end
+
   # Execs and pretty-prints a command.
   def self.exec(*args)
     $logger.debug(" $ #{prettify_command(*args)}")

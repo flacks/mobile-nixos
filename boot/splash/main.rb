@@ -77,8 +77,7 @@ LVGUI.main_loop do
           }.to_json
 
           if VERBOSE
-            print "[splash:send] "
-            p msg
+            puts "[splash:send] Reply sent"
           end
 
           $replies.send(msg)

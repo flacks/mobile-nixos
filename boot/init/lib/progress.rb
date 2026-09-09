@@ -79,7 +79,7 @@ module Progress
       value =
         each_replies do |reply|
           # A reply for the current question?
-          if reply and reply["type"] == "reply" and reply["identifier"] == identifier
+          if reply.is_a?(Hash) && reply["type"] == "reply" && reply["identifier"] == identifier && reply["value"].is_a?(String)
             break reply["value"]
           else
             nil
@@ -91,7 +91,7 @@ module Progress
       sleep(0.1)
     end
 
-    update({label: previous_label})
+    update({label: previous_label, command: nil})
 
     value
   end
@@ -105,8 +105,15 @@ module Progress
   def self.read_reply()
     begin
       msg = @replies_socket.recv(LibZMQ::DONTWAIT).to_str
-      $logger.debug("[recv] #{msg}")
-      JSON.parse(msg)
+      # Replies may carry disk passphrases. Neither the payload nor a parser
+      # exception (which can quote that payload) belongs in the boot log.
+      $logger.debug("[recv] Progress reply received")
+      begin
+        JSON.parse(msg)
+      rescue StandardError
+        $logger.warn("Ignoring malformed progress reply")
+        nil
+      end
     rescue Errno::EWOULDBLOCK
       # No message?
       nil
