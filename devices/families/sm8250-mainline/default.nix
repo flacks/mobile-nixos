@@ -209,18 +209,16 @@ in
   };
 
   boot.kernelParams = [
-    "androidboot.hardware=qcom"
-    "androidboot.memcg=1"
-    "androidboot.usbcontroller=a600000.dwc3"
+    # Keep only parameters consumed by this kernel or Mobile NixOS. Android
+    # init properties and downstream-only module options waste the limited
+    # command-line space needed for the bootloader's AVB metadata.
     "cgroup.memory=nokmem,nosocket"
     "clk_ignore_unused"
     "loop.max_part=7"
-    "lpm_levels.sleep_disabled=1"
     "msm.handoff_preserve=1"
     "pd_ignore_unused"
     "reboot=panic_warm"
     "regulator_ignore_unused"
-    "service_locator.enable=1"
     "swiotlb=2048"
   ];
 
