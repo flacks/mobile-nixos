@@ -396,6 +396,17 @@ class Tasks::SwitchRoot < SingletonTask
   end
 
   def run()
+    if Configuration["standaloneRecovery"]
+      Tasks::Splash.instance.quit("Continuing to standalone recovery")
+      FileUtils.mkdir_p("/run/boot")
+      File.write("/run/boot/standalone-recovery", "ready\n")
+      # A menu exit must never fall through to mutable generation selection.
+      loop do
+        System.run(LOADER, "/applets/boot-selection.mrb")
+        sleep(1)
+      end
+    end
+
     init = File.join(selected_generation.path, "init")
 
     # This is the traditional way we printed the init path.

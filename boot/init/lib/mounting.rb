@@ -44,6 +44,10 @@ module Mounting
   # Creates tasks to mount all mount points required for boot.
   # Dependencies on other mount points is being handled here.
   def self.create_boot_mount_points()
+    # Recovery must remain available when these devices are missing, damaged,
+    # or locked. Do not create resize, mount, or unlock tasks for them.
+    return if Configuration["standaloneRecovery"]
+
     mount_points = Configuration["bootFileSystems"].map do |mount_point, config|
       mount_point = File.join(Tasks::SwitchRoot::SYSTEM_MOUNT_POINT, mount_point)
 
@@ -99,5 +103,4 @@ module Mounting
     end
   end
 end
-
 

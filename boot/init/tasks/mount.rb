@@ -80,6 +80,8 @@ class Tasks::Mount < Task
   end
 
   def refresh_lvm()
+    return if Configuration["standaloneRecovery"]
+
     unless System.which("lvm").nil? then
       begin
         ENV["LVM_SUPPRESS_FD_WARNINGS"] = "1"
