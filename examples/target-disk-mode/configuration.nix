@@ -71,4 +71,6 @@ in
   mobile.adbd.enable = lib.mkDefault enableADB;
   mobile.boot.stage-1.networking.enable = true;
   mobile.boot.stage-1.ssh.enable = true;
+  # This example deliberately exposes its disks and shell over the USB cable.
+  mobile.boot.stage-1.ssh.allowUnauthenticated = true;
 }

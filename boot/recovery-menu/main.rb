@@ -29,6 +29,19 @@ module BootGUI
         label.set_width(@container.get_width_fit)
       end
 
+      if Configuration["ssh"] && File.exist?("/run/boot/ssh-host-key")
+        ssh = Configuration["ssh"]
+        fingerprint = File.read("/run/boot/ssh-host-key").split("\n").find do |line|
+          line.start_with?("Fingerprint:")
+        end
+        LVGL::LVLabel.new(@container).tap do |label|
+          label.set_long_mode(LVGL::LABEL_LONG::BREAK)
+          label.set_text("SSH: #{ssh["listenAddress"]}:#{ssh["port"]}\n#{fingerprint}")
+          label.set_align(LVGL::LABEL_ALIGN::CENTER)
+          label.set_width(@container.get_width_fit)
+        end
+      end
+
       # Our buttons palette!
       unless Configuration["standaloneRecovery"]
         add_button("Generations  #{LVGL::Symbols::RIGHT}", style: :primary) do
