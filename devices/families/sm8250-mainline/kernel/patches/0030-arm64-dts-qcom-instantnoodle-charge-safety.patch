@@ -1,0 +1,31 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: enable conservative charge safety
+
+Use a conservative subset of the stock normal charging temperature range
+with the existing voltage and current limits. Enable the SMB5 monitor.
+This applies only to the OnePlus 8 board.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -297,6 +297,8 @@
+ 		voltage-max-design-microvolt = <4435000>;
+ 		constant-charge-voltage-max-microvolt = <4400000>;
+ 		constant-charge-current-max-microamp = <500000>;
++		/* Conservative subset of the stock normal-temperature charging range. */
++		alert-celsius = <5 45>;
+ 	};
+ };
+ 
+@@ -1405,6 +1407,7 @@
+ 
+ 			monitored-battery = <&battery>;
+ 			qcom,fuel-gauge = <&smart_battery>;
++			qcom,software-charge-safety;
+ 			qcom,charge-control-start-threshold = <75>;
+ 			qcom,charge-control-end-threshold = <80>;
+ 		};
+-- 
+2.55.0

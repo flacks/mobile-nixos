@@ -1,0 +1,543 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: guard battery safety independently of SOC
+
+Keep input off until monitoring is ready. Check cell temperature, voltage,
+current, PMIC thermal status and programmed limits on a bounded schedule.
+Cut input as well as charging on unsafe or failed readings. Latch voltage
+and overcurrent faults until physical disconnection.
+
+Enable the SMB5 charge watchdog and feed it only after a successful audit.
+Inhibit input during full suspend, shutdown and driver teardown rather than
+continuing unmonitored charging. This is opt-in for boards with explicit
+battery limits; the existing SMB2 behavior is preserved.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -17,6 +17,7 @@
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+ #include <linux/platform_device.h>
++#include <linux/pm.h>
+ #include <linux/pm_wakeirq.h>
+ #include <linux/of.h>
+ #include <linux/power_supply.h>
+@@ -82,6 +83,15 @@
+ 
+ #define CHARGE_CONTROL_START_PROP	"qcom,charge-control-start-threshold"
+ #define CHARGE_CONTROL_END_PROP		"qcom,charge-control-end-threshold"
++
++#define SMB_SAFETY_POLL_MS	5000
++#define SMB_SAFETY_TEMP_HYST	20 /* deci-Celsius */
++#define SMB5_DIE_TEMP_STATUS	0x607
++#define SMB5_CONNECTOR_TEMP_STATUS	0x609
++#define SMB5_THERMREG_SRC_CFG	0x670
++#define SMB5_THERMREG_DIE_CMP_EN	BIT(0)
++#define SMB5_THERMREG_CONNECTOR_ADC_EN	BIT(4)
++#define SMB5_TEMP_SHUTDOWN_OR_UPPER	(BIT(3) | BIT(1))
+ 
+ #define CHGR_ADC_TERM_CFG				0x6C
+ #define TERM_BASED_ON_SAMPLE_CNT_BIT			BIT(0)
+@@ -468,6 +478,19 @@
+ 	int charge_control_start;
+ 	int charge_control_end;
+ 	bool charge_control_inhibited;
++	bool safety_enabled;
++	bool safety_ready;
++	bool safety_stopped;
++	bool safety_user_suspend;
++	bool safety_input_held;
++	int safety_fault_latch;
++	int safety_error;
++	int safety_temp_min;
++	int safety_temp_max;
++	int safety_voltage_max;
++	int safety_current_max;
++	unsigned int safety_fv_sel;
++	unsigned int safety_fcc_sel;
+ 	int cable_irq;
+ 	bool wakeup_enabled;
+ 
+@@ -940,15 +963,155 @@
+ 	return enabled == enable ? 0 : -EIO;
+ }
+ 
+-static int smb_charge_control_apply(struct smb_chip *chip)
++static int smb_safety_update_bits(struct smb_chip *chip, unsigned int offset,
++				  unsigned int mask, unsigned int value)
++{
++	unsigned int actual;
++	int rc;
++
++	rc = regmap_update_bits(chip->regmap, chip->base + offset, mask, value);
++	if (rc)
++		return rc;
++	rc = regmap_read(chip->regmap, chip->base + offset, &actual);
++	if (rc)
++		return rc;
++	return (actual & mask) == value ? 0 : -EIO;
++}
++
++/* Try both independent controls even if one transaction fails. */
++static int smb_safety_stop(struct smb_chip *chip)
++{
++	int input_rc, charge_rc;
++
++	chip->safety_input_held = true;
++	chip->charge_control_inhibited = true;
++	input_rc = smb_safety_update_bits(chip, USBIN_CMD_IL,
++					 USBIN_SUSPEND_BIT, USBIN_SUSPEND_BIT);
++	charge_rc = smb_set_charging_enabled(chip, false, NULL);
++	return input_rc ? input_rc : charge_rc;
++}
++
++static int smb_safety_watchdog_init(struct smb_chip *chip)
++{
++	int rc;
++
++	/* Downstream SMB5: 16-second bark, 8-second bite, disable charging. */
++	rc = smb_safety_update_bits(chip, SNARL_BARK_BITE_WD_CFG, 0xff,
++			BITE_WDOG_DISABLE_CHARGING_CFG_BIT | BITE_WDOG_TIMEOUT_MASK);
++	if (rc)
++		return rc;
++	/* Only the worker feeds it, after checking the battery and limits. */
++	return smb_safety_update_bits(chip, WD_CFG,
++		WATCHDOG_TRIGGER_AFP_EN_BIT | BARK_WDOG_INT_EN_BIT |
++		WDOG_TIMER_EN_ON_PLUGIN_BIT, WDOG_TIMER_EN_ON_PLUGIN_BIT);
++}
++
++static int smb_safety_check(struct smb_chip *chip)
++{
++	union power_supply_propval value;
++	unsigned int reg;
++	int min_temp = chip->safety_temp_min;
++	int max_temp = chip->safety_temp_max;
++	int rc, health;
++
++	/* Source presence, not ONLINE: our own input cutoff makes ONLINE false. */
++	rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &reg);
++	if (rc)
++		return rc;
++	if (!(reg & USBIN_PLUGIN_RT_STS_BIT))
++		chip->safety_fault_latch = 0;
++	if (chip->safety_fault_latch)
++		return chip->safety_fault_latch;
++
++	rc = power_supply_get_property(chip->battery_psy,
++				       POWER_SUPPLY_PROP_PRESENT, &value);
++	if (rc || !value.intval)
++		return rc ? rc : -ENODEV;
++	rc = power_supply_get_property(chip->battery_psy,
++				       POWER_SUPPLY_PROP_VOLTAGE_NOW, &value);
++	if (rc)
++		return rc;
++	if (value.intval <= 0)
++		return -ERANGE;
++	if (value.intval >= chip->safety_voltage_max) {
++		chip->safety_fault_latch = -EOVERFLOW;
++		return -EOVERFLOW;
++	}
++	rc = power_supply_get_property(chip->battery_psy,
++				       POWER_SUPPLY_PROP_CURRENT_NOW, &value);
++	if (rc)
++		return rc;
++	if (value.intval > chip->safety_current_max) {
++		chip->safety_fault_latch = -EFBIG;
++		return -EFBIG;
++	}
++	rc = power_supply_get_property(chip->battery_psy,
++				       POWER_SUPPLY_PROP_TEMP, &value);
++	if (rc)
++		return rc;
++	if (chip->safety_error) {
++		min_temp += SMB_SAFETY_TEMP_HYST;
++		max_temp -= SMB_SAFETY_TEMP_HYST;
++	}
++	if (value.intval <= min_temp || value.intval >= max_temp)
++		return -ERANGE;
++	rc = smb_get_prop_health(chip, &health);
++	if (rc)
++		return rc;
++	if (health == POWER_SUPPLY_HEALTH_OVERVOLTAGE) {
++		chip->safety_fault_latch = -EOVERFLOW;
++		return -EOVERFLOW;
++	}
++	if (health != POWER_SUPPLY_HEALTH_GOOD)
++		return -EHWPOISON;
++	rc = regmap_read(chip->regmap, chip->base + SMB5_THERMREG_SRC_CFG, &reg);
++	if (rc)
++		return rc;
++	if (!(reg & SMB5_THERMREG_DIE_CMP_EN))
++		return -EUCLEAN;
++	if (reg & SMB5_THERMREG_CONNECTOR_ADC_EN) {
++		rc = regmap_read(chip->regmap, chip->base + SMB5_CONNECTOR_TEMP_STATUS, &reg);
++		if (rc)
++			return rc;
++		if (reg & SMB5_TEMP_SHUTDOWN_OR_UPPER)
++			return -EHWPOISON;
++	}
++	rc = regmap_read(chip->regmap, chip->base + SMB5_DIE_TEMP_STATUS, &reg);
++	if (rc)
++		return rc;
++	if (reg & SMB5_TEMP_SHUTDOWN_OR_UPPER)
++		return -EHWPOISON;
++	rc = regmap_read(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG, &reg);
++	if (rc)
++		return rc;
++	if ((reg & FLOAT_VOLTAGE_SETTING_MASK) != chip->safety_fv_sel)
++		return -EUCLEAN;
++	rc = regmap_read(chip->regmap, chip->base + FAST_CHARGE_CURRENT_CFG, &reg);
++	if (rc)
++		return rc;
++	if ((reg & FAST_CHARGE_CURRENT_SETTING_MASK) != chip->safety_fcc_sel)
++		return -EUCLEAN;
++	rc = regmap_read(chip->regmap, chip->base + SNARL_BARK_BITE_WD_CFG, &reg);
++	if (rc)
++		return rc;
++	if (reg != (BITE_WDOG_DISABLE_CHARGING_CFG_BIT | BITE_WDOG_TIMEOUT_MASK))
++		return -EUCLEAN;
++	rc = regmap_read(chip->regmap, chip->base + WD_CFG, &reg);
++	if (rc)
++		return rc;
++	if (!(reg & WDOG_TIMER_EN_ON_PLUGIN_BIT) || (reg & BARK_WDOG_INT_EN_BIT))
++		return -EUCLEAN;
++	return 0;
++}
++
++/* Caller holds charge_control_lock, after the independent safety check. */
++static int smb_charge_control_apply_policy(struct smb_chip *chip)
+ {
+ 	union power_supply_propval capacity;
+ 	enum smb_charge_control_action action;
+ 	bool enabled;
+ 	bool write_accepted;
+ 	int rc;
+-
+-	guard(mutex)(&chip->charge_control_lock);
+ 
+ 	rc = power_supply_get_property(chip->battery_psy,
+ 				       POWER_SUPPLY_PROP_CAPACITY, &capacity);
+@@ -991,6 +1154,49 @@
+ 	return 0;
+ }
+ 
++static int smb_charge_control_apply(struct smb_chip *chip)
++{
++	int rc, stop_rc;
++
++	guard(mutex)(&chip->charge_control_lock);
++	if (!chip->safety_enabled)
++		return smb_charge_control_apply_policy(chip);
++	if (!chip->safety_ready || chip->safety_stopped || chip->safety_user_suspend)
++		return smb_safety_stop(chip);
++
++	rc = smb_safety_check(chip);
++	if (rc)
++		goto unsafe;
++	rc = smb_charge_control_apply_policy(chip);
++	if (rc)
++		goto unsafe;
++	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
++			  BARK_BITE_WDOG_PET_BIT);
++	if (rc)
++		goto unsafe;
++	if (chip->safety_input_held) {
++		rc = smb_safety_update_bits(chip, USBIN_CMD_IL, USBIN_SUSPEND_BIT, 0);
++		if (rc)
++			goto unsafe;
++		chip->safety_input_held = false;
++		power_supply_changed(chip->chg_psy);
++	}
++	if (chip->safety_error)
++		dev_info(chip->dev, "battery safety recovered; charge thresholds still apply\n");
++	chip->safety_error = 0;
++	return 0;
++
++unsafe:
++	stop_rc = smb_safety_stop(chip);
++	if (chip->safety_error != rc || stop_rc)
++		dev_err_ratelimited(chip->dev,
++			"battery safety cutoff: reason=%d control-result=%d\n",
++			rc, stop_rc);
++	chip->safety_error = rc;
++	power_supply_changed(chip->chg_psy);
++	return stop_rc ? stop_rc : rc;
++}
++
+ static void smb_charge_control_work(struct work_struct *work)
+ {
+ 	struct smb_chip *chip = container_of(work, struct smb_chip,
+@@ -998,6 +1204,13 @@
+ 	int rc;
+ 
+ 	rc = smb_charge_control_apply(chip);
++	if (chip->safety_enabled) {
++		/* Gauge notifications alone are not a monitoring deadline. */
++		if (!READ_ONCE(chip->safety_stopped))
++			mod_delayed_work(system_wq, &chip->charge_control_work,
++					 msecs_to_jiffies(SMB_SAFETY_POLL_MS));
++		return;
++	}
+ 	if (rc >= 0)
+ 		return;
+ 
+@@ -1113,10 +1326,19 @@
+ 	struct smb_chip *chip = data;
+ 	int rc;
+ 
++	WRITE_ONCE(chip->safety_stopped, true);
+ 	power_supply_unreg_notifier(&chip->psy_nb);
++	cancel_delayed_work_sync(&chip->charge_control_work);
+ 	power_supply_unregister_extension(chip->battery_psy,
+ 					  &smb_charge_control_ext);
+-	cancel_delayed_work_sync(&chip->charge_control_work);
++	if (chip->safety_enabled) {
++		guard(mutex)(&chip->charge_control_lock);
++
++		rc = smb_safety_stop(chip);
++		if (rc)
++			dev_err(chip->dev, "could not cut charger input on removal: %d\n", rc);
++		return;
++	}
+ 
+ 	if (chip->charge_control_inhibited) {
+ 		rc = smb_set_charging_enabled(chip, true, NULL);
+@@ -1176,7 +1398,6 @@
+ 
+ 	chip->charge_control_start = start;
+ 	chip->charge_control_end = end;
+-	mutex_init(&chip->charge_control_lock);
+ 
+ 	INIT_DELAYED_WORK(&chip->charge_control_work, smb_charge_control_work);
+ 
+@@ -1268,6 +1489,14 @@
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
++		if (chip->safety_enabled) {
++			{
++				guard(mutex)(&chip->charge_control_lock);
++				chip->safety_user_suspend = !val->intval;
++			}
++			/* A request to resume input must pass the same safety checks. */
++			return smb_charge_control_apply(chip);
++		}
+ 		return regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
+ 					  USBIN_SUSPEND_BIT, !val->intval);
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+@@ -1305,6 +1534,8 @@
+ 		/* The hardware stops charging automatically */
+ 		dev_err(chip->dev, "battery overvoltage detected\n");
+ 	}
++	if (chip->safety_enabled)
++		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
+ 
+ 	power_supply_changed(chip->chg_psy);
+ 
+@@ -1341,6 +1572,11 @@
+ 	int rc;
+ 
+ 	power_supply_changed(chip->chg_psy);
++	if (chip->safety_enabled) {
++		/* Never keep charging alive with an IRQ while the monitor is stuck. */
++		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++		return IRQ_HANDLED;
++	}
+ 
+ 	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
+ 			  BARK_BITE_WDOG_PET_BIT);
+@@ -1372,6 +1608,25 @@
+ 	if (rc)
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Failed to get battery info\n");
++	if (chip->safety_enabled) {
++		if (batt_info->temp_alert_min == INT_MIN ||
++		    batt_info->temp_alert_max == INT_MAX ||
++		    batt_info->temp_alert_min < -20 ||
++		    batt_info->temp_alert_max > 60 ||
++		    batt_info->temp_alert_max - batt_info->temp_alert_min <= 4 ||
++		    batt_info->voltage_max_design_uv <= 0 ||
++		    batt_info->constant_charge_voltage_max_uv <= 0 ||
++		    batt_info->constant_charge_current_max_ua <= 0 ||
++		    batt_info->constant_charge_voltage_max_uv > batt_info->voltage_max_design_uv) {
++			rc = dev_err_probe(chip->dev, -EINVAL,
++					   "battery safety requires valid alert temperatures and explicit charge limits\n");
++			goto out_put_batt_info;
++		}
++		chip->safety_temp_min = batt_info->temp_alert_min * 10;
++		chip->safety_temp_max = batt_info->temp_alert_max * 10;
++		chip->safety_voltage_max = batt_info->voltage_max_design_uv;
++		chip->safety_current_max = batt_info->constant_charge_current_max_ua;
++	}
+ 
+ 	if (smb_batt_info_has_prop(batt_info,
+ 				   POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX)) {
+@@ -1399,6 +1654,7 @@
+ 		float_voltage_sel =
+ 			(float_voltage_uv - match_data->fv_min_uv) /
+ 			match_data->fv_step_uv;
++		chip->safety_fv_sel = float_voltage_sel;
+ 		rc = regmap_update_bits(chip->regmap,
+ 					chip->base + FLOAT_VOLTAGE_CFG,
+ 					FLOAT_VOLTAGE_SETTING_MASK,
+@@ -1428,6 +1684,7 @@
+ 
+ 		fast_charge_current_sel = fast_charge_current_ua /
+ 			match_data->fcc_step_ua;
++		chip->safety_fcc_sel = fast_charge_current_sel;
+ 		rc = regmap_update_bits(chip->regmap,
+ 					chip->base + FAST_CHARGE_CURRENT_CFG,
+ 					FAST_CHARGE_CURRENT_SETTING_MASK,
+@@ -1469,6 +1726,12 @@
+ 
+ 	if (chip->gen != SMB5)
+ 		return 0;
++	if (chip->safety_enabled) {
++		/* Keep input and charging off until the complete monitor is ready. */
++		chip->safety_input_held = true;
++		chip->charge_control_inhibited = true;
++		return 0;
++	}
+ 
+ 	rc = regmap_update_bits(chip->regmap,
+ 				chip->base + CHARGING_ENABLE_CMD,
+@@ -1753,6 +2016,12 @@
+ {
+ 	struct smb_chip *chip = data;
+ 	int rc;
++	if (chip->safety_enabled) {
++		rc = smb_safety_stop(chip);
++		if (rc)
++			dev_err(chip->dev, "could not fail closed after probe error: %d\n", rc);
++		return;
++	}
+ 
+ 	rc = regmap_update_bits(chip->regmap,
+ 				chip->base + CHARGING_ENABLE_CMD,
+@@ -1787,6 +2056,7 @@
+ 
+ 	chip->dev = &pdev->dev;
+ 	chip->name = pdev->name;
++	mutex_init(&chip->charge_control_lock);
+ 
+ 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
+ 	if (!chip->regmap)
+@@ -1815,11 +2085,25 @@
+ 				     "missing match data\n");
+ 
+ 	chip->gen = match_data->gen;
++	chip->safety_enabled = device_property_read_bool(chip->dev,
++						       "qcom,software-charge-safety");
++	if (chip->safety_enabled &&
++	    (chip->gen != SMB5 ||
++	     !device_property_present(chip->dev, "qcom,fuel-gauge")))
++		return dev_err_probe(chip->dev, -EINVAL,
++				     "software charge safety requires SMB5 and a fuel gauge\n");
+ 	chip->match_data = match_data;
+ 	chip->icl_max_ua = match_data->icl_max_ua;
+ 	chip->icl_step_ua = match_data->icl_step_ua;
+ 	chip->icl_status = match_data->icl_status;
+ 	chip->usbin_current_scale = match_data->usbin_current_scale;
++
++	if (chip->safety_enabled) {
++		rc = smb_safety_stop(chip);
++		if (rc)
++			return dev_err_probe(chip->dev, rc,
++					     "could not inhibit input before charger setup\n");
++	}
+ 
+ 	dev_info(chip->dev, "Generation %s\n", chip->gen == SMB2 ? "SMB2" : "SMB5");
+ 	if (chip->gen == SMB5) {
+@@ -1915,6 +2199,21 @@
+ 	rc = devm_pm_set_wake_irq(chip->dev, chip->cable_irq);
+ 	if (rc < 0)
+ 		return dev_err_probe(chip->dev, rc, "Couldn't set wake irq\n");
++	if (chip->safety_enabled) {
++		rc = smb_safety_watchdog_init(chip);
++		if (rc)
++			return dev_err_probe(chip->dev, rc,
++					     "could not configure charge watchdog\n");
++		{
++			guard(mutex)(&chip->charge_control_lock);
++			chip->safety_ready = true;
++		}
++		dev_info(chip->dev,
++			 "battery safety: %d..%d deciC, cutoff %d uV, poll %d ms; suspend cuts input\n",
++			 chip->safety_temp_min, chip->safety_temp_max,
++			 chip->safety_voltage_max, SMB_SAFETY_POLL_MS);
++		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++	}
+ 
+ 	devm_remove_action(chip->dev, smb_restore_charge_state, chip);
+ 
+@@ -1925,6 +2224,54 @@
+ 
+ 	return 0;
+ }
++
++static int smb_suspend(struct device *dev)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++	int rc;
++
++	if (!chip->safety_enabled)
++		return 0;
++	{
++		guard(mutex)(&chip->charge_control_lock);
++		chip->safety_stopped = true;
++	}
++	cancel_delayed_work_sync(&chip->charge_control_work);
++	{
++		guard(mutex)(&chip->charge_control_lock);
++		/* No unmonitored charging while system workqueues cannot run. */
++		rc = smb_safety_stop(chip);
++		if (rc)
++			chip->safety_stopped = false;
++	}
++	if (rc)
++		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++	return rc;
++}
++
++static int smb_resume(struct device *dev)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++
++	if (chip->safety_enabled) {
++		{
++			guard(mutex)(&chip->charge_control_lock);
++			chip->safety_stopped = false;
++		}
++		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++	}
++	return 0;
++}
++
++static void smb_shutdown(struct platform_device *pdev)
++{
++	struct smb_chip *chip = platform_get_drvdata(pdev);
++
++	if (chip->safety_enabled && smb_suspend(&pdev->dev))
++		dev_err(chip->dev, "could not inhibit charging for shutdown\n");
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(smb_pm_ops, smb_suspend, smb_resume);
+ 
+ static const struct of_device_id smb_match_id_table[] = {
+ 	{ .compatible = "qcom,pmi8998-charger", .data = &pmi8998_match_data },
+@@ -1936,9 +2283,11 @@
+ 
+ static struct platform_driver qcom_spmi_smb = {
+ 	.probe = smb_probe,
++	.shutdown = smb_shutdown,
+ 	.driver = {
+ 		.name = "qcom-smbx-charger",
+ 		.of_match_table = smb_match_id_table,
++		.pm = pm_sleep_ptr(&smb_pm_ops),
+ 		},
+ };
+ 
+-- 
+2.55.0

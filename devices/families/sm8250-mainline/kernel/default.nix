@@ -55,6 +55,10 @@ kernelBuilder (
       ./patches/0024-arm64-dts-qcom-instantnoodle-enable-dmic-clock.patch
       ./patches/0025-power-supply-bq27xxx-report-discharge-with-full-flag.patch
       ./patches/0026-power-supply-qcom-smbx-report-input-while-inhibited.patch
+      ./patches/0027-power-supply-qcom-smbx-guard-battery-safety.patch
+      ./patches/0028-power-supply-bq27xxx-reject-short-i2c-reads.patch
+      ./patches/0029-dt-bindings-power-supply-qcom-smbx-charge-safety.patch
+      ./patches/0030-arm64-dts-qcom-instantnoodle-charge-safety.patch
     ];
 
     isCompressed = "gz";

@@ -1,0 +1,24 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: bq27xxx: reject incomplete I2C reads
+
+A successful register read requires both the address and data messages.
+Do not interpret an uninitialized receive buffer as battery telemetry when
+the adapter returns a short nonnegative transfer count. Propagate EIO so
+charger safety consumers can inhibit charging on unavailable readings.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/bq27xxx_battery_i2c.c b/drivers/power/supply/bq27xxx_battery_i2c.c
+--- a/drivers/power/supply/bq27xxx_battery_i2c.c
++++ b/drivers/power/supply/bq27xxx_battery_i2c.c
+@@ -61,6 +61,8 @@ static int bq27xxx_battery_i2c_read(struct bq27xxx_device_info *di, u8 reg,
+ 
+ 	if (ret < 0)
+ 		return ret;
++	if (ret != ARRAY_SIZE(msg))
++		return -EIO;
+ 
+ 	if (!single)
+ 		ret = get_unaligned_le16(data);
+-- 
+2.55.0
