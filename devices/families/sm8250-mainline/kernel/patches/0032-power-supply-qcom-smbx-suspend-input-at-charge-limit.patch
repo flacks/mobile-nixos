@@ -1,0 +1,40 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: suspend input at guarded charge limit
+
+With main charging disabled, the OnePlus 8 gauge still measures small
+positive battery current when USB input powers the system. Boards opting
+into software charge safety must inhibit input at the stop threshold too.
+Keep monitoring and re-enable input only after the start threshold and
+all independent safety checks permit charging.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1239,6 +1239,17 @@
+ 	rc = smb_charge_control_apply_policy(chip);
+ 	if (rc)
+ 		goto unsafe;
++	/*
++	 * Main charge disable alone does not establish zero battery current.
++	 * Guarded boards stop the input path until the start threshold permits
++	 * charging again. The worker keeps polling while input is inhibited.
++	 */
++	if (chip->charge_control_inhibited) {
++		rc = smb_safety_stop(chip);
++		if (rc)
++			goto unsafe;
++		goto healthy;
++	}
+ 	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
+ 			  BARK_BITE_WDOG_PET_BIT);
+ 	if (rc)
+@@ -1250,6 +1261,7 @@
+ 		chip->safety_input_held = false;
+ 		power_supply_changed(chip->chg_psy);
+ 	}
++healthy:
+ 	if (chip->safety_error)
+ 		dev_info(chip->dev, "battery safety recovered; charge thresholds still apply\n");
+ 	chip->safety_error = 0;

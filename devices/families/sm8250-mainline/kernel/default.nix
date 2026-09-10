@@ -60,6 +60,7 @@ kernelBuilder (
       ./patches/0029-dt-bindings-power-supply-qcom-smbx-charge-safety.patch
       ./patches/0030-arm64-dts-qcom-instantnoodle-charge-safety.patch
       ./patches/0031-power-supply-qcom-smbx-select-input-current-mode.patch
+      ./patches/0032-power-supply-qcom-smbx-suspend-input-at-charge-limit.patch
     ];
 
     isCompressed = "gz";
