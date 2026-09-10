@@ -32,8 +32,7 @@ class Tasks::Luks < Task
     #    "allowDiscards",
     #    "bypassWorkqueues",
     #
-    # Current known and unused (by design) keys
-    #    "fallbackToPassword", # Nothing else than password
+    # "fallbackToPassword" also controls recovery after an unlock provider fails.
     #
     # Currently known unsupported keys (contributions welcome)
     #    "crypttabExtraOpts",
@@ -48,6 +47,7 @@ class Tasks::Luks < Task
     #    "preOpenCommands",
     #    "yubikey",
     @info = info
+    @provider = (Configuration["luksUnlockProviders"] || {})[mapper]
     @cryptsetup_args = []
     if @info["allowDiscards"]
       @cryptsetup_args.concat [
@@ -65,6 +65,9 @@ class Tasks::Luks < Task
     add_dependency(:Devices, source)
     add_dependency(:Mount, "/run")
     add_dependency(:Target, :Environment)
+    if @provider
+      @provider["mounts"].each { |mount| add_dependency(:Mount, mount) }
+    end
     # Or else we can't get the passphrase!!
     # TODO: instead of depending on the Splash Task, depend on a new type of
     #       dependency describing a "user input", which would be provided on
@@ -76,6 +79,36 @@ class Tasks::Luks < Task
 
   def run()
     FileUtils.mkdir_p("/run/cryptsetup")
+
+    if @provider
+      begin
+        command = @provider["command"]
+        program = command.first
+        executable = program.start_with?("/") ? program : System.which(program)
+        # Avoid mruby-process's shell fallback for an unresolved executable.
+        unless executable && !executable.include?(" ") && File.file?(executable) && File.stat(executable).executable?
+          raise System::CommandNotFound.new("LUKS unlock provider could not be resolved")
+        end
+        Progress.exec_with_message("Unlocking #{mapper}...") do
+          System.run(executable, *command.drop(1), source, mapper, *@cryptsetup_args)
+        end
+        # A successful helper exit must correspond to an actual block mapping.
+        path = "/dev/mapper/#{mapper}"
+        unless File.exist?(path) && File.stat(path).blockdev?
+          raise System::CommandError.new("LUKS unlock provider did not create its mapping")
+        end
+        Progress.update({label: nil})
+        return
+      rescue System::CommandError
+        unless @info["fallbackToPassword"]
+          System.failure("CRYPTSETUP_PROVIDER_FAILED", "Failed to unlock",
+            "The unlock provider for #{mapper} failed. Passphrase recovery is disabled.",
+            color: "000000", delay: 60)
+          return
+        end
+        Progress.update({label: "Automatic unlock failed; enter recovery passphrase."})
+      end
+    end
 
     TRIES.times do
       passphrase = Progress.ask("Passphrase for #{mapper}")
