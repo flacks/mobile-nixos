@@ -1,0 +1,104 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: select SMB5 input current mode
+
+A 100 mA CURRENT_MAX request updates USBIN_CURRENT_LIMIT_CFG, but APSD
+keeps the USB input at 500 mA in automatic mode. Select the documented
+USB discrete mode or high-current override so the requested limit applies.
+Read back each configuration change; boards using software charge safety
+cut input and latch a partial configuration failure until disconnection.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -704,6 +704,8 @@
+ 	return rc;
+ }
+ 
++static int smb5_set_current_limit(struct smb_chip *chip, unsigned int val);
++
+ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
+ {
+ 	unsigned char val_raw;
+@@ -714,6 +716,9 @@
+ 			chip->icl_max_ua);
+ 		return -EINVAL;
+ 	}
++	if (chip->gen == SMB5)
++		return smb5_set_current_limit(chip, val);
++
+ 	val_raw = val / chip->icl_step_ua;
+ 
+ 	return regmap_write(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
+@@ -989,6 +994,70 @@
+ 					 USBIN_SUSPEND_BIT, USBIN_SUSPEND_BIT);
+ 	charge_rc = smb_set_charging_enabled(chip, false, NULL);
+ 	return input_rc ? input_rc : charge_rc;
++}
++
++/* Selecting a limit alone leaves SMB5 in APSD's automatic 500 mA mode. */
++static int smb5_set_current_limit(struct smb_chip *chip, unsigned int val)
++{
++	unsigned int selector, options, override, after_apsd;
++	int rc, stop_rc;
++
++	/* Require a representable, positive current limit. */
++	if (val < chip->icl_step_ua)
++		return -EINVAL;
++	selector = val / chip->icl_step_ua;
++	val = selector * chip->icl_step_ua;
++
++	/* Downstream SMB5 uses the discrete USB modes for these limits. */
++	switch (val) {
++	case 100000:
++		options = 0;
++		break;
++	case 150000:
++		options = CFG_USB3P0_SEL_BIT;
++		break;
++	case 500000:
++		options = USB51_MODE_BIT;
++		break;
++	case 900000:
++		options = CFG_USB3P0_SEL_BIT | USB51_MODE_BIT;
++		break;
++	default:
++		options = USBIN_MODE_CHG_BIT;
++		break;
++	}
++	if (options & USBIN_MODE_CHG_BIT) {
++		override = 0;
++		after_apsd = ICL_OVERRIDE_AFTER_APSD_BIT;
++	} else {
++		override = ICL_OVERRIDE_BIT;
++		after_apsd = 0;
++	}
++
++	guard(mutex)(&chip->charge_control_lock);
++	rc = smb_safety_update_bits(chip, USBIN_CURRENT_LIMIT_CFG,
++				    USBIN_CURRENT_LIMIT_MASK, selector);
++	if (!rc)
++		rc = smb_safety_update_bits(chip, USBIN_ICL_OPTIONS,
++				CFG_USB3P0_SEL_BIT | USB51_MODE_BIT | USBIN_MODE_CHG_BIT,
++				options);
++	if (!rc)
++		rc = smb_safety_update_bits(chip, CMD_ICL_OVERRIDE,
++					    ICL_OVERRIDE_BIT, override);
++	if (!rc)
++		rc = smb_safety_update_bits(chip, USBIN_LOAD_CFG,
++					    ICL_OVERRIDE_AFTER_APSD_BIT, after_apsd);
++	if (rc && chip->safety_enabled) {
++		/* A partial mode change must not leave input drawing unchecked. */
++		chip->safety_fault_latch = -ECOMM;
++		stop_rc = smb_safety_stop(chip);
++		dev_err(chip->dev,
++			"input current configuration failed: %d, cutoff: %d\n",
++			rc, stop_rc);
++		if (stop_rc)
++			return stop_rc;
++	}
++	return rc;
+ }
+ 
+ static int smb_safety_watchdog_init(struct smb_chip *chip)

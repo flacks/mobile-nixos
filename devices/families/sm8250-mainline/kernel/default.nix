@@ -59,6 +59,7 @@ kernelBuilder (
       ./patches/0028-power-supply-bq27xxx-reject-short-i2c-reads.patch
       ./patches/0029-dt-bindings-power-supply-qcom-smbx-charge-safety.patch
       ./patches/0030-arm64-dts-qcom-instantnoodle-charge-safety.patch
+      ./patches/0031-power-supply-qcom-smbx-select-input-current-mode.patch
     ];
 
     isCompressed = "gz";
