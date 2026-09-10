@@ -1,0 +1,30 @@
+Subject: [PATCH] power: supply: qcom_smbx: report USB input while charging is inhibited
+
+A USB source can power the system while battery charging is disabled by a
+charge threshold. Gating the input ADC readings on battery charging status
+incorrectly reports zero input voltage and current in that state.
+
+Gate USB input measurements on the active USB power path instead, and
+propagate a power-path read error rather than returning a successful zero.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -752,10 +752,13 @@
+ static int smb_get_iio_chan(struct smb_chip *chip, struct iio_channel *chan,
+ 			     int *val)
+ {
+-	int rc, status;
+-
+-	rc = smb_get_prop_status(chip, &status);
+-	if (rc < 0 || status != POWER_SUPPLY_STATUS_CHARGING) {
++	int rc, online;
++
++	/* USB input can power the system while battery charging is inhibited. */
++	rc = smb_get_prop_usb_online(chip, &online);
++	if (rc < 0)
++		return rc;
++	if (!online) {
+ 		*val = 0;
+ 		return 0;
+ 	}

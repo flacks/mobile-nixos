@@ -53,6 +53,8 @@ kernelBuilder (
       ./patches/0022-bus-mhi-extend-bounded-shutdown-samples.patch
       ./patches/0023-bus-mhi-capture-embedded-sdx55-failure-reason.patch
       ./patches/0024-arm64-dts-qcom-instantnoodle-enable-dmic-clock.patch
+      ./patches/0025-power-supply-bq27xxx-report-discharge-with-full-flag.patch
+      ./patches/0026-power-supply-qcom-smbx-report-input-while-inhibited.patch
     ];
 
     isCompressed = "gz";
