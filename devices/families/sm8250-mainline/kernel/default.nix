@@ -70,6 +70,7 @@ kernelBuilder (
       ./patches/0039-power-supply-qcom-smbx-coordinate-source-current.patch
       ./patches/0040-dt-bindings-power-supply-qcom-smbx-source-current.patch
       ./patches/0041-arm64-dts-qcom-instantnoodle-source-current.patch
+      ./patches/0042-power-supply-qcom-smbx-distinguish-pd-contract.patch
     ];
 
     isCompressed = "gz";

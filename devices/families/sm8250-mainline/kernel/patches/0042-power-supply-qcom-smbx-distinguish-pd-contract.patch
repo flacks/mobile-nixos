@@ -1,0 +1,57 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom_smbx: distinguish PD capability from contract
+
+TCPM selects USB_TYPE from the source's advertised PPS and AVS support.
+A PPS-capable charger can therefore report PD_PPS while using a fixed
+5 V contract. Rejecting that type prevents charging on such sources.
+
+Accept all known PD capability types when ONLINE indicates a fixed
+contract and the minimum, maximum and current voltage are all 5 V.
+Keep rejecting active programmable contracts and higher voltages.
+The source current, board ceiling, APSD and battery guards still apply.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1093,6 +1093,20 @@
+ 	return 0;
+ }
+ 
++/* TCPM's USB type describes source capabilities, not the active contract. */
++static bool smb_source_is_pd(int usb_type)
++{
++	switch (usb_type) {
++	case POWER_SUPPLY_USB_TYPE_PD:
++	case POWER_SUPPLY_USB_TYPE_PD_PPS:
++	case POWER_SUPPLY_USB_TYPE_PD_SPR_AVS:
++	case POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ /* Caller holds charge_control_lock. Never infer presence from our ONLINE. */
+ static int smb_source_get_limit(struct smb_chip *chip, unsigned int *limit)
+ {
+@@ -1120,7 +1134,7 @@
+ 	/* Higher voltages and programmable contracts remain unqualified. */
+ 	if (values[0].intval != 1 ||
+ 	    (values[1].intval != POWER_SUPPLY_USB_TYPE_C &&
+-	     values[1].intval != POWER_SUPPLY_USB_TYPE_PD) ||
++	     !smb_source_is_pd(values[1].intval)) ||
+ 	    values[2].intval != 5000000 || values[3].intval != 5000000 ||
+ 	    values[4].intval != 5000000 || values[5].intval <= 0 ||
+ 	    values[5].intval > 3000000)
+@@ -1128,7 +1142,7 @@
+ 
+ 	budget = min(chip->input_max_ua, chip->input_requested_ua);
+ 	budget = min_t(unsigned int, budget, values[5].intval);
+-	if (values[1].intval != POWER_SUPPLY_USB_TYPE_PD)
++	if (!smb_source_is_pd(values[1].intval))
+ 		budget = min(budget, 500000U);
+ 	if (budget > 500000) {
+ 		/* Match the bounded 900 mA trials: complete, pure DCP detection. */
