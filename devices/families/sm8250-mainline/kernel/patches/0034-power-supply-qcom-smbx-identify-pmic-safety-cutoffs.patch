@@ -1,0 +1,57 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: identify PMIC safety cutoffs
+
+A USB reconnect produced a transient EHWPOISON cutoff without recording
+which PMIC check failed. Identify the health or thermal source using the
+value already read by the guard. Report once when entering an EHWPOISON
+episode, avoiding repeated messages during a sustained cutoff.
+
+No additional hardware accesses, limits or recovery behavior are changed.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1135,8 +1135,13 @@
+ 		chip->safety_fault_latch = -EOVERFLOW;
+ 		return -EOVERFLOW;
+ 	}
+-	if (health != POWER_SUPPLY_HEALTH_GOOD)
++	if (health != POWER_SUPPLY_HEALTH_GOOD) {
++		if (chip->safety_error != -EHWPOISON)
++			dev_err(chip->dev,
++				"battery safety: PMIC health=%d, gauge temperature=%d deciC\n",
++				health, value.intval);
+ 		return -EHWPOISON;
++	}
+ 	rc = regmap_read(chip->regmap, chip->base + SMB5_THERMREG_SRC_CFG, &reg);
+ 	if (rc)
+ 		return rc;
+@@ -1146,14 +1151,24 @@
+ 		rc = regmap_read(chip->regmap, chip->base + SMB5_CONNECTOR_TEMP_STATUS, &reg);
+ 		if (rc)
+ 			return rc;
+-		if (reg & SMB5_TEMP_SHUTDOWN_OR_UPPER)
++		if (reg & SMB5_TEMP_SHUTDOWN_OR_UPPER) {
++			if (chip->safety_error != -EHWPOISON)
++				dev_err(chip->dev,
++					"battery safety: connector temperature status=0x%02x\n",
++					reg);
+ 			return -EHWPOISON;
++		}
+ 	}
+ 	rc = regmap_read(chip->regmap, chip->base + SMB5_DIE_TEMP_STATUS, &reg);
+ 	if (rc)
+ 		return rc;
+-	if (reg & SMB5_TEMP_SHUTDOWN_OR_UPPER)
++	if (reg & SMB5_TEMP_SHUTDOWN_OR_UPPER) {
++		if (chip->safety_error != -EHWPOISON)
++			dev_err(chip->dev,
++				"battery safety: die temperature status=0x%02x\n",
++				reg);
+ 		return -EHWPOISON;
++	}
+ 	rc = regmap_read(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG, &reg);
+ 	if (rc)
+ 		return rc;

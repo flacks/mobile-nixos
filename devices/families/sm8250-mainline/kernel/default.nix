@@ -62,6 +62,7 @@ kernelBuilder (
       ./patches/0031-power-supply-qcom-smbx-select-input-current-mode.patch
       ./patches/0032-power-supply-qcom-smbx-suspend-input-at-charge-limit.patch
       ./patches/0033-power-supply-qcom-smbx-report-latched-measurements.patch
+      ./patches/0034-power-supply-qcom-smbx-identify-pmic-safety-cutoffs.patch
     ];
 
     isCompressed = "gz";
