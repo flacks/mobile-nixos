@@ -1,0 +1,31 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: report latched battery measurements
+
+A latched startup cutoff reported only an errno, losing the measurement
+needed to distinguish a gauge transition from persistent excessive current.
+Report voltage/current and their limit when each measured fault latches.
+The cutoff and physical-disconnect recovery policy are unchanged.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1103,6 +1103,8 @@
+ 	if (value.intval <= 0)
+ 		return -ERANGE;
+ 	if (value.intval >= chip->safety_voltage_max) {
++		dev_err(chip->dev, "battery safety: measured %d uV reaches %d uV cutoff\n",
++			value.intval, chip->safety_voltage_max);
+ 		chip->safety_fault_latch = -EOVERFLOW;
+ 		return -EOVERFLOW;
+ 	}
+@@ -1111,6 +1113,8 @@
+ 	if (rc)
+ 		return rc;
+ 	if (value.intval > chip->safety_current_max) {
++		dev_err(chip->dev, "battery safety: measured %d uA exceeds %d uA limit\n",
++			value.intval, chip->safety_current_max);
+ 		chip->safety_fault_latch = -EFBIG;
+ 		return -EFBIG;
+ 	}
