@@ -66,6 +66,7 @@ kernelBuilder (
       ./patches/0035-power-supply-qcom-smbx-enable-guarded-watchdog-bark.patch
       ./patches/0036-power-supply-qcom-smbx-hold-input-before-first-audit.patch
       ./patches/0037-power-supply-qcom-smbx-restart-hysteresis-on-usb.patch
+      ./patches/0038-arm64-dts-qcom-instantnoodle-limit-pd-input-voltage.patch
     ];
 
     isCompressed = "gz";

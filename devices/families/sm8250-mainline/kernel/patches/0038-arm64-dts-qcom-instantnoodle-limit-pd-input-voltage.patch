@@ -1,0 +1,30 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: restrict PD input to 5 V
+
+The variable 5-12 V sink PDO causes TCPM to select 9 V from a common
+65 W charger. On the development phone the source accepts that request,
+then VBUS and CC drop during the transition, repeating without a contract.
+
+The current SMB5 driver does not coordinate the input voltage allowance,
+switching frequency, or PD contract with TCPM. Advertise only the existing
+fixed 5 V sink capability until higher-voltage input is supported and
+qualified. Keep the charger input and battery current limits unchanged.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -1166,11 +1166,11 @@
+ 					 PDO_FIXED_USB_COMM |
+ 					 PDO_FIXED_DATA_SWAP)>;
+ 
++		/* Higher input voltages need coordinated SMB5 charger support. */
+ 		sink-pdos = <PDO_FIXED(5000, 3000,
+ 				       PDO_FIXED_DUAL_ROLE |
+ 				       PDO_FIXED_USB_COMM |
+-				       PDO_FIXED_DATA_SWAP)
+-				       PDO_VAR(5000, 12000, 5000)>;
++				       PDO_FIXED_DATA_SWAP)>;
+ 
+ 		ports {
+ 			#address-cells = <1>;
