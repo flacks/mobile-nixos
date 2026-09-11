@@ -1,0 +1,90 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom_smbx: hold input before the first audit
+
+A BQ27411 current reading sampled just after inhibiting inherited charging
+can still describe the preceding interval. The device reports a one-second
+average; a measured input transition took about two seconds to settle.
+
+Inhibit the input before requesting IIO suppliers, and keep it inhibited
+for one complete safety polling interval before the first audit. Apply the
+deadline in the common charge-control path so notifier work and userspace
+resume requests cannot release input early. Retain every current/voltage
+limit and latch once the initial hold has elapsed.
+
+This establishes a conservative initialization interval. It does not assume
+that every startup overcurrent report is stale or change fault recovery.
+
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -13,6 +13,7 @@
+ #include <linux/iio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/kernel.h>
++#include <linux/jiffies.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/mutex.h>
+@@ -478,6 +479,7 @@
+ 	int charge_control_start;
+ 	int charge_control_end;
+ 	bool charge_control_inhibited;
++	unsigned long safety_start_after;
+ 	bool safety_enabled;
+ 	bool safety_ready;
+ 	bool safety_stopped;
+@@ -1252,7 +1254,12 @@
+ 	guard(mutex)(&chip->charge_control_lock);
+ 	if (!chip->safety_enabled)
+ 		return smb_charge_control_apply_policy(chip);
+-	if (!chip->safety_ready || chip->safety_stopped || chip->safety_user_suspend)
++	/* Keep inherited charging off across a complete polling interval before
++	 * trusting a gauge current average that can predate our input cutoff.
++	 * Notifications and userspace resume requests cannot shorten this hold.
++	 */
++	if (!chip->safety_ready || chip->safety_stopped || chip->safety_user_suspend ||
++	    time_before(jiffies, chip->safety_start_after))
+ 		return smb_safety_stop(chip);
+ 
+ 	rc = smb_safety_check(chip);
+@@ -2171,17 +2178,6 @@
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Couldn't read base address\n");
+ 
+-	chip->usb_in_v_chan = devm_iio_channel_get(chip->dev, "usbin_v");
+-	if (IS_ERR(chip->usb_in_v_chan))
+-		return dev_err_probe(chip->dev, PTR_ERR(chip->usb_in_v_chan),
+-				     "Couldn't get usbin_v IIO channel\n");
+-
+-	chip->usb_in_i_chan = devm_iio_channel_get(chip->dev, "usbin_i");
+-	if (IS_ERR(chip->usb_in_i_chan)) {
+-		return dev_err_probe(chip->dev, PTR_ERR(chip->usb_in_i_chan),
+-				     "Couldn't get usbin_i IIO channel\n");
+-	}
+-
+ 	match_data = device_get_match_data(chip->dev);
+ 	if (!match_data)
+ 		return dev_err_probe(chip->dev, -ENODEV,
+@@ -2206,6 +2202,20 @@
+ 		if (rc)
+ 			return dev_err_probe(chip->dev, rc,
+ 					     "could not inhibit input before charger setup\n");
++		chip->safety_start_after = jiffies + msecs_to_jiffies(SMB_SAFETY_POLL_MS);
++		dev_info(chip->dev, "battery safety: initial input hold for %d ms\n",
++			 SMB_SAFETY_POLL_MS);
++	}
++
++	chip->usb_in_v_chan = devm_iio_channel_get(chip->dev, "usbin_v");
++	if (IS_ERR(chip->usb_in_v_chan))
++		return dev_err_probe(chip->dev, PTR_ERR(chip->usb_in_v_chan),
++				     "Couldn't get usbin_v IIO channel\n");
++
++	chip->usb_in_i_chan = devm_iio_channel_get(chip->dev, "usbin_i");
++	if (IS_ERR(chip->usb_in_i_chan)) {
++		return dev_err_probe(chip->dev, PTR_ERR(chip->usb_in_i_chan),
++				     "Couldn't get usbin_i IIO channel\n");
+ 	}
+ 
+ 	dev_info(chip->dev, "Generation %s\n", chip->gen == SMB2 ? "SMB2" : "SMB5");
