@@ -1,0 +1,48 @@
+From: Jean <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom_smbx: enable bark notification for guarded charging
+
+Use the stock SMB5 watchdog configuration, with bark notification
+enabled alongside the charge-disabling bite. The guarded IRQ path
+already schedules a complete battery audit without feeding the watchdog
+itself, so restoring bark notification cannot keep charging alive when
+the worker is stuck.
+
+A bounded OnePlus 8 trial with active input and no timer feeds observed
+bark at 16.24 seconds and the hardware disabled-charge state at 24.45
+seconds. The software safety monitor remained active throughout. Require
+the bark bit during runtime configuration checks as well.
+
+This establishes the tested timer sequence, not zero battery current
+while the input remains connected. Independent input cutoff remains
+necessary.
+
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1069,10 +1069,13 @@
+ 			BITE_WDOG_DISABLE_CHARGING_CFG_BIT | BITE_WDOG_TIMEOUT_MASK);
+ 	if (rc)
+ 		return rc;
+-	/* Only the worker feeds it, after checking the battery and limits. */
++	/* The bark IRQ schedules an audit; it never feeds the timer itself.
++	 * Keep the stock bark enable alongside the independently enforced bite.
++	 */
+ 	return smb_safety_update_bits(chip, WD_CFG,
+ 		WATCHDOG_TRIGGER_AFP_EN_BIT | BARK_WDOG_INT_EN_BIT |
+-		WDOG_TIMER_EN_ON_PLUGIN_BIT, WDOG_TIMER_EN_ON_PLUGIN_BIT);
++		WDOG_TIMER_EN_ON_PLUGIN_BIT,
++		BARK_WDOG_INT_EN_BIT | WDOG_TIMER_EN_ON_PLUGIN_BIT);
+ }
+ 
+ static int smb_safety_check(struct smb_chip *chip)
+@@ -1187,7 +1190,7 @@
+ 	rc = regmap_read(chip->regmap, chip->base + WD_CFG, &reg);
+ 	if (rc)
+ 		return rc;
+-	if (!(reg & WDOG_TIMER_EN_ON_PLUGIN_BIT) || (reg & BARK_WDOG_INT_EN_BIT))
++	if (!(reg & WDOG_TIMER_EN_ON_PLUGIN_BIT) || !(reg & BARK_WDOG_INT_EN_BIT))
+ 		return -EUCLEAN;
+ 	return 0;
+ }
