@@ -1,0 +1,53 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom_smbx: use the fixed PD current contract
+
+The same USB-PD adapter can report DCP at boot and OCP after a cable
+reconnect while retaining its fixed 5 V / 3 A contract. Requiring a DCP
+result then caps input at 500 mA and prevents monitored USB charge holds
+from recovering.
+
+Use the validated fixed PD contract for its current budget independently
+of legacy D+/D- detection. Keep non-PD sources capped at 500 mA. The
+physical-presence, fixed-voltage, source-current, board/request ceilings,
+transition and battery-safety checks still apply.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1120,7 +1120,7 @@
+ 		POWER_SUPPLY_PROP_VOLTAGE_NOW, POWER_SUPPLY_PROP_CURRENT_MAX,
+ 	};
+ 	union power_supply_propval values[ARRAY_SIZE(props)], source_current, online;
+-	unsigned int present, apsd, result, budget;
++	unsigned int present, budget;
+ 	int i, rc;
+ 
+ 	*limit = 0;
+@@ -1148,20 +1148,10 @@
+ 	budget = min_t(unsigned int, budget, values[5].intval);
+ 	if (!smb_source_is_pd(values[1].intval))
+ 		budget = min(budget, 500000U);
+-	if (budget > 500000) {
+-		/* Match the bounded 900 mA trials: complete, pure DCP detection. */
+-		rc = regmap_read(chip->regmap, chip->base + APSD_STATUS, &apsd);
+-		if (rc)
+-			return rc;
+-		rc = regmap_read(chip->regmap, chip->base + APSD_RESULT_STATUS,
+-				 &result);
+-		if (rc)
+-			return rc;
+-		if (!(apsd & APSD_DTC_STATUS_DONE_BIT) ||
+-		    (apsd & QC_CHARGER_BIT) ||
+-		    (result & APSD_RESULT_STATUS_MASK) != DCP_CHARGER_BIT)
+-			budget = 500000;
+-	}
++	/* A fixed PD contract supplies its own current limit. Legacy D+/D-
++	 * detection can change after reconnecting the same PD adapter;
++	 * it must not cap a validated contract at the non-PD fallback.
++	 */
+ 
+ 	/* Reject a capability change observed during the property reads. */
+ 	rc = power_supply_get_property_from_supplier(chip->chg_psy,
