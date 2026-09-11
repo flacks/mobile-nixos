@@ -1,0 +1,45 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom_smbx: restart hysteresis on USB transitions
+
+The charge-enable command and software permission can survive unplugging.
+A fresh connection above the start threshold then resumes an old charging
+cycle instead of waiting for the battery to fall to the start threshold.
+
+Close the old cycle under the policy mutex in the threaded USB interrupt,
+then queue an immediate guarded audit. Record the transition before work
+can coalesce a quick unplug/replug pair. Continuous charging still proceeds
+to the end threshold; the unrestricted 0/100 policy can start immediately.
+Keep APSD status work delayed and leave boards without battery threshold
+control unchanged.
+
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1656,13 +1656,22 @@
+ {
+ 	struct smb_chip *chip = data;
+ 
++	if (chip->battery_psy) {
++		guard(mutex)(&chip->charge_control_lock);
++
++		/* A source transition ends the previous charging cycle, even if
++		 * a quick reconnect happens before the worker observes absence.
++		 * The common policy may start again at the start threshold or
++		 * when charge limiting is disabled. Keep all safety checks there.
++		 */
++		chip->charge_control_inhibited = true;
++		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++	}
++
+ 	power_supply_changed(chip->chg_psy);
+ 
+ 	schedule_delayed_work(&chip->status_change_work,
+ 			      msecs_to_jiffies(1500));
+-	if (chip->battery_psy)
+-		mod_delayed_work(system_wq, &chip->charge_control_work,
+-				 msecs_to_jiffies(1500));
+ 
+ 	return IRQ_HANDLED;
+ }

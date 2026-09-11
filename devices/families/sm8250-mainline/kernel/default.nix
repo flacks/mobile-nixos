@@ -65,6 +65,7 @@ kernelBuilder (
       ./patches/0034-power-supply-qcom-smbx-identify-pmic-safety-cutoffs.patch
       ./patches/0035-power-supply-qcom-smbx-enable-guarded-watchdog-bark.patch
       ./patches/0036-power-supply-qcom-smbx-hold-input-before-first-audit.patch
+      ./patches/0037-power-supply-qcom-smbx-restart-hysteresis-on-usb.patch
     ];
 
     isCompressed = "gz";
