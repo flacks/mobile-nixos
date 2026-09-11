@@ -67,6 +67,9 @@ kernelBuilder (
       ./patches/0036-power-supply-qcom-smbx-hold-input-before-first-audit.patch
       ./patches/0037-power-supply-qcom-smbx-restart-hysteresis-on-usb.patch
       ./patches/0038-arm64-dts-qcom-instantnoodle-limit-pd-input-voltage.patch
+      ./patches/0039-power-supply-qcom-smbx-coordinate-source-current.patch
+      ./patches/0040-dt-bindings-power-supply-qcom-smbx-source-current.patch
+      ./patches/0041-arm64-dts-qcom-instantnoodle-source-current.patch
     ];
 
     isCompressed = "gz";

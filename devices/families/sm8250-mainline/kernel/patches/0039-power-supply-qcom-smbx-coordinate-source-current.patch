@@ -1,0 +1,376 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom_smbx: coordinate guarded source current
+
+Read the Type-C source through the standard supplier interface,
+independently of our own suspended input path. Bound fixed 5 V PD
+input by the advertised current, board ceiling and userspace request;
+retain lower discrete limits for other sources. Recheck capability in
+the safety worker and on supplier notifications, and cut off an old
+budget in the plugin interrupt.
+
+Expose the programmed input limit separately from effective AICL
+current. Keep all battery guards and the existing threshold input
+cutoff. This is source-current integration; USB-powered threshold
+holds remain separate.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -465,6 +465,11 @@
+ 	enum smb_generation gen;
+ 	unsigned int icl_max_ua;
+ 	unsigned int icl_step_ua;
++	/* Supplier capability, board ceiling and userspace request are distinct. */
++	bool source_control;
++	unsigned int input_max_ua;
++	unsigned int input_requested_ua;
++	unsigned int input_programmed_ua;
+ 	u16 icl_status;
+ 	unsigned int usbin_current_scale;
+ 	u8 initial_usb_suspend;
+@@ -522,6 +527,7 @@
+ 	POWER_SUPPLY_PROP_MANUFACTURER,
+ 	POWER_SUPPLY_PROP_MODEL_NAME,
+ 	POWER_SUPPLY_PROP_CURRENT_MAX,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+ 	POWER_SUPPLY_PROP_CURRENT_NOW,
+ 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+ 	POWER_SUPPLY_PROP_STATUS,
+@@ -735,6 +741,9 @@
+ 	struct smb_chip *chip;
+ 
+ 	chip = container_of(work, struct smb_chip, status_change_work.work);
++	/* The guarded worker owns source limits even while input is suspended. */
++	if (chip->source_control)
++		return;
+ 
+ 	smb_get_prop_usb_online(chip, &usb_online);
+ 	if (!usb_online)
+@@ -999,7 +1008,7 @@
+ }
+ 
+ /* Selecting a limit alone leaves SMB5 in APSD's automatic 500 mA mode. */
+-static int smb5_set_current_limit(struct smb_chip *chip, unsigned int val)
++static int smb5_set_current_limit_locked(struct smb_chip *chip, unsigned int val)
+ {
+ 	unsigned int selector, options, override, after_apsd;
+ 	int rc, stop_rc;
+@@ -1036,7 +1045,6 @@
+ 		after_apsd = 0;
+ 	}
+ 
+-	guard(mutex)(&chip->charge_control_lock);
+ 	rc = smb_safety_update_bits(chip, USBIN_CURRENT_LIMIT_CFG,
+ 				    USBIN_CURRENT_LIMIT_MASK, selector);
+ 	if (!rc)
+@@ -1059,6 +1067,119 @@
+ 		if (stop_rc)
+ 			return stop_rc;
+ 	}
++	if (!rc)
++		chip->input_programmed_ua = val;
++	return rc;
++}
++
++static int smb5_set_current_limit(struct smb_chip *chip, unsigned int val)
++{
++	guard(mutex)(&chip->charge_control_lock);
++
++	return smb5_set_current_limit_locked(chip, val);
++}
++
++/* Stay within the discrete modes exercised by the current 5 V policy. */
++static unsigned int smb_source_round_limit(unsigned int limit)
++{
++	if (limit >= 900000)
++		return 900000;
++	if (limit >= 500000)
++		return 500000;
++	if (limit >= 150000)
++		return 150000;
++	if (limit >= 100000)
++		return 100000;
++	return 0;
++}
++
++/* Caller holds charge_control_lock. Never infer presence from our ONLINE. */
++static int smb_source_get_limit(struct smb_chip *chip, unsigned int *limit)
++{
++	static const enum power_supply_property props[] = {
++		POWER_SUPPLY_PROP_ONLINE, POWER_SUPPLY_PROP_USB_TYPE,
++		POWER_SUPPLY_PROP_VOLTAGE_MIN, POWER_SUPPLY_PROP_VOLTAGE_MAX,
++		POWER_SUPPLY_PROP_VOLTAGE_NOW, POWER_SUPPLY_PROP_CURRENT_MAX,
++	};
++	union power_supply_propval values[ARRAY_SIZE(props)], source_current, online;
++	unsigned int present, apsd, result, budget;
++	int i, rc;
++
++	*limit = 0;
++	rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &present);
++	if (rc || !(present & USBIN_PLUGIN_RT_STS_BIT))
++		return rc;
++	for (i = 0; i < ARRAY_SIZE(props); i++) {
++		rc = power_supply_get_property_from_supplier(chip->chg_psy,
++							 props[i], &values[i]);
++		if (rc)
++			return rc;
++	}
++	if (!values[0].intval)
++		return 0;
++	/* Higher voltages and programmable contracts remain unqualified. */
++	if (values[0].intval != 1 ||
++	    (values[1].intval != POWER_SUPPLY_USB_TYPE_C &&
++	     values[1].intval != POWER_SUPPLY_USB_TYPE_PD) ||
++	    values[2].intval != 5000000 || values[3].intval != 5000000 ||
++	    values[4].intval != 5000000 || values[5].intval <= 0 ||
++	    values[5].intval > 3000000)
++		return -ERANGE;
++
++	budget = min(chip->input_max_ua, chip->input_requested_ua);
++	budget = min_t(unsigned int, budget, values[5].intval);
++	if (values[1].intval != POWER_SUPPLY_USB_TYPE_PD)
++		budget = min(budget, 500000U);
++	if (budget > 500000) {
++		/* Match the bounded 900 mA trials: complete, pure DCP detection. */
++		rc = regmap_read(chip->regmap, chip->base + APSD_STATUS, &apsd);
++		if (rc)
++			return rc;
++		rc = regmap_read(chip->regmap, chip->base + APSD_RESULT_STATUS,
++				 &result);
++		if (rc)
++			return rc;
++		if (!(apsd & APSD_DTC_STATUS_DONE_BIT) ||
++		    (apsd & QC_CHARGER_BIT) ||
++		    (result & APSD_RESULT_STATUS_MASK) != DCP_CHARGER_BIT)
++			budget = 500000;
++	}
++
++	/* Reject a capability change observed during the property reads. */
++	rc = power_supply_get_property_from_supplier(chip->chg_psy,
++					POWER_SUPPLY_PROP_CURRENT_MAX, &source_current);
++	if (rc)
++		return rc;
++	rc = power_supply_get_property_from_supplier(chip->chg_psy,
++					POWER_SUPPLY_PROP_ONLINE, &online);
++	if (rc)
++		return rc;
++	if (source_current.intval != values[5].intval || online.intval != values[0].intval)
++		return -EAGAIN;
++	rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &present);
++	if (rc || !(present & USBIN_PLUGIN_RT_STS_BIT))
++		return rc;
++	*limit = smb_source_round_limit(budget);
++	return 0;
++}
++
++static int smb_source_apply_limit(struct smb_chip *chip, unsigned int limit)
++{
++	unsigned int previous = chip->input_programmed_ua;
++	int rc;
++
++	/* A changed source budget ends the old charging cycle. Re-enter only
++	 * through the normal start threshold and complete safety checks.
++	 */
++	if (!limit || limit != chip->input_programmed_ua) {
++		rc = smb_safety_stop(chip);
++		if (rc)
++			return rc;
++	}
++	/* Keep the detached configuration conservative for the next plugin. */
++	rc = smb5_set_current_limit_locked(chip, limit ? limit : 100000);
++	if (!rc && previous != chip->input_programmed_ua)
++		power_supply_changed(chip->chg_psy);
+ 	return rc;
+ }
+ 
+@@ -1249,6 +1370,7 @@
+ 
+ static int smb_charge_control_apply(struct smb_chip *chip)
+ {
++	unsigned int source_limit;
+ 	int rc, stop_rc;
+ 
+ 	guard(mutex)(&chip->charge_control_lock);
+@@ -1265,6 +1387,16 @@
+ 	rc = smb_safety_check(chip);
+ 	if (rc)
+ 		goto unsafe;
++	if (chip->source_control) {
++		rc = smb_source_get_limit(chip, &source_limit);
++		if (rc)
++			goto unsafe;
++		rc = smb_source_apply_limit(chip, source_limit);
++		if (rc)
++			goto unsafe;
++		if (!source_limit)
++			goto healthy;
++	}
+ 	rc = smb_charge_control_apply_policy(chip);
+ 	if (rc)
+ 		goto unsafe;
+@@ -1431,12 +1563,28 @@
+ 	return NOTIFY_OK;
+ }
+ 
++static void smb_external_power_changed(struct power_supply *psy)
++{
++	struct smb_chip *chip = power_supply_get_drvdata(psy);
++
++	guard(mutex)(&chip->charge_control_lock);
++	/* Registration can notify before probe finishes; removal and suspend
++	 * must prevent a supplier notification from resurrecting the worker.
++	 */
++	if (chip->source_control && chip->safety_ready && !chip->safety_stopped)
++		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++}
++
+ static void smb_cleanup_charge_control(void *data)
+ {
+ 	struct smb_chip *chip = data;
+ 	int rc;
+ 
+-	WRITE_ONCE(chip->safety_stopped, true);
++	{
++		guard(mutex)(&chip->charge_control_lock);
++		chip->safety_ready = false;
++		chip->safety_stopped = true;
++	}
+ 	power_supply_unreg_notifier(&chip->psy_nb);
+ 	cancel_delayed_work_sync(&chip->charge_control_work);
+ 	power_supply_unregister_extension(chip->battery_psy,
+@@ -1509,8 +1657,6 @@
+ 	chip->charge_control_start = start;
+ 	chip->charge_control_end = end;
+ 
+-	INIT_DELAYED_WORK(&chip->charge_control_work, smb_charge_control_work);
+-
+ 	rc = power_supply_register_extension(chip->battery_psy,
+ 					     &smb_charge_control_ext,
+ 					     chip->dev, chip);
+@@ -1562,6 +1708,8 @@
+ 			     union power_supply_propval *val)
+ {
+ 	struct smb_chip *chip = power_supply_get_drvdata(psy);
++	unsigned int reg;
++	int rc;
+ 
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_MANUFACTURER:
+@@ -1572,6 +1720,14 @@
+ 		return 0;
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 		return smb_get_current_limit(chip, &val->intval);
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT: {
++		guard(mutex)(&chip->charge_control_lock);
++		rc = regmap_read(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
++				 &reg);
++		if (!rc)
++			val->intval = (reg & USBIN_CURRENT_LIMIT_MASK) * chip->icl_step_ua;
++		return rc;
++	}
+ 	case POWER_SUPPLY_PROP_CURRENT_NOW:
+ 		return smb_get_prop_current_now(chip, &val->intval);
+ 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
+@@ -1610,6 +1766,16 @@
+ 		return regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
+ 					  USBIN_SUSPEND_BIT, !val->intval);
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		if (chip->source_control) {
++			if (val->intval < 100000 || val->intval > chip->input_max_ua)
++				return -EINVAL;
++			{
++				guard(mutex)(&chip->charge_control_lock);
++				chip->input_requested_ua = val->intval;
++			}
++			return smb_charge_control_apply(chip);
++		}
+ 		return smb_set_current_limit(chip, val->intval);
+ 	default:
+ 		dev_err(chip->dev, "No setter for property: %d\n", psp);
+@@ -1623,6 +1789,7 @@
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+ 		return 1;
+ 	default:
+ 		return 0;
+@@ -1655,6 +1822,7 @@
+ static irqreturn_t smb_handle_usb_plugin(int irq, void *data)
+ {
+ 	struct smb_chip *chip = data;
++	int rc;
+ 
+ 	if (chip->battery_psy) {
+ 		guard(mutex)(&chip->charge_control_lock);
+@@ -1665,6 +1833,16 @@
+ 		 * when charge limiting is disabled. Keep all safety checks there.
+ 		 */
+ 		chip->charge_control_inhibited = true;
++		if (chip->source_control) {
++			/* Cut off an old source budget before delayed notifications. */
++			rc = smb_source_apply_limit(chip, 0);
++			if (rc) {
++				chip->safety_fault_latch = -ECOMM;
++				dev_err(chip->dev, "source transition cutoff failed: %d\n", rc);
++			}
++			chip->safety_start_after = jiffies +
++				msecs_to_jiffies(SMB_SAFETY_POLL_MS);
++		}
+ 		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
+ 	}
+ 
+@@ -1723,6 +1901,9 @@
+ 	int float_voltage_uv;
+ 	int rc;
+ 
++	if (chip->source_control && psy->num_supplies != 1)
++		return dev_err_probe(chip->dev, -EINVAL,
++				     "source control requires exactly one supplier\n");
+ 	rc = power_supply_get_battery_info(psy, &batt_info);
+ 	if (rc)
+ 		return dev_err_probe(chip->dev, rc,
+@@ -1882,6 +2063,7 @@
+ 	.get_property = smb_get_property,
+ 	.set_property = smb_set_property,
+ 	.property_is_writeable = smb_property_is_writable,
++	.external_power_changed = smb_external_power_changed,
+ 	.init = smb_power_supply_init,
+ };
+ 
+@@ -2176,6 +2358,7 @@
+ 	chip->dev = &pdev->dev;
+ 	chip->name = pdev->name;
+ 	mutex_init(&chip->charge_control_lock);
++	INIT_DELAYED_WORK(&chip->charge_control_work, smb_charge_control_work);
+ 
+ 	chip->regmap = dev_get_regmap(pdev->dev.parent, NULL);
+ 	if (!chip->regmap)
+@@ -2205,6 +2388,23 @@
+ 	chip->icl_step_ua = match_data->icl_step_ua;
+ 	chip->icl_status = match_data->icl_status;
+ 	chip->usbin_current_scale = match_data->usbin_current_scale;
++	chip->source_control = device_property_present(chip->dev, "power-supplies");
++	chip->input_max_ua = SDP_CURRENT_UA;
++	if (chip->source_control && !chip->safety_enabled)
++		return dev_err_probe(chip->dev, -EINVAL,
++				     "source control requires software charge safety\n");
++	if (device_property_present(chip->dev, "input-current-limit-microamp")) {
++		rc = device_property_read_u32(chip->dev, "input-current-limit-microamp",
++					      &chip->input_max_ua);
++		if (rc)
++			return dev_err_probe(chip->dev, rc, "invalid input current ceiling\n");
++		if (!chip->source_control ||
++		    !chip->input_max_ua ||
++		    smb_source_round_limit(chip->input_max_ua) != chip->input_max_ua)
++			return dev_err_probe(chip->dev, -EINVAL,
++					     "input ceiling requires a supplier and a supported discrete limit\n");
++	}
++	chip->input_requested_ua = chip->input_max_ua;
+ 
+ 	if (chip->safety_enabled) {
+ 		rc = smb_safety_stop(chip);

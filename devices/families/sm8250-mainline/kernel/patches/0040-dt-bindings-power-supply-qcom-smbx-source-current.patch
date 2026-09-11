@@ -1,0 +1,47 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] dt-bindings: power: supply: qcom-smbx: describe source current limits
+
+Describe the single Type-C supplier and discrete board input-current
+ceiling for guarded SMB5 charging. Require the existing software
+safety monitor and keep the battery current limit independent of USB
+input capability.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+--- a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
++++ b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+@@ -45,6 +45,21 @@
+ 
+   monitored-battery: true
+ 
++  power-supplies:
++    maxItems: 1
++    description: |
++      Type-C source supply providing the current budget and fixed 5 V contract.
++      Requires software charge safety. Missing or invalid capability keeps
++      input suspended; legacy source detection cannot override this budget.
++
++  input-current-limit-microamp:
++    enum: [100000, 150000, 500000, 900000]
++    default: 500000
++    description: |
++      Board ceiling for USB input, further limited by the source capability
++      and userspace request. Battery charging current is a separate limit.
++      Only fixed 5 V PD with complete DCP detection can exceed 500 mA.
++
+   qcom,fuel-gauge:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description:
+@@ -91,6 +106,10 @@
+ additionalProperties: false
+ 
+ dependentRequired:
++  power-supplies:
++    - qcom,software-charge-safety
++  input-current-limit-microamp:
++    - power-supplies
+   qcom,software-charge-safety:
+     - qcom,fuel-gauge
+     - monitored-battery
