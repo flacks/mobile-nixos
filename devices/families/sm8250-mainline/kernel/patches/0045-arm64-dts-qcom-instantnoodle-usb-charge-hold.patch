@@ -1,0 +1,21 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: enable monitored USB charge holds
+
+Allow the guarded charger to retain USB system power during a battery
+threshold hold. Keep the existing 75/80 thresholds, fixed 5 V source
+restriction and separate 500 mA battery charging limit.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -1429,6 +1429,7 @@
+ 			qcom,software-charge-safety;
+ 			power-supplies = <&pm8150b_typec>;
+ 			input-current-limit-microamp = <900000>;
++			qcom,usb-powered-charge-hold;
+ 			qcom,charge-control-start-threshold = <75>;
+ 			qcom,charge-control-end-threshold = <80>;
+ 		};

@@ -1,0 +1,183 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom_smbx: monitor USB-powered charge holds
+
+Keep system power available during a threshold hold on boards opting
+into the guarded 900 mA fixed 5 V source path. Verify main charging is
+disabled, cut input for a fresh current interval, then reopen only USB
+input. Recheck source capability, battery limits and current on every
+monitor pass.
+
+Positive measured battery current falls back to input-off holding
+until the next charge cycle. Source changes, faults, manual cutoff and
+suspend require fresh admission. Lowering the end threshold first
+discharges to the new target. Other source budgets keep the existing
+input-off policy.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -467,6 +467,10 @@
+ 	unsigned int icl_step_ua;
+ 	/* Supplier capability, board ceiling and userspace request are distinct. */
+ 	bool source_control;
++	bool usb_hold_enabled;
++	bool usb_hold_armed;
++	bool usb_hold_blocked;
++	unsigned long usb_hold_after;
+ 	unsigned int input_max_ua;
+ 	unsigned int input_requested_ua;
+ 	unsigned int input_programmed_ua;
+@@ -1186,6 +1190,7 @@
+ 	 * through the normal start threshold and complete safety checks.
+ 	 */
+ 	if (!limit || limit != chip->input_programmed_ua) {
++		chip->usb_hold_armed = false;
+ 		rc = smb_safety_stop(chip);
+ 		if (rc)
+ 			return rc;
+@@ -1382,9 +1387,64 @@
+ 	return 0;
+ }
+ 
++/* Caller holds charge_control_lock; main charging has been verified off. */
++static int smb_usb_hold_check(struct smb_chip *chip, unsigned int source_limit,
++			      bool *allow)
++{
++	union power_supply_propval value;
++	int rc;
++
++	*allow = false;
++	/* Only the fixed 5 V, discrete 900 mA source path is qualified. */
++	if (!chip->usb_hold_enabled || !chip->source_control || source_limit != 900000) {
++		chip->usb_hold_armed = false;
++		return 0;
++	}
++	if (chip->usb_hold_blocked)
++		return 0;
++	rc = power_supply_get_property(chip->battery_psy,
++				       POWER_SUPPLY_PROP_CAPACITY, &value);
++	if (rc)
++		return rc;
++	if (value.intval < 0 || value.intval > 100)
++		return -ERANGE;
++	/* A newly lowered target needs discharge before system-power holding. */
++	if (value.intval > chip->charge_control_end) {
++		chip->usb_hold_armed = false;
++		return 0;
++	}
++	if (!chip->usb_hold_armed) {
++		/* Discard the current average inherited from active charging. */
++		chip->usb_hold_after = jiffies + msecs_to_jiffies(SMB_SAFETY_POLL_MS);
++		chip->usb_hold_armed = true;
++		return 0;
++	}
++	if (time_before(jiffies, chip->usb_hold_after))
++		return 0;
++	rc = power_supply_get_property(chip->battery_psy,
++				       POWER_SUPPLY_PROP_CURRENT_NOW, &value);
++	if (rc)
++		return rc;
++	if (value.intval > 0) {
++		/*
++		 * Preserve input-off policy for the rest of this cycle if
++		 * disabling the main charger does not stop battery input.
++		 */
++		chip->usb_hold_blocked = true;
++		chip->usb_hold_armed = false;
++		dev_warn(chip->dev,
++			 "USB charge hold: measured %d uA; suspending input until the next charge cycle\n",
++			 value.intval);
++		return 0;
++	}
++	*allow = true;
++	return 0;
++}
++
+ static int smb_charge_control_apply(struct smb_chip *chip)
+ {
+-	unsigned int source_limit;
++	unsigned int source_limit = 0;
++	bool allow_hold;
+ 	int rc, stop_rc;
+ 
+ 	guard(mutex)(&chip->charge_control_lock);
+@@ -1395,8 +1455,10 @@
+ 	 * Notifications and userspace resume requests cannot shorten this hold.
+ 	 */
+ 	if (!chip->safety_ready || chip->safety_stopped || chip->safety_user_suspend ||
+-	    time_before(jiffies, chip->safety_start_after))
++	    time_before(jiffies, chip->safety_start_after)) {
++		chip->usb_hold_armed = false;
+ 		return smb_safety_stop(chip);
++	}
+ 
+ 	rc = smb_safety_check(chip);
+ 	if (rc)
+@@ -1414,16 +1476,20 @@
+ 	rc = smb_charge_control_apply_policy(chip);
+ 	if (rc)
+ 		goto unsafe;
+-	/*
+-	 * Main charge disable alone does not establish zero battery current.
+-	 * Guarded boards stop the input path until the start threshold permits
+-	 * charging again. The worker keeps polling while input is inhibited.
+-	 */
+ 	if (chip->charge_control_inhibited) {
+-		rc = smb_safety_stop(chip);
++		rc = smb_usb_hold_check(chip, source_limit, &allow_hold);
+ 		if (rc)
+ 			goto unsafe;
+-		goto healthy;
++		if (!allow_hold) {
++			rc = smb_safety_stop(chip);
++			if (rc)
++				goto unsafe;
++			goto healthy;
++		}
++	} else {
++		/* Natural restart or disabling thresholds begins a new cycle. */
++		chip->usb_hold_armed = false;
++		chip->usb_hold_blocked = false;
+ 	}
+ 	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
+ 			  BARK_BITE_WDOG_PET_BIT);
+@@ -1443,6 +1509,7 @@
+ 	return 0;
+ 
+ unsafe:
++	chip->usb_hold_armed = false;
+ 	stop_rc = smb_safety_stop(chip);
+ 	if (chip->safety_error != rc || stop_rc)
+ 		dev_err_ratelimited(chip->dev,
+@@ -1598,6 +1665,7 @@
+ 		guard(mutex)(&chip->charge_control_lock);
+ 		chip->safety_ready = false;
+ 		chip->safety_stopped = true;
++		chip->usb_hold_armed = false;
+ 	}
+ 	power_supply_unreg_notifier(&chip->psy_nb);
+ 	cancel_delayed_work_sync(&chip->charge_control_work);
+@@ -2419,6 +2487,12 @@
+ 					     "input ceiling requires a supplier and a supported discrete limit\n");
+ 	}
+ 	chip->input_requested_ua = chip->input_max_ua;
++	chip->usb_hold_enabled =
++		device_property_read_bool(chip->dev, "qcom,usb-powered-charge-hold");
++	if (chip->usb_hold_enabled &&
++	    (!chip->source_control || chip->input_max_ua != 900000))
++		return dev_err_probe(chip->dev, -EINVAL,
++				     "USB charge hold requires a supplier and the 900 mA board limit\n");
+ 
+ 	if (chip->safety_enabled) {
+ 		rc = smb_safety_stop(chip);
+@@ -2571,6 +2645,7 @@
+ 	{
+ 		guard(mutex)(&chip->charge_control_lock);
+ 		chip->safety_stopped = true;
++		chip->usb_hold_armed = false;
+ 	}
+ 	cancel_delayed_work_sync(&chip->charge_control_work);
+ 	{
