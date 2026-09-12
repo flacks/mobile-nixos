@@ -1,0 +1,177 @@
+Subject: [PATCH] power: supply: qcom_smbx: latch missed armed watchdog deadlines
+
+A monitor returning after watchdog expiry can currently refresh the timer
+and reopen USB input without distinguishing that recovery from an ordinary
+poll. With selective AFP, expiry can leave the power path impaired until
+physical source removal.
+
+Use the configured 16-second bark interval as the software deadline for
+AFP-protected monitoring. Latch an elapsed deadline, inhibit both paths,
+and retain the fault until actual source absence is observed. Intentional
+unarmed holds and suspend do not expire. A late manual stop or suspend
+must record the timeout before disarming so it cannot erase the fault.
+
+Credit each feed from before its register write and retain the old armed
+deadline until that write returns. Check again after potentially slow
+audits, source programming, arm and input-release transactions. A late
+successful I/O completion must not silently reset the timeout history.
+
+The real C tests cover deadline boundaries, physical source clearing,
+manual and suspend bypasses, delayed I/O, retained cutoff protection,
+jiffies wrap and the existing default-off and opt-in AFP policies.
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -361,6 +361,9 @@
+ #define P_PATH_USE_DCIN_BIT				BIT(3)
+ #define P_PATH_POWER_PATH_MASK				GENMASK(2, 1)
+ #define P_PATH_VALID_INPUT_POWER_SOURCE_STS_BIT		BIT(0)
++
++/* Stop at bark rather than trying to recover inside the bite interval. */
++#define SMB_SAFETY_WATCHDOG_DEADLINE_MS			16000
+ 
+ #define BARK_BITE_WDOG_PET				0x643
+ #define BARK_BITE_WDOG_PET_BIT				BIT(0)
+@@ -474,6 +477,8 @@
+ 	bool source_control;
+ 	bool safety_afp_enabled;
+ 	bool safety_afp_armed;
++	bool safety_feed_valid;
++	unsigned long safety_feed_deadline;
+ 	bool usb_hold_enabled;
+ 	bool usb_hold_armed;
+ 	bool usb_hold_blocked;
+@@ -1005,6 +1010,48 @@
+ 	return (actual & mask) == value ? 0 : -EIO;
+ }
+ 
++/* Caller holds charge_control_lock. Source removal clears this latch. */
++static int smb_safety_watchdog_check(struct smb_chip *chip)
++{
++	if (chip->safety_fault_latch)
++		return chip->safety_fault_latch;
++	if (chip->safety_afp_enabled && chip->safety_afp_armed &&
++	    chip->safety_feed_valid &&
++	    time_after_eq(jiffies, chip->safety_feed_deadline)) {
++		chip->safety_fault_latch = -ETIMEDOUT;
++		dev_err(chip->dev, "battery safety: armed watchdog deadline missed; reconnect source\n");
++		return -ETIMEDOUT;
++	}
++	return 0;
++}
++
++static int smb_safety_watchdog_feed(struct smb_chip *chip)
++{
++	unsigned long deadline;
++	int rc;
++
++	rc = smb_safety_watchdog_check(chip);
++	if (rc)
++		return rc;
++	/* Credit time before the write; a slow transaction cannot extend it. */
++	deadline = jiffies + msecs_to_jiffies(SMB_SAFETY_WATCHDOG_DEADLINE_MS);
++	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
++			  BARK_BITE_WDOG_PET_BIT);
++	if (rc)
++		return rc;
++	/* Keep the previous armed deadline until the write has returned. */
++	rc = smb_safety_watchdog_check(chip);
++	if (rc)
++		return rc;
++	if (chip->safety_afp_enabled && time_after_eq(jiffies, deadline)) {
++		chip->safety_fault_latch = -ETIMEDOUT;
++		return -ETIMEDOUT;
++	}
++	chip->safety_feed_deadline = deadline;
++	chip->safety_feed_valid = true;
++	return 0;
++}
++
+ /* Caller holds charge_control_lock, or owns the not-yet-registered device. */
+ static int smb_safety_afp_set(struct smb_chip *chip, bool armed)
+ {
+@@ -1012,6 +1059,11 @@
+ 
+ 	if (!chip->safety_afp_enabled)
+ 		return 0;
++	/* A deliberate stop must not erase an already missed armed deadline.
++	 * Still perform the verified disarm even when a fault is latched.
++	 */
++	if (!armed)
++		smb_safety_watchdog_check(chip);
+ 	rc = smb_safety_update_bits(chip, WD_CFG, WATCHDOG_TRIGGER_AFP_EN_BIT,
+ 				    armed ? WATCHDOG_TRIGGER_AFP_EN_BIT : 0);
+ 	if (rc)
+@@ -1019,8 +1071,13 @@
+ 	if (chip->safety_afp_armed != armed)
+ 		dev_info(chip->dev, "battery safety: watchdog AFP %s\n",
+ 			 armed ? "armed" : "disarmed");
++	/* Account for time spent waiting for the disarm transaction, too. */
++	if (!armed)
++		smb_safety_watchdog_check(chip);
+ 	chip->safety_afp_armed = armed;
+-	return 0;
++	if (!armed)
++		chip->safety_feed_valid = false;
++	return armed ? smb_safety_watchdog_check(chip) : 0;
+ }
+ 
+ /* Try both independent controls even if one transaction fails. */
+@@ -1252,10 +1309,13 @@
+ 	rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &reg);
+ 	if (rc)
+ 		return rc;
+-	if (!(reg & USBIN_PLUGIN_RT_STS_BIT))
++	if (!(reg & USBIN_PLUGIN_RT_STS_BIT)) {
+ 		chip->safety_fault_latch = 0;
+-	if (chip->safety_fault_latch)
+-		return chip->safety_fault_latch;
++		chip->safety_feed_valid = false;
++	}
++	rc = smb_safety_watchdog_check(chip);
++	if (rc)
++		return rc;
+ 
+ 	rc = power_supply_get_property(chip->battery_psy,
+ 				       POWER_SUPPLY_PROP_PRESENT, &value);
+@@ -1357,7 +1417,7 @@
+ 	if (chip->safety_afp_enabled &&
+ 	    !!(reg & WATCHDOG_TRIGGER_AFP_EN_BIT) != chip->safety_afp_armed)
+ 		return -EUCLEAN;
+-	return 0;
++	return smb_safety_watchdog_check(chip);
+ }
+ 
+ /* Caller holds charge_control_lock, after the independent safety check. */
+@@ -1491,6 +1551,9 @@
+ 		if (rc)
+ 			goto unsafe;
+ 		rc = smb_source_apply_limit(chip, source_limit);
++		if (rc)
++			goto unsafe;
++		rc = smb_safety_watchdog_check(chip);
+ 		if (rc)
+ 			goto unsafe;
+ 		if (!source_limit)
+@@ -1514,8 +1577,7 @@
+ 		chip->usb_hold_armed = false;
+ 		chip->usb_hold_blocked = false;
+ 	}
+-	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
+-			  BARK_BITE_WDOG_PET_BIT);
++	rc = smb_safety_watchdog_feed(chip);
+ 	if (rc)
+ 		goto unsafe;
+ 	/* Refresh the deadline before arming. Input stays held until the AFP
+@@ -1531,6 +1593,9 @@
+ 		chip->safety_input_held = false;
+ 		power_supply_changed(chip->chg_psy);
+ 	}
++	rc = smb_safety_watchdog_check(chip);
++	if (rc)
++		goto unsafe;
+ healthy:
+ 	if (chip->safety_error)
+ 		dev_info(chip->dev, "battery safety recovered; charge thresholds still apply\n");

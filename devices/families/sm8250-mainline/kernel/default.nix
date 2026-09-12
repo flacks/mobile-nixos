@@ -76,6 +76,7 @@ kernelBuilder (
       ./patches/0045-arm64-dts-qcom-instantnoodle-usb-charge-hold.patch
       ./patches/0046-power-supply-qcom-smbx-use-fixed-pd-current.patch
       ./patches/0047-power-supply-qcom-smbx-selectively-arm-watchdog-afp.patch
+      ./patches/0048-power-supply-qcom-smbx-latch-missed-watchdog-deadlines.patch
     ];
 
     isCompressed = "gz";
