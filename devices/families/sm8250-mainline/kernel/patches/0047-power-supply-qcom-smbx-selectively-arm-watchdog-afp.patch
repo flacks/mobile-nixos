@@ -1,0 +1,116 @@
+Subject: [PATCH] power: supply: qcom_smbx: selectively arm watchdog AFP
+
+Make watchdog AFP an opt-in policy for monitored SMB5 source control.
+Refresh the watchdog and verify AFP arming before releasing USB input.
+Clear AFP only after both input and main charging cutoffs are verified;
+a failed cutoff therefore retains watchdog protection. Treat unexpected
+AFP state changes and failed arm/disarm readbacks as errors.
+
+Normal input-off holds and suspend deliberately stop watchdog feeds.
+Keeping AFP armed there can disrupt USB system power until a physical
+reconnect. Default the new watchdog_afp module parameter to false while
+physical suspend and independent fault recovery are being qualified.
+
+The default-off and opt-in policies pass host fault tests. A bounded
+OnePlus 8 trial passed USB holding, a 35-second stopped interval with AFP
+disarmed, and resumed holding, followed by original-driver restoration.
+This does not qualify electrical isolation or all recovery paths.
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -26,6 +26,11 @@
+ #include <linux/regmap.h>
+ #include <linux/types.h>
+ #include <linux/workqueue.h>
++
++/* Opt-in while normal cutoff and recovery behavior are being qualified. */
++static bool watchdog_afp;
++module_param(watchdog_afp, bool, 0400);
++MODULE_PARM_DESC(watchdog_afp, "Arm watchdog AFP only during monitored USB input");
+ 
+ enum smb_generation {
+ 	SMB2,
+@@ -467,6 +472,8 @@
+ 	unsigned int icl_step_ua;
+ 	/* Supplier capability, board ceiling and userspace request are distinct. */
+ 	bool source_control;
++	bool safety_afp_enabled;
++	bool safety_afp_armed;
+ 	bool usb_hold_enabled;
+ 	bool usb_hold_armed;
+ 	bool usb_hold_blocked;
+@@ -998,6 +1005,24 @@
+ 	return (actual & mask) == value ? 0 : -EIO;
+ }
+ 
++/* Caller holds charge_control_lock, or owns the not-yet-registered device. */
++static int smb_safety_afp_set(struct smb_chip *chip, bool armed)
++{
++	int rc;
++
++	if (!chip->safety_afp_enabled)
++		return 0;
++	rc = smb_safety_update_bits(chip, WD_CFG, WATCHDOG_TRIGGER_AFP_EN_BIT,
++				    armed ? WATCHDOG_TRIGGER_AFP_EN_BIT : 0);
++	if (rc)
++		return rc;
++	if (chip->safety_afp_armed != armed)
++		dev_info(chip->dev, "battery safety: watchdog AFP %s\n",
++			 armed ? "armed" : "disarmed");
++	chip->safety_afp_armed = armed;
++	return 0;
++}
++
+ /* Try both independent controls even if one transaction fails. */
+ static int smb_safety_stop(struct smb_chip *chip)
+ {
+@@ -1008,7 +1033,12 @@
+ 	input_rc = smb_safety_update_bits(chip, USBIN_CMD_IL,
+ 					 USBIN_SUSPEND_BIT, USBIN_SUSPEND_BIT);
+ 	charge_rc = smb_set_charging_enabled(chip, false, NULL);
+-	return input_rc ? input_rc : charge_rc;
++	if (input_rc || charge_rc)
++		return input_rc ? input_rc : charge_rc;
++	/* Do not remove watchdog protection from an unverified cutoff. Normal
++	 * holds and suspend stop feeding, so disarm only after both readbacks.
++	 */
++	return smb_safety_afp_set(chip, false);
+ }
+ 
+ /* Selecting a limit alone leaves SMB5 in APSD's automatic 500 mA mode. */
+@@ -1324,6 +1354,9 @@
+ 		return rc;
+ 	if (!(reg & WDOG_TIMER_EN_ON_PLUGIN_BIT) || !(reg & BARK_WDOG_INT_EN_BIT))
+ 		return -EUCLEAN;
++	if (chip->safety_afp_enabled &&
++	    !!(reg & WATCHDOG_TRIGGER_AFP_EN_BIT) != chip->safety_afp_armed)
++		return -EUCLEAN;
+ 	return 0;
+ }
+ 
+@@ -1483,6 +1516,12 @@
+ 	}
+ 	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
+ 			  BARK_BITE_WDOG_PET_BIT);
++	if (rc)
++		goto unsafe;
++	/* Refresh the deadline before arming. Input stays held until the AFP
++	 * enable readback succeeds; every later audit rechecks the enable bit.
++	 */
++	rc = smb_safety_afp_set(chip, true);
+ 	if (rc)
+ 		goto unsafe;
+ 	if (chip->safety_input_held) {
+@@ -2476,6 +2515,10 @@
+ 			return dev_err_probe(chip->dev, -EINVAL,
+ 					     "input ceiling requires a supplier and a supported discrete limit\n");
+ 	}
++	if (watchdog_afp && (!chip->safety_enabled || !chip->source_control))
++		return dev_err_probe(chip->dev, -EINVAL,
++				     "watchdog AFP requires monitored SMB5 source control\n");
++	chip->safety_afp_enabled = watchdog_afp;
+ 	chip->input_requested_ua = chip->input_max_ua;
+ 	chip->usb_hold_enabled =
+ 		device_property_read_bool(chip->dev, "qcom,usb-powered-charge-hold");
