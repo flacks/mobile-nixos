@@ -1,0 +1,29 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] dt-bindings: pinctrl: qcom,sm8250: allow GPIO hogs
+
+The shared Qualcomm TLMM GPIO driver supports GPIO hogs. Permit hog nodes
+in the SM8250 binding using the same node-name and required-property rule
+as the existing SDM845 and IPQ4019 bindings. The common GPIO hog schema
+checks their GPIO specifiers and direction properties.
+
+This allows boards to describe lines that must remain in a fixed state
+from GPIO-controller initialization, including normal charging switches
+on the OnePlus 8.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/Documentation/devicetree/bindings/pinctrl/qcom,sm8250-pinctrl.yaml b/Documentation/devicetree/bindings/pinctrl/qcom,sm8250-pinctrl.yaml
+--- a/Documentation/devicetree/bindings/pinctrl/qcom,sm8250-pinctrl.yaml
++++ b/Documentation/devicetree/bindings/pinctrl/qcom,sm8250-pinctrl.yaml
+@@ -43,6 +43,11 @@
+           "-pins$":
+             $ref: "#/$defs/qcom-sm8250-tlmm-state"
+         additionalProperties: false
++
++  "-hog(-[0-9]+)?$":
++    type: object
++    required:
++      - gpio-hog
+ 
+ $defs:
+   qcom-sm8250-tlmm-state:

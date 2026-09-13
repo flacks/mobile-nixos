@@ -1,0 +1,37 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: own normal charging switches
+
+The OnePlus stock driver requests TLMM GPIO50 and GPIO82 as outputs low
+before enabling its fast-charge protocol. Its normal-mode and watchdog
+fallback paths also drive both switch lines low. Without that driver the
+lines remain unclaimed inputs, relying on inherited pull-downs.
+
+Keep the two switches in the stock normal-mode state using GPIO hogs on
+this OnePlus 8 board. This establishes Linux ownership during TLMM probe;
+it does not implement the MCU protocol or establish that these switches
+isolate every battery power path. Leave the distinct MCU reset line alone.
+
+Source: OnePlusOSS/android_kernel_oneplus_sm8250 at
+cad09e061ef6cf689a4a1e54d27562e0f042236a, kona-oem.dtsi and
+oneplus_fastchg.c (request_dash_gpios and usb_sw_gpio_set).
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -1279,6 +1279,14 @@
+ };
+ 
+ &tlmm {
+ 	gpio-reserved-ranges = <28 4>, <40 4>;
+ 
++	/* Stock normal mode drives both fast-charge USB switches low. */
++	normal-charge-switch-hog {
++		gpio-hog;
++		gpios = <50 GPIO_ACTIVE_HIGH>, <82 GPIO_ACTIVE_HIGH>;
++		output-low;
++		line-name = "normal-charge-switch";
++	};
++
+ 	bt_en_state: bt-default-state {
