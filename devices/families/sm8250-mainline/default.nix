@@ -14,10 +14,20 @@ let
       }
     else
       pkgs.mobile-nixos.kernel-builder;
-  kernelPackage = pkgs.callPackage ./kernel {
-    dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
-    inherit kernelBuilder useCcache;
-  };
+  kernelPackage =
+    (pkgs.callPackage ./kernel {
+      dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
+      inherit kernelBuilder useCcache;
+    }).overrideAttrs
+      (old: {
+        # Configuration can require this capability before emitting the
+        # experimental parameter. Passthru does not alter the kernel build.
+        passthru = (old.passthru or { }) // {
+          features = (old.passthru.features or { }) // {
+            qcomSmbxChargeBalance = true;
+          };
+        };
+      });
   saharaLoader = pkgs.stdenv.mkDerivation {
     pname = "mhi-sahara-manifest-loader";
     version = "1";
