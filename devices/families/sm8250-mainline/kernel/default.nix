@@ -85,6 +85,7 @@ kernelBuilder (
       # Upstream 7c87ef27: let USB probe before its optional power supply.
       # A separate source-aware USB current budget still needs integration.
       ./patches/0054-usb-dwc3-discover-power-supply-asynchronously.patch
+      ./patches/0055-arm64-dts-qcom-sm8250-flatten-primary-usb.patch
     ];
 
     isCompressed = "gz";
