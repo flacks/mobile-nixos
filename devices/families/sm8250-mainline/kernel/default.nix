@@ -82,6 +82,9 @@ kernelBuilder (
       ./patches/0051-power-supply-qcom-smbx-admit-default-current-sources.patch
       ./patches/0052-power-supply-qcom-smbx-use-typec-and-bc12-budgets.patch
       ./patches/0053-power-supply-qcom-smbx-account-usb-hold-charge.patch
+      # Upstream 7c87ef27: let USB probe before its optional power supply.
+      # A separate source-aware USB current budget still needs integration.
+      ./patches/0054-usb-dwc3-discover-power-supply-asynchronously.patch
     ];
 
     isCompressed = "gz";
