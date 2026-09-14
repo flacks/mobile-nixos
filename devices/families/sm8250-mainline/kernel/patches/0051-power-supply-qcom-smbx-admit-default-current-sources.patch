@@ -1,0 +1,217 @@
+Subject: [PATCH] power: supply: qcom-smbx: admit detected default-current sources
+
+TCPM reports zero current for default Rp when the TCPC has no current-limit
+callback. The guarded charger rejected this ordinary USB case, suspending
+input even with a depleted battery. Use completed BC1.2 detection only for
+non-PD fixed 5 V default-current sources. Keep SDP at 100 mA until the PMIC
+reports enumeration; recognized CDP/DCP/OCP and enumerated SDP are capped
+at 500 mA. Unknown detection and malformed PD contracts remain rejected.
+
+Recheck every supplier field and the legacy budget before admitting input.
+Allow guarded system-power holding at lower valid budgets so the battery
+can assist a limited source. Keep the current-sign guard, thermal/voltage
+cutoffs and AFP/deadline protections. Add the failing stage to cutoff logs.
+
+Host actual-source regression: 524 checks. Physical legacy-source charging
+and lower-budget holding on this candidate remain to qualify on Chimera.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1198,6 +1198,39 @@
+ 	}
+ }
+ 
++/* TCPM reports zero for default Rp when the TCPC has no BC1.2 callback.
++ * Use the charger's completed detection, independently of our input cutoff.
++ * Do not use this fallback for a PD contract with an invalid current limit.
++ */
++static int smb_source_default_limit(struct smb_chip *chip, unsigned int *limit)
++{
++	unsigned int status, result;
++	int rc;
++
++	rc = regmap_read(chip->regmap, chip->base + APSD_STATUS, &status);
++	if (rc)
++		return rc;
++	if (!(status & APSD_DTC_STATUS_DONE_BIT))
++		return -EAGAIN;
++	rc = regmap_read(chip->regmap, chip->base + APSD_RESULT_STATUS, &result);
++	if (rc)
++		return rc;
++	switch (result & APSD_RESULT_STATUS_MASK) {
++	case SDP_CHARGER_BIT:
++		/* Stay at one USB 2.0 unit load until enumeration is observed. */
++		*limit = status & ENUMERATION_DONE_BIT ? 500000 : 100000;
++		return 0;
++	case CDP_CHARGER_BIT:
++	case DCP_CHARGER_BIT:
++	case OCP_CHARGER_BIT:
++		/* Normal charging only; proprietary fast charging is not enabled. */
++		*limit = 500000;
++		return 0;
++	default:
++		return -ERANGE;
++	}
++}
++
+ /* Caller holds charge_control_lock. Never infer presence from our ONLINE. */
+ static int smb_source_get_limit(struct smb_chip *chip, unsigned int *limit)
+ {
+@@ -1206,8 +1239,9 @@
+ 		POWER_SUPPLY_PROP_VOLTAGE_MIN, POWER_SUPPLY_PROP_VOLTAGE_MAX,
+ 		POWER_SUPPLY_PROP_VOLTAGE_NOW, POWER_SUPPLY_PROP_CURRENT_MAX,
+ 	};
+-	union power_supply_propval values[ARRAY_SIZE(props)], source_current, online;
+-	unsigned int present, budget;
++	union power_supply_propval values[ARRAY_SIZE(props)], check;
++	unsigned int present, budget, available, legacy_check;
++	bool legacy;
+ 	int i, rc;
+ 
+ 	*limit = 0;
+@@ -1227,12 +1261,21 @@
+ 	    (values[1].intval != POWER_SUPPLY_USB_TYPE_C &&
+ 	     !smb_source_is_pd(values[1].intval)) ||
+ 	    values[2].intval != 5000000 || values[3].intval != 5000000 ||
+-	    values[4].intval != 5000000 || values[5].intval <= 0 ||
++	    values[4].intval != 5000000 || values[5].intval < 0 ||
+ 	    values[5].intval > 3000000)
+ 		return -ERANGE;
+ 
++	legacy = values[1].intval == POWER_SUPPLY_USB_TYPE_C && !values[5].intval;
++	available = values[5].intval;
++	if (legacy) {
++		rc = smb_source_default_limit(chip, &available);
++		if (rc)
++			return rc;
++	} else if (!available) {
++		return -ERANGE;
++	}
+ 	budget = min(chip->input_max_ua, chip->input_requested_ua);
+-	budget = min_t(unsigned int, budget, values[5].intval);
++	budget = min(budget, available);
+ 	if (!smb_source_is_pd(values[1].intval))
+ 		budget = min(budget, 500000U);
+ 	/* A fixed PD contract supplies its own current limit. Legacy D+/D-
+@@ -1240,17 +1283,22 @@
+ 	 * it must not cap a validated contract at the non-PD fallback.
+ 	 */
+ 
+-	/* Reject a capability change observed during the property reads. */
+-	rc = power_supply_get_property_from_supplier(chip->chg_psy,
+-					POWER_SUPPLY_PROP_CURRENT_MAX, &source_current);
+-	if (rc)
+-		return rc;
+-	rc = power_supply_get_property_from_supplier(chip->chg_psy,
+-					POWER_SUPPLY_PROP_ONLINE, &online);
+-	if (rc)
+-		return rc;
+-	if (source_current.intval != values[5].intval || online.intval != values[0].intval)
+-		return -EAGAIN;
++	/* Reject any observed contract change, including voltage and USB type. */
++	for (i = 0; i < ARRAY_SIZE(props); i++) {
++		rc = power_supply_get_property_from_supplier(chip->chg_psy,
++							 props[i], &check);
++		if (rc)
++			return rc;
++		if (check.intval != values[i].intval)
++			return -EAGAIN;
++	}
++	if (legacy) {
++		rc = smb_source_default_limit(chip, &legacy_check);
++		if (rc)
++			return rc;
++		if (legacy_check != available)
++			return -EAGAIN;
++	}
+ 	rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &present);
+ 	if (rc || !(present & USBIN_PLUGIN_RT_STS_BIT))
+ 		return rc;
+@@ -1478,8 +1526,10 @@
+ 	int rc;
+ 
+ 	*allow = false;
+-	/* Only the fixed 5 V, discrete 900 mA source path is qualified. */
+-	if (!chip->usb_hold_enabled || !chip->source_control || source_limit != 900000) {
++	/* A limited source can still contribute while the battery assists.
++	 * Source admission and the main-charge cutoff remain prerequisites.
++	 */
++	if (!chip->usb_hold_enabled || !chip->source_control || !source_limit) {
+ 		chip->usb_hold_armed = false;
+ 		return 0;
+ 	}
+@@ -1527,6 +1577,7 @@
+ static int smb_charge_control_apply(struct smb_chip *chip)
+ {
+ 	unsigned int source_limit = 0;
++	const char *stage = "battery audit";
+ 	bool allow_hold;
+ 	int rc, stop_rc;
+ 
+@@ -1547,22 +1598,27 @@
+ 	if (rc)
+ 		goto unsafe;
+ 	if (chip->source_control) {
++		stage = "source admission";
+ 		rc = smb_source_get_limit(chip, &source_limit);
+ 		if (rc)
+ 			goto unsafe;
++		stage = "source limit";
+ 		rc = smb_source_apply_limit(chip, source_limit);
+ 		if (rc)
+ 			goto unsafe;
++		stage = "watchdog deadline";
+ 		rc = smb_safety_watchdog_check(chip);
+ 		if (rc)
+ 			goto unsafe;
+ 		if (!source_limit)
+ 			goto healthy;
+ 	}
++	stage = "charge threshold";
+ 	rc = smb_charge_control_apply_policy(chip);
+ 	if (rc)
+ 		goto unsafe;
+ 	if (chip->charge_control_inhibited) {
++		stage = "USB holding";
+ 		rc = smb_usb_hold_check(chip, source_limit, &allow_hold);
+ 		if (rc)
+ 			goto unsafe;
+@@ -1577,22 +1633,26 @@
+ 		chip->usb_hold_armed = false;
+ 		chip->usb_hold_blocked = false;
+ 	}
++	stage = "watchdog feed";
+ 	rc = smb_safety_watchdog_feed(chip);
+ 	if (rc)
+ 		goto unsafe;
+ 	/* Refresh the deadline before arming. Input stays held until the AFP
+ 	 * enable readback succeeds; every later audit rechecks the enable bit.
+ 	 */
++	stage = "watchdog AFP";
+ 	rc = smb_safety_afp_set(chip, true);
+ 	if (rc)
+ 		goto unsafe;
+ 	if (chip->safety_input_held) {
++		stage = "USB input release";
+ 		rc = smb_safety_update_bits(chip, USBIN_CMD_IL, USBIN_SUSPEND_BIT, 0);
+ 		if (rc)
+ 			goto unsafe;
+ 		chip->safety_input_held = false;
+ 		power_supply_changed(chip->chg_psy);
+ 	}
++	stage = "final watchdog deadline";
+ 	rc = smb_safety_watchdog_check(chip);
+ 	if (rc)
+ 		goto unsafe;
+@@ -1607,8 +1667,8 @@
+ 	stop_rc = smb_safety_stop(chip);
+ 	if (chip->safety_error != rc || stop_rc)
+ 		dev_err_ratelimited(chip->dev,
+-			"battery safety cutoff: reason=%d control-result=%d\n",
+-			rc, stop_rc);
++			"battery safety cutoff: stage=%s reason=%d control-result=%d\n",
++			stage, rc, stop_rc);
+ 	chip->safety_error = rc;
+ 	power_supply_changed(chip->chg_psy);
+ 	return stop_rc ? stop_rc : rc;

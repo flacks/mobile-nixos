@@ -79,6 +79,7 @@ kernelBuilder (
       ./patches/0048-power-supply-qcom-smbx-latch-missed-watchdog-deadlines.patch
       ./patches/0049-dt-bindings-pinctrl-qcom-sm8250-allow-gpio-hogs.patch
       ./patches/0050-arm64-dts-qcom-instantnoodle-normal-charge-switches.patch
+      ./patches/0051-power-supply-qcom-smbx-admit-default-current-sources.patch
     ];
 
     isCompressed = "gz";
