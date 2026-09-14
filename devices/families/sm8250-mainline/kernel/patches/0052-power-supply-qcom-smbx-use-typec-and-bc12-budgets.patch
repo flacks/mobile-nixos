@@ -1,0 +1,51 @@
+Subject: [PATCH] power: supply: qcom-smbx: use Type-C and BC1.2 budgets
+
+An unconditional non-PD 500 mA cap can starve the system even when a
+Type-C source advertises 1.5/3 A or BC1.2 identifies a charging port.
+Use that current capability, bounded by the existing board/request
+ceilings and discrete input modes. This board still allows at most
+900 mA input; battery FCC, float voltage and safety policy are unchanged.
+
+Use the existing CDP/DCP current constants for completed BC1.2 detection.
+Other charging ports retain the conservative 500 mA fallback, and SDP
+retains its enumeration-dependent 100/500 mA behavior. No higher input
+voltage or proprietary fast-charge negotiation is enabled.
+
+Host actual-C regression: 546 checks. Physical non-PD qualification
+remains required on Chimera before stable promotion.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1221,10 +1221,14 @@
+ 		*limit = status & ENUMERATION_DONE_BIT ? 500000 : 100000;
+ 		return 0;
+ 	case CDP_CHARGER_BIT:
++		*limit = CDP_CURRENT_UA;
++		return 0;
+ 	case DCP_CHARGER_BIT:
++		*limit = DCP_CURRENT_UA;
++		return 0;
+ 	case OCP_CHARGER_BIT:
+-		/* Normal charging only; proprietary fast charging is not enabled. */
+-		*limit = 500000;
++		/* Other charging ports retain the conservative default. */
++		*limit = SDP_CURRENT_UA;
+ 		return 0;
+ 	default:
+ 		return -ERANGE;
+@@ -1276,11 +1280,9 @@
+ 	}
+ 	budget = min(chip->input_max_ua, chip->input_requested_ua);
+ 	budget = min(budget, available);
+-	if (!smb_source_is_pd(values[1].intval))
+-		budget = min(budget, 500000U);
+-	/* A fixed PD contract supplies its own current limit. Legacy D+/D-
+-	 * detection can change after reconnecting the same PD adapter;
+-	 * it must not cap a validated contract at the non-PD fallback.
++	/* PD and explicit Type-C current supply their own 5 V budget.
++	 * BC1.2 is used only when TCPM has no default-current limit.
++	 * The board and requested ceilings apply to every source.
+ 	 */
+ 
+ 	/* Reject any observed contract change, including voltage and USB type. */

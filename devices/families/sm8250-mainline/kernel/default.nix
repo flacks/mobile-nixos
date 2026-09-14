@@ -80,6 +80,7 @@ kernelBuilder (
       ./patches/0049-dt-bindings-pinctrl-qcom-sm8250-allow-gpio-hogs.patch
       ./patches/0050-arm64-dts-qcom-instantnoodle-normal-charge-switches.patch
       ./patches/0051-power-supply-qcom-smbx-admit-default-current-sources.patch
+      ./patches/0052-power-supply-qcom-smbx-use-typec-and-bc12-budgets.patch
     ];
 
     isCompressed = "gz";
