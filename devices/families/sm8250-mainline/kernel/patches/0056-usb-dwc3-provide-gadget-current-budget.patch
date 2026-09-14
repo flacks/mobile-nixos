@@ -1,0 +1,359 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] usb: dwc3: expose current bus permission for charger consumers
+
+Publish current USB permission through a read-only device-scoped power
+supply. Update it at gadget draw, role and run/stop transitions. Consumers
+read current state when woken; no queued scalar request can be replayed
+against a later cable attachment. Keep existing PHY/named-supply paths.
+
+This optional provider requires a role switch. It is disabled by default;
+charger integration and runtime qualification are separate follow-up work.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/drivers/usb/dwc3/Kconfig b/drivers/usb/dwc3/Kconfig
+index 1816972..5456fc1 100644
+--- a/drivers/usb/dwc3/Kconfig
++++ b/drivers/usb/dwc3/Kconfig
+@@ -15,6 +15,15 @@ config USB_DWC3
+ 
+ if USB_DWC3
+ 
++config USB_DWC3_POWER_SUPPLY
++	bool "Expose USB gadget bus current permission"
++	depends on POWER_SUPPLY=y && USB_DWC3_DUAL_ROLE
++	help
++	  Provide the current permitted by USB gadget configuration, reset,
++	  suspend and disconnect events as a read-only power supply. Chargers
++	  can consume this budget independently of Type-C and charging-port
++	  capabilities. Requires a USB role switch for attachment tracking.
++
+ config USB_DWC3_ULPI
+ 	bool "Register ULPI PHY Interface"
+ 	depends on USB_ULPI_BUS=y || USB_ULPI_BUS=USB_DWC3
+diff --git a/drivers/usb/dwc3/Makefile b/drivers/usb/dwc3/Makefile
+index f379711..75916c4 100644
+--- a/drivers/usb/dwc3/Makefile
++++ b/drivers/usb/dwc3/Makefile
+@@ -5,6 +5,7 @@ CFLAGS_trace.o				:= -I$(src)
+ obj-$(CONFIG_USB_DWC3)			+= dwc3.o
+ 
+ dwc3-y					:= core.o
++dwc3-$(CONFIG_USB_DWC3_POWER_SUPPLY)	+= current.o
+ 
+ ifneq ($(CONFIG_TRACING),)
+ 	dwc3-y				+= trace.o
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index 04060dc..d133ac9 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -2324,6 +2324,10 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
+ 
+ 	spin_lock_init(&dwc->lock);
+ 
++	ret = dwc3_current_supply_init(dwc);
++	if (ret)
++		return ret;
++
+ 	dwc3_get_usb_power_supply(dwc);
+ 
+ 	if (!data->ignore_clocks_and_resets) {
+@@ -2418,6 +2422,13 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
+ 			goto err_exit_debugfs;
+ 	}
+ 
++	ret = dwc3_current_supply_register(dwc);
++	if (ret) {
++		if (!data->skip_core_init_mode)
++			dwc3_core_exit_mode(dwc);
++		goto err_exit_debugfs;
++	}
++
+ 	pm_runtime_put(dev);
+ 
+ 	dma_set_max_seg_size(dev, UINT_MAX);
+@@ -2480,6 +2491,8 @@ static int dwc3_probe(struct platform_device *pdev)
+ 
+ void dwc3_core_remove(struct dwc3 *dwc)
+ {
++	dwc3_current_supply_unregister(dwc);
++
+ 	pm_runtime_get_sync(dwc->dev);
+ 
+ 	dwc3_core_exit_mode(dwc);
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+index 07e0e1b..a38b1f8 100644
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -1058,6 +1058,7 @@ struct dwc3_glue_ops {
+  * @role_sw: usb_role_switch handle
+  * @role_switch_default_mode: default operation mode of controller while
+  *			usb role is USB_ROLE_NONE.
++ * @current_supply: optional USB gadget bus current permission provider.
+  * @usb_psy: pointer to power supply interface.
+  * @usb_psy_name: name of the USB power supply
+  * @psy_nb: power supply notifier block
+@@ -1252,6 +1253,9 @@ struct dwc3 {
+ 	struct usb_role_switch	*role_sw;
+ 	enum usb_dr_mode	role_switch_default_mode;
+ 
++#if IS_ENABLED(CONFIG_USB_DWC3_POWER_SUPPLY)
++	struct dwc3_current_supply *current_supply;
++#endif
+ 	struct power_supply	*usb_psy;
+ 	const char		*usb_psy_name;
+ 	struct notifier_block	psy_nb;
+@@ -1644,14 +1648,35 @@ void dwc3_event_buffers_cleanup(struct dwc3 *dwc);
+ int dwc3_core_soft_reset(struct dwc3 *dwc);
+ void dwc3_enable_susphy(struct dwc3 *dwc, bool enable);
+ 
++#if IS_ENABLED(CONFIG_USB_DWC3_POWER_SUPPLY)
++int dwc3_current_supply_init(struct dwc3 *dwc);
++int dwc3_current_supply_register(struct dwc3 *dwc);
++void dwc3_current_supply_unregister(struct dwc3 *dwc);
++void dwc3_current_set_role(struct dwc3 *dwc, enum usb_role role);
++void dwc3_current_set_running(struct dwc3 *dwc, bool running);
++int dwc3_current_set_draw(struct dwc3 *dwc, unsigned int mA);
++#else
++static inline int dwc3_current_supply_init(struct dwc3 *dwc) { return 0; }
++static inline int dwc3_current_supply_register(struct dwc3 *dwc) { return 0; }
++static inline void dwc3_current_supply_unregister(struct dwc3 *dwc) { }
++static inline void dwc3_current_set_role(struct dwc3 *dwc, enum usb_role role) { }
++static inline void dwc3_current_set_running(struct dwc3 *dwc, bool running) { }
++static inline int dwc3_current_set_draw(struct dwc3 *dwc, unsigned int mA)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++
+ static inline void dwc3_pre_set_role(struct dwc3 *dwc, enum usb_role role)
+ {
++	dwc3_current_set_role(dwc, role);
+ 	if (dwc->glue_ops && dwc->glue_ops->pre_set_role)
+ 		dwc->glue_ops->pre_set_role(dwc, role);
+ }
+ 
+ static inline void dwc3_pre_run_stop(struct dwc3 *dwc, bool is_on)
+ {
++	dwc3_current_set_running(dwc, is_on);
+ 	if (dwc->glue_ops && dwc->glue_ops->pre_run_stop)
+ 		dwc->glue_ops->pre_run_stop(dwc, is_on);
+ }
+diff --git a/drivers/usb/dwc3/current.c b/drivers/usb/dwc3/current.c
+new file mode 100644
+index 0000000..fd6e6ec
+--- /dev/null
++++ b/drivers/usb/dwc3/current.c
+@@ -0,0 +1,195 @@
++// SPDX-License-Identifier: GPL-2.0
++/* USB bus permission for chargers which consume the current limit. */
++
++#include <linux/power_supply.h>
++#include <linux/property.h>
++#include <linux/slab.h>
++
++#include "core.h"
++
++struct dwc3_current_supply {
++	struct power_supply_desc desc;
++	struct power_supply *psy;
++	spinlock_t lock;
++	enum usb_role role;
++	unsigned int current_ua;
++	bool running;
++	bool removed;
++};
++
++static enum power_supply_property dwc3_current_properties[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_CURRENT_MAX,
++	POWER_SUPPLY_PROP_SCOPE,
++};
++
++static int dwc3_current_get_property(struct power_supply *psy,
++				     enum power_supply_property property,
++				     union power_supply_propval *value)
++{
++	struct dwc3_current_supply *supply = power_supply_get_drvdata(psy);
++	unsigned long flags;
++	bool online;
++	int ret = 0;
++
++	spin_lock_irqsave(&supply->lock, flags);
++	online = supply->running && supply->role == USB_ROLE_DEVICE;
++	switch (property) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		value->intval = online;
++		break;
++	case POWER_SUPPLY_PROP_CURRENT_MAX:
++		value->intval = online ? supply->current_ua : 0;
++		break;
++	case POWER_SUPPLY_PROP_SCOPE:
++		/* This is the USB device's permission, not another AC input. */
++		value->intval = POWER_SUPPLY_SCOPE_DEVICE;
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	}
++	spin_unlock_irqrestore(&supply->lock, flags);
++	return ret;
++}
++
++/* Called under supply->lock. Notification carries no cached current value. */
++static void dwc3_current_changed(struct dwc3_current_supply *supply)
++{
++	if (supply->psy)
++		power_supply_changed(supply->psy);
++}
++
++int dwc3_current_supply_init(struct dwc3 *dwc)
++{
++	struct dwc3_current_supply *supply;
++
++	if (!device_property_read_bool(dwc->dev, "usb-role-switch"))
++		return 0;
++
++	supply = devm_kzalloc(dwc->dev, sizeof(*supply), GFP_KERNEL);
++	if (!supply)
++		return -ENOMEM;
++	spin_lock_init(&supply->lock);
++	dwc->current_supply = supply;
++	return 0;
++}
++
++static void dwc3_current_unregister(void *data)
++{
++	dwc3_current_supply_unregister(data);
++}
++
++int dwc3_current_supply_register(struct dwc3 *dwc)
++{
++	struct dwc3_current_supply *supply = dwc->current_supply;
++	struct power_supply_config config = {};
++	struct power_supply *psy;
++	unsigned long flags;
++
++	/* Preserve the existing PHY and named power-supply control paths. */
++	if (!supply || IS_ERR_OR_NULL(dwc->role_sw) || dwc->usb2_phy ||
++	    dwc->usb_psy_name)
++		return 0;
++
++	supply->desc.name = devm_kasprintf(dwc->dev, GFP_KERNEL,
++					 "%s-usb-current", dev_name(dwc->dev));
++	if (!supply->desc.name)
++		return -ENOMEM;
++	supply->desc.type = POWER_SUPPLY_TYPE_USB;
++	supply->desc.properties = dwc3_current_properties;
++	supply->desc.num_properties = ARRAY_SIZE(dwc3_current_properties);
++	supply->desc.get_property = dwc3_current_get_property;
++	config.drv_data = supply;
++	config.fwnode = dev_fwnode(dwc->dev);
++	config.no_wakeup_source = true;
++	psy = power_supply_register(dwc->dev, &supply->desc, &config);
++	if (IS_ERR(psy))
++		return PTR_ERR(psy);
++
++	spin_lock_irqsave(&supply->lock, flags);
++	supply->psy = psy;
++	dwc3_current_changed(supply);
++	spin_unlock_irqrestore(&supply->lock, flags);
++	return devm_add_action_or_reset(dwc->dev, dwc3_current_unregister, dwc);
++}
++
++void dwc3_current_supply_unregister(struct dwc3 *dwc)
++{
++	struct dwc3_current_supply *supply = dwc->current_supply;
++	struct power_supply *psy;
++	unsigned long flags;
++
++	if (!supply)
++		return;
++	spin_lock_irqsave(&supply->lock, flags);
++	supply->removed = true;
++	supply->running = false;
++	supply->current_ua = 0;
++	psy = supply->psy;
++	supply->psy = NULL;
++	spin_unlock_irqrestore(&supply->lock, flags);
++	if (psy)
++		power_supply_unregister(psy);
++}
++
++void dwc3_current_set_role(struct dwc3 *dwc, enum usb_role role)
++{
++	struct dwc3_current_supply *supply = dwc->current_supply;
++	unsigned long flags;
++
++	if (!supply)
++		return;
++	spin_lock_irqsave(&supply->lock, flags);
++	if (!supply->removed && role != supply->role) {
++		supply->role = role;
++		/*
++		 * A new device attachment starts with one USB 2.0 unit load.
++		 * Never inherit a configured or suspended budget across roles.
++		 */
++		supply->current_ua = role == USB_ROLE_DEVICE ? 100000 : 0;
++		dwc3_current_changed(supply);
++	}
++	spin_unlock_irqrestore(&supply->lock, flags);
++}
++
++void dwc3_current_set_running(struct dwc3 *dwc, bool running)
++{
++	struct dwc3_current_supply *supply = dwc->current_supply;
++	unsigned long flags;
++
++	if (!supply)
++		return;
++	spin_lock_irqsave(&supply->lock, flags);
++	if (!supply->removed && supply->running != running) {
++		supply->running = running;
++		supply->current_ua = running ? 100000 : 0;
++		dwc3_current_changed(supply);
++	}
++	spin_unlock_irqrestore(&supply->lock, flags);
++}
++
++int dwc3_current_set_draw(struct dwc3 *dwc, unsigned int mA)
++{
++	struct dwc3_current_supply *supply = dwc->current_supply;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!supply || IS_ERR_OR_NULL(dwc->role_sw) || dwc->usb2_phy ||
++	    dwc->usb_psy_name)
++		return -EOPNOTSUPP;
++	if (mA > INT_MAX / 1000)
++		return -ERANGE;
++
++	spin_lock_irqsave(&supply->lock, flags);
++	if (supply->removed) {
++		ret = -ESHUTDOWN;
++	} else if (mA && (!supply->running || supply->role != USB_ROLE_DEVICE)) {
++		ret = -ENOTCONN;
++	} else if (supply->current_ua != mA * 1000) {
++		supply->current_ua = mA * 1000;
++		dwc3_current_changed(supply);
++	}
++	spin_unlock_irqrestore(&supply->lock, flags);
++	return ret;
++}
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+index fa0f16f..bdfa0cb 100644
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -3125,6 +3125,11 @@ static int dwc3_gadget_vbus_draw(struct usb_gadget *g, unsigned int mA)
+ {
+ 	struct dwc3		*dwc = gadget_to_dwc(g);
+ 	unsigned long		flags;
++	int			ret;
++
++	ret = dwc3_current_set_draw(dwc, mA);
++	if (ret != -EOPNOTSUPP)
++		return ret;
+ 
+ 	if (dwc->usb2_phy)
+ 		return usb_phy_set_power(dwc->usb2_phy, mA);

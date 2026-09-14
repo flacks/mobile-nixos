@@ -1,0 +1,184 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: consume USB gadget current permission
+
+Read the current gadget permission for default Type-C SDP sources rather
+than depending on a delayed PMIC enumeration flag. Keep independent
+charging-port and explicit Type-C/PD budgets. Missing or invalid providers
+cut SDP input without deferring the safety monitor. Serialize temporary
+power-supply references with the platform controller's bind/remove lock.
+
+Revalidate before input release and preserve immediate notifications that
+arrive while the periodic safety worker is running. The optional provider
+reference is deliberately separate from the Type-C power-supplies list.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+index 6e8bd4c..f26cfae 100644
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -521,6 +521,7 @@ struct smb_chip {
+ 	struct mutex charge_control_lock;
+ 	struct notifier_block psy_nb;
+ 	struct power_supply *battery_psy;
++	struct fwnode_handle *usb_current_node;
+ 	int charge_control_start;
+ 	int charge_control_end;
+ 	bool charge_control_inhibited;
+@@ -1280,6 +1281,79 @@ static bool smb_source_is_pd(int usb_type)
+ 	}
+ }
+ 
++/* A provider is optional at probe, but mandatory for SDP admission when
++ * referenced. Do not defer the safety monitor while USB is still probing.
++ */
++static void smb_put_usb_current_node(void *data)
++{
++	fwnode_handle_put(data);
++}
++
++static int smb_init_usb_current(struct smb_chip *chip)
++{
++	struct fwnode_handle *node;
++
++	if (!device_property_present(chip->dev, "qcom,usb-current-provider"))
++		return 0;
++	if (!chip->source_control)
++		return -EINVAL;
++	node = fwnode_find_reference(dev_fwnode(chip->dev),
++				     "qcom,usb-current-provider", 0);
++	if (IS_ERR(node))
++		return PTR_ERR(node);
++	chip->usb_current_node = node;
++	return devm_add_action_or_reset(chip->dev, smb_put_usb_current_node, node);
++}
++
++static int smb_usb_current_limit(struct smb_chip *chip, unsigned int *limit)
++{
++	union power_supply_propval allowance;
++	struct power_supply *psy;
++	struct device *provider;
++	int rc = -EAGAIN;
++
++	*limit = 0;
++	provider = bus_find_device_by_fwnode(&platform_bus_type,
++					   chip->usb_current_node);
++	if (!provider)
++		return -ENODEV;
++	/* power_supply references must be put before unregister. Serialize the
++	 * entire lookup/read/put with the platform controller's bind/remove.
++	 * Never wait behind a slow USB probe while holding the safety mutex.
++	 */
++	if (!device_trylock(provider))
++		goto put_provider;
++	if (!device_is_bound(provider)) {
++		rc = -ENODEV;
++		goto unlock_provider;
++	}
++	psy = power_supply_get_by_reference(dev_fwnode(chip->dev),
++					    "qcom,usb-current-provider");
++	if (IS_ERR_OR_NULL(psy)) {
++		rc = psy ? PTR_ERR(psy) : -ENODEV;
++		goto unlock_provider;
++	}
++	if (psy->dev.parent != provider) {
++		rc = -EINVAL;
++		goto put_supply;
++	}
++	rc = power_supply_get_property(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &allowance);
++	if (rc)
++		goto put_supply;
++	if (allowance.intval < 0 || allowance.intval > 900000) {
++		rc = -ERANGE;
++		goto put_supply;
++	}
++	*limit = allowance.intval;
++put_supply:
++	power_supply_put(psy);
++unlock_provider:
++	device_unlock(provider);
++put_provider:
++	put_device(provider);
++	return rc;
++}
++
+ /* TCPM reports zero for default Rp when the TCPC has no BC1.2 callback.
+  * Use the charger's completed detection, independently of our input cutoff.
+  * Do not use this fallback for a PD contract with an invalid current limit.
+@@ -1299,6 +1373,8 @@ static int smb_source_default_limit(struct smb_chip *chip, unsigned int *limit)
+ 		return rc;
+ 	switch (result & APSD_RESULT_STATUS_MASK) {
+ 	case SDP_CHARGER_BIT:
++		if (chip->usb_current_node)
++			return smb_usb_current_limit(chip, limit);
+ 		/* Stay at one USB 2.0 unit load until enumeration is observed. */
+ 		*limit = status & ENUMERATION_DONE_BIT ? 500000 : 100000;
+ 		return 0;
+@@ -1755,7 +1831,7 @@ static int smb_usb_hold_check(struct smb_chip *chip, unsigned int source_limit,
+ 
+ static int smb_charge_control_apply(struct smb_chip *chip)
+ {
+-	unsigned int source_limit = 0;
++	unsigned int source_limit = 0, current_limit;
+ 	const char *stage = "battery audit";
+ 	bool allow_hold, active_charging = false;
+ 	int rc, stop_rc;
+@@ -1830,6 +1906,19 @@ static int smb_charge_control_apply(struct smb_chip *chip)
+ 	rc = smb_safety_afp_set(chip, true);
+ 	if (rc)
+ 		goto unsafe;
++	/* Re-read after gauge, policy and watchdog I/O. Notifications contain no
++	 * saved scalar budget; a reset or detach invalidates earlier admission.
++	 */
++	if (chip->source_control && chip->usb_current_node) {
++		stage = "final source admission";
++		rc = smb_source_get_limit(chip, &current_limit);
++		if (rc)
++			goto unsafe;
++		if (current_limit != source_limit) {
++			rc = -EAGAIN;
++			goto unsafe;
++		}
++	}
+ 	if (chip->safety_input_held) {
+ 		stage = "USB input release";
+ 		rc = smb_safety_update_bits(chip, USBIN_CMD_IL, USBIN_SUSPEND_BIT, 0);
+@@ -1890,9 +1979,10 @@ static void smb_charge_control_work(struct work_struct *work)
+ 		guard(mutex)(&chip->charge_control_lock);
+ 
+ 		/* Gauge notifications alone are not a monitoring deadline. */
++		/* Preserve an immediate notification queued while this audit ran. */
+ 		if (!chip->safety_stopped)
+-			mod_delayed_work(system_wq, &chip->charge_control_work,
+-					 smb_charge_control_poll_delay(chip));
++			queue_delayed_work(system_wq, &chip->charge_control_work,
++					   smb_charge_control_poll_delay(chip));
+ 		return;
+ 	}
+ 	if (rc >= 0)
+@@ -1999,7 +2089,12 @@ static int smb_charge_control_notifier(struct notifier_block *nb,
+ {
+ 	struct smb_chip *chip = container_of(nb, struct smb_chip, psy_nb);
+ 
+-	if (event == PSY_EVENT_PROP_CHANGED && data == chip->battery_psy)
++	struct power_supply *psy = data;
++
++	if (event == PSY_EVENT_PROP_CHANGED &&
++	    (psy == chip->battery_psy ||
++	     (chip->usb_current_node && psy->dev.parent &&
++	      dev_fwnode(psy->dev.parent) == chip->usb_current_node)))
+ 		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
+ 
+ 	return NOTIFY_OK;
+@@ -2921,6 +3016,10 @@ static int smb_probe(struct platform_device *pdev)
+ 					     "could not disable charging\n");
+ 	}
+ 
++	rc = smb_init_usb_current(chip);
++	if (rc)
++		return dev_err_probe(chip->dev, rc, "invalid USB current provider\n");
++
+ 	rc = smb_init_hw(chip, match_data->init_seq, match_data->init_seq_len);
+ 	if (rc < 0)
+ 		return rc;

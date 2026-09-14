@@ -1,4 +1,4 @@
-{ lib, ... }:
+{ config, lib, ... }:
 
 {
   options.mobile.hardware.usb.dockedDataHost = lib.mkOption {
@@ -10,4 +10,13 @@
       changing the ordinary phone profile's ADB-capable dual-role behavior.
     '';
   };
+
+  options.mobile.hardware.usb.gadgetCurrentBudget = lib.mkEnableOption ''
+    experimental USB gadget current permission for the monitored charger.
+    Requires physical qualification of reset, suspend and cable transitions
+  '';
+
+  config.mobile.kernel.structuredConfig = lib.mkIf config.mobile.hardware.usb.gadgetCurrentBudget [
+    (helpers: { USB_DWC3_POWER_SUPPLY = lib.mkForce helpers.yes; })
+  ];
 }

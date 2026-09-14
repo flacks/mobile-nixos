@@ -1,6 +1,7 @@
 {
   buildPackages,
   dockedDataHost ? false,
+  usbCurrentBudget ? false,
   fetchFromGitHub,
   kernelBuilder,
   lib,
@@ -86,7 +87,11 @@ kernelBuilder (
       # A separate source-aware USB current budget still needs integration.
       ./patches/0054-usb-dwc3-discover-power-supply-asynchronously.patch
       ./patches/0055-arm64-dts-qcom-sm8250-flatten-primary-usb.patch
-    ];
+      ./patches/0056-usb-dwc3-provide-gadget-current-budget.patch
+      ./patches/0057-power-supply-qcom-smbx-consume-gadget-current.patch
+      ./patches/0058-dt-bindings-power-supply-qcom-smbx-usb-current.patch
+    ]
+    ++ lib.optional usbCurrentBudget ./patches/0059-arm64-dts-qcom-instantnoodle-usb-current.patch;
 
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];

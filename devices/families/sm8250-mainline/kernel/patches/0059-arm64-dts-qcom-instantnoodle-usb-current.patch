@@ -1,0 +1,20 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: connect gadget current permission
+
+Keep USB bus permission separate from Type-C source capability.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+index d656ba8..305faf0 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -1491,3 +1491,7 @@
+ &usb_1_qmpphy_out {
+ 	remote-endpoint = <&pm8150b_typec_mux_in>;
+ };
++
++&pm8150b_charger {
++	qcom,usb-current-provider = <&usb_1>;
++};

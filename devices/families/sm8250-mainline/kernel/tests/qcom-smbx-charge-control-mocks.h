@@ -34,11 +34,16 @@ static u64 test_clock_offset;
 #define dev_err(...) ((void)0)
 static int queued, cancels;
 #define system_wq 0
-#define mod_delayed_work(wq, work, delay)                                      \
-  ((void)(wq), (void)(work), (void)(delay), queued++)
+static bool work_pending;
+static long work_delay;
+static int mock_mod(unsigned long delay) { work_pending = true; work_delay = delay; return queued++; }
+static int mock_queue(unsigned long delay) { if (work_pending) return 0; mock_mod(delay); return 1; }
+#define mod_delayed_work(wq, work, delay) ((void)(wq), (void)(work), mock_mod(delay))
+#define queue_delayed_work(wq, work, delay) ((void)(wq), (void)(work), mock_queue(delay))
 #define cancel_delayed_work_sync(work) ((void)(work), cancels++)
 struct device {
-  void *data;
+  void *data, *node;
+  struct device *parent;
 };
 #define dev_get_drvdata(dev) ((dev)->data)
 enum { SMB2, SMB5 };
@@ -100,6 +105,7 @@ typedef int irqreturn_t;
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 
 struct power_supply {
+  struct device dev;
   void *drv_data;
 };
 static void *power_supply_get_drvdata(struct power_supply *psy) {
@@ -127,7 +133,13 @@ power_supply_get_property_from_supplier(void *psy, int prop,
   return 0;
 }
 /* @hold_balance_types@ */
+struct work_struct { int unused; };
+struct delayed_work { struct work_struct work; };
+struct notifier_block { int unused; };
 struct smb_chip {
+  struct fwnode_handle *usb_current_node;
+  struct notifier_block psy_nb;
+  struct delayed_work charge_control_work;
   struct smb_hold_balance hold_balance;
   bool hold_balance_monitoring;
   bool safety_feed_valid;
@@ -141,10 +153,11 @@ struct smb_chip {
   unsigned int input_max_ua, input_requested_ua, input_programmed_ua;
   unsigned int icl_step_ua, icl_max_ua;
 
-  struct fake_io *regmap, *battery_psy;
+  struct fake_io *regmap;
+  void *battery_psy;
   void *dev, *chg_psy;
   int base, charge_control_lock, charge_control_start, charge_control_end;
-  int charge_control_work, gen, initial_charge_enable, initial_usb_suspend;
+  int gen, initial_charge_enable, initial_usb_suspend;
   bool charge_control_inhibited, safety_enabled, safety_ready, safety_stopped;
   bool safety_user_suspend, safety_input_held;
   int safety_fault_latch;
@@ -212,8 +225,63 @@ static int regmap_write(struct fake_io *io, unsigned int addr,
   io->regs[addr] = val;
   return 0;
 }
-static int power_supply_get_property(struct fake_io *io, int prop,
+
+#include <assert.h>
+#include <stddef.h>
+#define ERR_PTR(e) ((void *)(intptr_t)(e))
+#define IS_ERR(p) ((uintptr_t)(p) >= (uintptr_t)-4095)
+#define IS_ERR_OR_NULL(p) (!(p) || IS_ERR(p))
+#define PTR_ERR(p) ((int)(intptr_t)(p))
+#define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
+#define NOTIFY_OK 1
+#define PSY_EVENT_PROP_CHANGED 1
+#define dev_warn_ratelimited(...) ((void)0)
+struct fwnode_handle { int id; };
+static struct fwnode_handle budget_node;
+static struct device budget_device;
+static struct power_supply budget_supply;
+static bool provider_exists, provider_busy, provider_bound, supply_exists, provider_locked;
+static int budget_value, budget_error, budget_reads, change_after, changed_value;
+static int device_refs, supply_refs, supply_error, notify_at_read;
+static int platform_bus_type;
+static void *dev_fwnode(struct device *d) { return d->node; }
+static struct device *bus_find_device_by_fwnode(void *bus, void *node)
+{
+ assert(bus == &platform_bus_type && node == &budget_node);
+ if (!provider_exists) return NULL;
+ device_refs++; return &budget_device;
+}
+static bool device_trylock(struct device *d)
+{ assert(d == &budget_device); if (provider_busy) return false; assert(!provider_locked); provider_locked = true; return true; }
+static bool device_is_bound(struct device *d)
+{ assert(d == &budget_device && provider_locked); return provider_bound; }
+static struct power_supply *power_supply_get_by_reference(void *node, const char *property)
+{
+ assert(node == &budget_node && !strcmp(property, "qcom,usb-current-provider"));
+ assert(provider_locked && provider_bound);
+ if (supply_error) return ERR_PTR(supply_error);
+ if (!supply_exists) return NULL;
+ supply_refs++; return &budget_supply;
+}
+static void power_supply_put(struct power_supply *p)
+{ assert(p == &budget_supply && provider_locked && supply_refs == 1); supply_refs--; }
+static void device_unlock(struct device *d)
+{ assert(d == &budget_device && provider_locked && supply_refs == 0); provider_locked = false; }
+static void put_device(struct device *d)
+{ assert(d == &budget_device && !provider_locked && device_refs == 1); device_refs--; }
+
+static int power_supply_get_property(void *object, int prop,
                                      union power_supply_propval *val) {
+  if (object == &budget_supply) {
+    assert(provider_locked && supply_refs == 1 && prop == POWER_SUPPLY_PROP_CURRENT_MAX);
+    budget_reads++;
+    if (budget_error) return budget_error;
+    val->intval = budget_value;
+    if (budget_reads == change_after) budget_value = changed_value;
+    if (budget_reads == notify_at_read) mock_mod(0);
+    return 0;
+  }
+  struct fake_io *io = object;
   if (prop == delay_prop) {
     jiffies += io_delay;
     delay_prop = -1;

@@ -1,0 +1,38 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] dt-bindings: power: supply: qcom-smbx: describe gadget current provider
+
+Keep USB bus permission separate from Type-C source capability.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+index 0cbad6c..3a2d967 100644
+--- a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
++++ b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+@@ -52,6 +52,16 @@ properties:
+       Requires software charge safety. Missing or invalid capability keeps
+       input suspended; legacy source detection cannot override this budget.
+ 
++  qcom,usb-current-provider:
++    $ref: /schemas/types.yaml#/definitions/phandle
++    description: |
++      Platform USB controller exposing current gadget bus permission as a
++      read-only power supply. Used only for default-current Type-C SDP input;
++      explicit Type-C, PD and charging-port budgets remain independent.
++      Missing or invalid permission keeps SDP input suspended without
++      deferring the charger's safety monitor. This reference is separate
++      from the single Type-C power-supplies entry.
++
+   input-current-limit-microamp:
+     enum: [100000, 150000, 500000, 900000]
+     default: 500000
+@@ -121,6 +131,8 @@ allOf:
+ additionalProperties: false
+ 
+ dependentRequired:
++  qcom,usb-current-provider:
++    - power-supplies
+   qcom,usb-powered-charge-hold:
+     - qcom,software-charge-safety
+     - power-supplies

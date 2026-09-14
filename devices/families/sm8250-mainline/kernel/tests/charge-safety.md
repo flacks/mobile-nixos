@@ -18,6 +18,11 @@ time. Undefined-behavior sanitization is enabled. Cases cover hysteresis,
 GNOME threshold transitions, manual stop/resume, suspend, source budgets,
 thermal and voltage guards, watchdog deadlines, and optional charge balance
 accounting. The default-off path and enabled accounting are both exercised.
+USB current cases cover zero and suspend allowances, missing or busy
+providers, reference cleanup, source changes before input release and
+preservation of immediate notifications during periodic work. The provider
+is read only for default-current SDP sources; explicit Type-C, fixed PD
+and other charging ports retain their independent budgets.
 The old `verify-charge-threshold.sh` covers the initial patch only; it does
 not represent the current safety implementation.
 
@@ -35,3 +40,22 @@ kernel concurrency, or qualify physical charging sources. Exact-kernel
 compilation, bounded Chimera trials, normal boot/lifecycle checks and source
 qualification remain necessary before enabling this option or promoting it
 to Crystal.
+
+The separate DWC3 provider tests run against its patched source:
+
+```sh
+python3 verify-dwc3-current.py --source /path/to/patched/drivers/usb/dwc3/current.c
+```
+
+These compile the actual provider with address and undefined-behavior
+sanitizers and mocked kernel services. Cases cover role and run/stop
+transitions, repeated notifications, overflow, registration failures and
+both explicit and managed cleanup. They do not simulate concurrent IRQs.
+
+`mobile.hardware.usb.gadgetCurrentBudget` is disabled by default. Enabling
+it builds the DWC3 provider and adds the optional charger reference to the
+OnePlus 8 device tree. It requires a rebuilt kernel and reboot. A temporary
+power-supply read holds the provider's platform device lock through
+lookup/read/put, so a bound driver cannot be removed during the read.
+Contention returns an error to the safety worker and cuts SDP input. USB
+driver removal is not a substitute for physically testing cable detach.

@@ -1281,7 +1281,7 @@ static int tick(int ua, unsigned long ms) {
   jiffies += ms;
   return smb_charge_control_apply(&chip);
 }
-int main(void) {
+static int baseline_main(void) {
   legacy_cases();
   balance_setup(500000);
   check("500 mA accounting opts into the physically tested HC mode",
@@ -1619,4 +1619,94 @@ int main(void) {
   hold_balance = false;
   printf("Normal balance total: %d checks, %d failures\n", checks, failures);
   return failures ? 1 : 0;
+}
+
+static struct device consumer_device;
+static void current_setup(void)
+{
+ legacy_setup(SDP_CHARGER_BIT, 1);
+ provider_exists = provider_bound = supply_exists = true;
+ provider_busy = provider_locked = false;
+ supply_error = budget_error = budget_reads = change_after = notify_at_read = 0;
+ budget_value = 500000; changed_value = 2000;
+ budget_supply.dev.parent = &budget_device;
+ budget_device.node = &budget_node;
+ consumer_device.node = &budget_node;
+ chip.dev = &consumer_device;
+ chip.usb_current_node = &budget_node;
+ work_pending = false; work_delay = -1;
+ assert(!device_refs && !supply_refs);
+}
+int main(void)
+{
+ int prior = baseline_main();
+ check("existing safety cases pass", prior == 0);
+ const int permissions[] = {0, 2000, 100000, 500000, 900000};
+ const unsigned int expected[] = {0, 0, 100000, 500000, 900000};
+ for (size_t i = 0; i < ARRAY_SIZE(permissions); i++) {
+  current_setup(); budget_value = permissions[i]; unsigned int limit = UINT_MAX;
+  check("provider budget replaces PMIC enumeration", !smb_source_get_limit(&chip, &limit) && limit == expected[i]);
+  check("read releases supply before provider unlock", !supply_refs && !device_refs && !provider_locked);
+ }
+ current_setup(); io.regs[APSD_STATUS] = APSD_DTC_STATUS_DONE_BIT;
+ unsigned int limit = 0;
+ check("configured current does not wait for enumeration bit", !smb_source_get_limit(&chip, &limit) && limit == 500000);
+ for (int mode = 0; mode < 8; mode++) {
+  current_setup();
+  switch (mode) {
+   case 0: provider_exists = false; break;
+   case 1: provider_busy = true; break;
+   case 2: provider_bound = false; break;
+   case 3: supply_exists = false; break;
+   case 4: supply_error = -EIO; break;
+   case 5: budget_error = -ENODEV; break;
+   case 6: budget_value = -1; break;
+   case 7: budget_value = 900001; break;
+  }
+  check("unavailable or invalid budget cuts input and charging", smb_charge_control_apply(&chip) < 0 && stopped());
+  check("error paths release all references", !device_refs && !supply_refs && !provider_locked);
+ }
+ current_setup(); budget_supply.dev.parent = NULL;
+ check("reject power supply from wrong controller", smb_charge_control_apply(&chip) == -EINVAL && stopped());
+ current_setup(); budget_value = 2000;
+ check("suspend allowance below hardware minimum cuts input", !smb_charge_control_apply(&chip) && stopped());
+ current_setup(); budget_value = 0;
+ check("zero permission cuts input despite stale enumeration", !smb_charge_control_apply(&chip) && stopped());
+ current_setup(); change_after = 1;
+ check("changing budget invalidates source snapshot", smb_charge_control_apply(&chip) == -EAGAIN && stopped());
+ current_setup(); change_after = 2;
+ check("budget lost after source snapshot is caught before release", smb_charge_control_apply(&chip) == -EAGAIN && stopped());
+ current_setup();
+ check("unchanged configured budget permits guarded input", !smb_charge_control_apply(&chip) && !stopped() && chip.input_programmed_ua == 500000);
+ provider_bound = false;
+ check("controller removal revokes input on next audit", smb_charge_control_apply(&chip) == -ENODEV && stopped());
+ provider_bound = true; budget_value = 100000;
+ check("provider return uses its fresh unit-load budget", !smb_source_get_limit(&chip, &limit) && limit == 100000);
+ const int charging_ports[] = {OCP_CHARGER_BIT, DCP_CHARGER_BIT, CDP_CHARGER_BIT};
+ for (size_t i = 0; i < ARRAY_SIZE(charging_ports); i++) {
+  current_setup(); provider_exists = false; io.regs[APSD_RESULT_STATUS] = charging_ports[i];
+  check("charging port budget is independent of absent gadget", !smb_source_get_limit(&chip, &limit) && limit >= 500000 && !budget_reads);
+ }
+ const int types[] = {POWER_SUPPLY_USB_TYPE_C, POWER_SUPPLY_USB_TYPE_PD, POWER_SUPPLY_USB_TYPE_PD_PPS};
+ for (size_t i = 0; i < ARRAY_SIZE(types); i++) {
+  current_setup(); provider_exists = false;
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = types[i];
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 3000000;
+  check("explicit Type-C and fixed PD budgets remain independent", !smb_source_get_limit(&chip, &limit) && limit == 900000 && !budget_reads);
+ }
+ current_setup(); notify_at_read = 1;
+ smb_charge_control_work(&chip.charge_control_work.work);
+ check("periodic requeue preserves immediate notification during audit", work_pending && work_delay == 0);
+ current_setup();
+ smb_charge_control_work(&chip.charge_control_work.work);
+ check("ordinary safety audit still schedules its deadline", work_pending && work_delay == SMB_SAFETY_POLL_MS);
+ current_setup();
+ smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, &budget_supply);
+ check("provider notification queues immediate audit", work_pending && work_delay == 0);
+ work_pending = false; work_delay = -1;
+ budget_device.node = NULL;
+ smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, &budget_supply);
+ check("unrelated power supply does not wake consumer", !work_pending);
+ printf("USB current consumer total: %d checks, %d failures\n", checks, failures);
+ return failures ? 1 : 0;
 }

@@ -17,6 +17,7 @@ let
   kernelPackage =
     (pkgs.callPackage ./kernel {
       dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
+      usbCurrentBudget = config.mobile.hardware.usb.gadgetCurrentBudget;
       inherit kernelBuilder useCcache;
     }).overrideAttrs
       (old: {
