@@ -132,6 +132,10 @@ module System::ConfigFSUSB
       config_dir = File.join(path_prefix, "configs/c.1")
       FileUtils.mkdir_p(File.join(config_dir, STRINGS_SUFFIX))
       System.write(File.join(config_dir, STRINGS_SUFFIX, "configuration"), features.join(","))
+      max_power = Configuration["usb"]["maxPower"]
+      unless max_power.nil?
+        System.write(File.join(config_dir, "MaxPower"), max_power)
+      end
 
       # Then activate features.
       features.each do |feature|

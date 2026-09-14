@@ -56,6 +56,20 @@ in
         Mapping of logical gadgetfs functions to their implementation names.
       '';
     };
+    gadgetfs.maxPower = mkOption {
+      type = types.nullOr (types.ints.between 0 900);
+      default = null;
+      example = 500;
+      description = ''
+        Maximum bus power requested by the USB gadget configuration, in
+        milliamperes. Null preserves the kernel's configfs default. The USB
+        gadget core limits the descriptor to the maximum for the bus speed.
+
+        This describes the configured USB device's power requirement; the
+        charger driver must separately enforce the available source budget
+        and USB configuration, suspend, and disconnect state.
+      '';
+    };
   };
 
   config = mkIf (config.mobile.usb.mode != null && cfg.usb.enable) {
@@ -94,6 +108,8 @@ in
         ));
         usb = {
           inherit (config.mobile.usb) idVendor idProduct mode;
+        } // lib.optionalAttrs (config.mobile.usb.mode == "gadgetfs" && gadgetfs.maxPower != null) {
+          inherit (gadgetfs) maxPower;
         };
       };
     };

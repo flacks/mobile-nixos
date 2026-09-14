@@ -1,5 +1,6 @@
 {
   config,
+  lib,
   pkgs,
   ...
 }:
@@ -42,4 +43,8 @@
     boot_as_recovery = false;
   };
   mobile.boot.stage-1.xzThreads = 1;
+
+  # Declare the USB 2.0 configured-device budget instead of configfs's 2 mA
+  # default. Source detection and charging safety remain the charger's job.
+  mobile.usb.gadgetfs.maxPower = lib.mkDefault 500;
 }
