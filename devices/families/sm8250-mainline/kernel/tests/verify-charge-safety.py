@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Compile the actual charger logic against injected I/O and lifecycle cases."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import tempfile
+
+
+FUNCTIONS = """
+smb_charge_control_decide smb_charge_control_next_inhibited
+smb_get_charging_enabled smb_set_charging_enabled smb_safety_update_bits
+smb_safety_watchdog_check smb_safety_watchdog_feed smb_safety_afp_set
+smb_safety_stop smb_hold_balance_pause smb_hold_pause_input
+smb5_set_current_limit_locked smb5_set_current_limit smb_set_current_limit
+smb_source_round_limit smb_source_is_pd smb_source_default_limit
+smb_source_get_limit smb_source_apply_limit smb_safety_watchdog_init
+smb_safety_check smb_charge_control_apply_policy smb_hold_balance_sample
+smb_usb_hold_check smb_charge_control_apply smb_suspend smb_resume
+smb_restore_charge_state smb_handle_usb_plugin smb_external_power_changed
+smb_set_property smb_handle_wdog_bark smb_charge_control_poll_delay
+""".split()
+DRIVER = "drivers/power/supply/qcom_smbx.c"
+HERE = Path(__file__).resolve().parent
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def patched_source(kernel_source, root):
+    """Apply every driver delta in package order, without fuzz."""
+    driver = root / DRIVER
+    driver.parent.mkdir(parents=True)
+    driver.write_bytes((kernel_source / DRIVER).read_bytes())
+    package = HERE.parent
+    names = re.findall(r"\./(patches/[^\s]+\.patch)", (package / "default.nix").read_text())
+    if not names or len(names) != len(set(names)):
+        raise ValueError("Missing or duplicate kernel patch entries")
+    manifest = []
+    for name in names:
+        data = (package / name).read_bytes()
+        blocks = re.split(r"(?m)(?=^diff --git )", data.decode())
+        delta = "".join(
+            block for block in blocks
+            if block.startswith(f"diff --git a/{DRIVER} b/{DRIVER}\n")
+        )
+        if not delta:
+            continue
+        subprocess.run(
+            ["patch", "--batch", "--forward", "--fuzz=0", "-p1"],
+            input=delta, text=True, cwd=root, check=True, capture_output=True,
+        )
+        manifest.append({"path": name, "sha256": sha(data)})
+    if not manifest:
+        raise ValueError("No charger patches were applied")
+    return driver.read_text(), manifest
+
+
+def harness(source):
+    types = re.search(
+        r"enum smb_hold_action \{.*?\nstruct smb_hold_balance \{.*?\n\};",
+        source, re.S,
+    )
+    if not types:
+        raise ValueError("Missing charge balance types")
+    prelude = (HERE / "qcom-smbx-charge-control-mocks.h").read_text()
+    if prelude.count("/* @hold_balance_types@ */") != 1:
+        raise ValueError("Missing fixture type insertion point")
+    prelude = prelude.replace("/* @hold_balance_types@ */", types.group())
+    actual = []
+    for name in FUNCTIONS:
+        matches = re.findall(
+            r"(?ms)^static [^{;]*\b" + name + r"\([^;]*?\n\{.*?^\}", source,
+        )
+        if len(matches) != 1:
+            raise ValueError(f"Expected one actual function: {name}")
+        actual.append(matches[0])
+    defines = "\n".join(
+        line for line in source.splitlines()
+        if line.startswith("#define ") and not line.endswith("\\")
+    )
+    cases = (HERE / "qcom-smbx-charge-control-cases.c").read_text()
+    return prelude + defines + "\n" + "\n".join(actual) + cases
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--kernel-source", type=Path, help="Pristine pinned kernel source")
+    source.add_argument("--source", type=Path, help="Already patched qcom_smbx.c")
+    parser.add_argument("--scratch-dir", type=Path, default=os.environ.get("TMPDIR", "/dev/shm"))
+    parser.add_argument("--report", type=Path, help="Optional JSON result path")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="qcom-smbx-safety-", dir=args.scratch_dir) as work:
+        root = Path(work)
+        if args.kernel_source:
+            code, patches = patched_source(args.kernel_source.resolve(), root)
+        else:
+            code, patches = args.source.read_text(), []
+        generated = harness(code)
+        (root / "test.c").write_text(generated)
+        command = shlex.split(os.environ.get("CC", "cc")) + [
+            "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-sign-compare",
+            "-O2", "-fsanitize=undefined", str(root / "test.c"), "-o", str(root / "test"),
+        ]
+        subprocess.run(command, check=True)
+        result = subprocess.run([str(root / "test")], text=True, capture_output=True)
+    print(result.stdout, end="")
+    print(result.stderr, end="")
+    if args.report:
+        args.report.write_text(json.dumps({
+            "passed": result.returncode == 0,
+            "exit_code": result.returncode,
+            "source_sha256": sha(code.encode()),
+            "harness_sha256": sha(generated.encode()),
+            "patches": patches,
+            "output": result.stdout,
+            "stderr": result.stderr,
+            "scope": "Host C with injected I/O; no physical qualification or kernel concurrency proof.",
+        }, indent=2) + "\n")
+    return result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

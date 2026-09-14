@@ -1,0 +1,428 @@
+Subject: [PATCH] power: supply: qcom-smbx: preserve charge balance during USB hold
+
+A limited input can leave small positive gauge readings after the
+battery assists the system. Immediately latching input off can then
+discharge the phone despite a useful connected supply. Add opt-in signed
+charge accounting with a one-second cadence, bounded discharge credit
+and input cutoff when the provisional 0.5 mAh allowance is reached.
+Retain overshoot until observed discharge repays it. These gauge
+estimates are not calibrated charge limits.
+
+Source changes, manual stops and suspend preserve positive debt. Verify
+the cutoff, discard negative credit and reanchor after a fresh input-off
+interval without crediting unobserved time. A missed active sample or
+uncertain cutoff latches the account. Only fully admitted, policy-
+permitted active charging starts a new account. Existing thermal,
+voltage, source and watchdog checks remain prerequisites. Full suspend
+still cuts input.
+
+The read-only hold_balance module parameter defaults off and requires
+both USB holding and watchdog AFP. It also selects the tested HC path at
+500 mA. No diagnostic time or SOC window is present; normal lifecycle
+qualification on Chimera remains required before enabling it in device
+configurations.
+
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -26,8 +26,15 @@
+ #include <linux/regmap.h>
+ #include <linux/types.h>
+ #include <linux/workqueue.h>
++#include <linux/timekeeping.h>
++#include <linux/limits.h>
+ 
+ /* Opt-in while normal cutoff and recovery behavior are being qualified. */
++/* Opt-in until full source and policy transitions are qualified on hardware. */
++static bool hold_balance;
++module_param(hold_balance, bool, 0400);
++MODULE_PARM_DESC(hold_balance, "Account battery charge during protected USB holding");
++
+ static bool watchdog_afp;
+ module_param(watchdog_afp, bool, 0400);
+ MODULE_PARM_DESC(watchdog_afp, "Arm watchdog AFP only during monitored USB input");
+@@ -435,6 +442,21 @@
+ };
+ 
+ struct smb_match_data;
++
++enum smb_hold_action { SMB_HOLD_ALLOW, SMB_HOLD_SUSPEND, SMB_HOLD_FAULT };
++struct smb_hold_balance {
++	s64 charge_uams;
++	u64 last_ms;
++	u64 resume_after_ms;
++	bool initialized;
++	bool suspended;
++	bool paused;
++	bool fault;
++};
++#define SMB_HOLD_BUDGET_UAMS 1800000000LL /* Provisional 0.5 mAh estimate. */
++#define SMB_HOLD_SAMPLE_MS 1000
++#define SMB_HOLD_MAX_GAP_MS 1500
++
+ 
+ /**
+  * struct smb_chip - smb chip structure
+@@ -479,6 +501,8 @@
+ 	bool safety_afp_armed;
+ 	bool safety_feed_valid;
+ 	unsigned long safety_feed_deadline;
++	struct smb_hold_balance hold_balance;
++	bool hold_balance_monitoring;
+ 	bool usb_hold_enabled;
+ 	bool usb_hold_armed;
+ 	bool usb_hold_blocked;
+@@ -1098,6 +1122,64 @@
+ 	return smb_safety_afp_set(chip, false);
+ }
+ 
++/* A lifecycle interruption cannot erase debt or retain discharge credit.
++ * Cover a short unobserved input-on tail at the configured positive-current
++ * ceiling. This remains an estimate, not an independently measured charge.
++ * A missing monitoring interval latches a fault instead of inventing a value.
++ */
++static void smb_hold_balance_pause(struct smb_hold_balance *s, u64 now_ms,
++				   bool input_was_on, bool cutoff_verified,
++				   int positive_limit_ua)
++{
++	s64 tail;
++	u64 elapsed;
++
++	if (!s->initialized || s->fault)
++		return;
++	if (!cutoff_verified || now_ms < s->last_ms || positive_limit_ua <= 0)
++		goto fault;
++	if (s->paused) {
++		if (input_was_on)
++			goto fault;
++		return;
++	}
++	elapsed = now_ms - s->last_ms;
++	if (input_was_on && elapsed > SMB_HOLD_MAX_GAP_MS)
++		goto fault;
++	if (s->charge_uams < 0)
++		s->charge_uams = 0;
++	if (input_was_on) {
++		tail = (s64)positive_limit_ua * elapsed;
++		if (s->charge_uams > S64_MAX - tail)
++			goto fault;
++		s->charge_uams += tail;
++	}
++	if (now_ms > U64_MAX - SMB_SAFETY_POLL_MS)
++		goto fault;
++	s->last_ms = now_ms;
++	s->resume_after_ms = now_ms + SMB_SAFETY_POLL_MS;
++	s->paused = true;
++	s->suspended = true;
++	return;
++fault:
++	s->fault = true;
++}
++
++/* Caller holds charge_control_lock. Preserve the original cutoff lifecycle. */
++static int smb_hold_pause_input(struct smb_chip *chip)
++{
++	bool input_was_on = !chip->safety_input_held;
++	int rc = smb_safety_stop(chip);
++
++	if (hold_balance) {
++		chip->hold_balance_monitoring = false;
++		smb_hold_balance_pause(&chip->hold_balance,
++			ktime_to_ms(ktime_get_boottime()), input_was_on, !rc,
++			chip->safety_current_max);
++	}
++	return rc;
++}
++
+ /* Selecting a limit alone leaves SMB5 in APSD's automatic 500 mA mode. */
+ static int smb5_set_current_limit_locked(struct smb_chip *chip, unsigned int val)
+ {
+@@ -1119,7 +1201,7 @@
+ 		options = CFG_USB3P0_SEL_BIT;
+ 		break;
+ 	case 500000:
+-		options = USB51_MODE_BIT;
++		options = hold_balance ? USBIN_MODE_CHG_BIT : USB51_MODE_BIT;
+ 		break;
+ 	case 900000:
+ 		options = CFG_USB3P0_SEL_BIT | USB51_MODE_BIT;
+@@ -1151,7 +1233,7 @@
+ 	if (rc && chip->safety_enabled) {
+ 		/* A partial mode change must not leave input drawing unchecked. */
+ 		chip->safety_fault_latch = -ECOMM;
+-		stop_rc = smb_safety_stop(chip);
++		stop_rc = smb_hold_pause_input(chip);
+ 		dev_err(chip->dev,
+ 			"input current configuration failed: %d, cutoff: %d\n",
+ 			rc, stop_rc);
+@@ -1318,7 +1400,7 @@
+ 	 */
+ 	if (!limit || limit != chip->input_programmed_ua) {
+ 		chip->usb_hold_armed = false;
+-		rc = smb_safety_stop(chip);
++		rc = smb_hold_pause_input(chip);
+ 		if (rc)
+ 			return rc;
+ 	}
+@@ -1520,6 +1602,61 @@
+ 	return 0;
+ }
+ 
++static enum smb_hold_action smb_hold_balance_sample(struct smb_hold_balance *s,
++		u64 now_ms, int current_ua, bool valid, int positive_limit_ua)
++{
++	s64 delta;
++	u64 elapsed;
++
++	if (s->fault)
++		return SMB_HOLD_FAULT;
++	if (!valid || positive_limit_ua <= 0 || current_ua > positive_limit_ua)
++		goto fault;
++	if (s->paused) {
++		if (now_ms < s->last_ms)
++			goto fault;
++		if (now_ms < s->resume_after_ms)
++			return SMB_HOLD_SUSPEND;
++		/* Input was verified off. Do not assign charge/discharge to the
++		 * unobserved off interval or reuse an average from active charging.
++		 */
++		s->paused = false;
++		s->last_ms = now_ms;
++		s->suspended = s->charge_uams > 0 || current_ua > 0;
++		return s->suspended ? SMB_HOLD_SUSPEND : SMB_HOLD_ALLOW;
++	}
++	if (!s->initialized) {
++		s->initialized = true;
++		s->last_ms = now_ms;
++		s->suspended = current_ua > 0;
++		return s->suspended ? SMB_HOLD_SUSPEND : SMB_HOLD_ALLOW;
++	}
++	if (now_ms <= s->last_ms)
++		goto fault;
++	elapsed = now_ms - s->last_ms;
++	if (elapsed > SMB_HOLD_MAX_GAP_MS)
++		goto fault;
++	/* Current is a reported average. Keep both arithmetic and credit bounded
++	 * without rejecting a valid limited source merely for battery assistance.
++	 */
++	delta = (s64)current_ua * (s64)elapsed;
++	if ((delta > 0 && s->charge_uams > S64_MAX - delta) ||
++		(delta < 0 && s->charge_uams < S64_MIN - delta))
++		goto fault;
++	s->charge_uams += delta;
++	if (s->charge_uams < -SMB_HOLD_BUDGET_UAMS)
++		s->charge_uams = -SMB_HOLD_BUDGET_UAMS;
++	s->last_ms = now_ms;
++	if (s->charge_uams >= SMB_HOLD_BUDGET_UAMS)
++		s->suspended = true;
++	else if (s->suspended && s->charge_uams <= 0)
++		s->suspended = false;
++	return s->suspended ? SMB_HOLD_SUSPEND : SMB_HOLD_ALLOW;
++fault:
++	s->fault = true;
++	return SMB_HOLD_FAULT;
++}
++
+ /* Caller holds charge_control_lock; main charging has been verified off. */
+ static int smb_usb_hold_check(struct smb_chip *chip, unsigned int source_limit,
+ 			      bool *allow)
+@@ -1528,6 +1665,7 @@
+ 	int rc;
+ 
+ 	*allow = false;
++	chip->hold_balance_monitoring = false;
+ 	/* A limited source can still contribute while the battery assists.
+ 	 * Source admission and the main-charge cutoff remain prerequisites.
+ 	 */
+@@ -1556,6 +1694,45 @@
+ 	}
+ 	if (time_before(jiffies, chip->usb_hold_after))
+ 		return 0;
++	if (hold_balance) {
++		struct smb_hold_balance *balance = &chip->hold_balance;
++		enum smb_hold_action action;
++		u64 now_ms = ktime_to_ms(ktime_get_boottime());
++		unsigned int input;
++
++		if (!chip->safety_afp_enabled)
++			return -EPERM;
++		if (balance->fault)
++			return -ENODATA;
++		if (balance->paused) {
++			rc = regmap_read(chip->regmap, chip->base + USBIN_CMD_IL, &input);
++			if (rc || !(input & USBIN_SUSPEND_BIT)) {
++				balance->fault = true;
++				return rc ? rc : -EUCLEAN;
++			}
++			if (now_ms >= balance->last_ms && now_ms < balance->resume_after_ms)
++				return 0;
++		}
++		chip->hold_balance_monitoring = true;
++		if (balance->initialized && !balance->paused && now_ms >= balance->last_ms &&
++		    now_ms - balance->last_ms < SMB_HOLD_SAMPLE_MS) {
++			*allow = !balance->suspended;
++			return 0;
++		}
++		rc = power_supply_get_property(chip->battery_psy,
++				POWER_SUPPLY_PROP_CURRENT_NOW, &value);
++		now_ms = ktime_to_ms(ktime_get_boottime());
++		action = smb_hold_balance_sample(balance, now_ms, rc ? 0 : value.intval,
++						 !rc, chip->safety_current_max);
++		if (action == SMB_HOLD_FAULT)
++			return rc ? rc : -ENODATA;
++		dev_dbg(chip->dev,
++			"USB hold balance: time_ms=%llu current_ua=%d charge_uams=%lld action=%d\n",
++			(unsigned long long)now_ms, value.intval,
++			(long long)balance->charge_uams, action);
++		*allow = action == SMB_HOLD_ALLOW;
++		return 0;
++	}
+ 	rc = power_supply_get_property(chip->battery_psy,
+ 				       POWER_SUPPLY_PROP_CURRENT_NOW, &value);
+ 	if (rc)
+@@ -1580,7 +1757,7 @@
+ {
+ 	unsigned int source_limit = 0;
+ 	const char *stage = "battery audit";
+-	bool allow_hold;
++	bool allow_hold, active_charging = false;
+ 	int rc, stop_rc;
+ 
+ 	guard(mutex)(&chip->charge_control_lock);
+@@ -1593,7 +1770,7 @@
+ 	if (!chip->safety_ready || chip->safety_stopped || chip->safety_user_suspend ||
+ 	    time_before(jiffies, chip->safety_start_after)) {
+ 		chip->usb_hold_armed = false;
+-		return smb_safety_stop(chip);
++		return smb_hold_pause_input(chip);
+ 	}
+ 
+ 	rc = smb_safety_check(chip);
+@@ -1625,13 +1802,20 @@
+ 		if (rc)
+ 			goto unsafe;
+ 		if (!allow_hold) {
+-			rc = smb_safety_stop(chip);
+-			if (rc)
++			/* Keep accounting while an allowance cutoff discharges debt. */
++			rc = chip->hold_balance_monitoring ? smb_safety_stop(chip) :
++				smb_hold_pause_input(chip);
++			if (rc) {
++				if (hold_balance && chip->hold_balance.initialized)
++					chip->hold_balance.fault = true;
+ 				goto unsafe;
++			}
+ 			goto healthy;
+ 		}
+ 	} else {
+-		/* Natural restart or disabling thresholds begins a new cycle. */
++		/* Reset the account only after this charge cycle is fully admitted. */
++		active_charging = true;
++		chip->hold_balance_monitoring = false;
+ 		chip->usb_hold_armed = false;
+ 		chip->usb_hold_blocked = false;
+ 	}
+@@ -1658,6 +1842,8 @@
+ 	rc = smb_safety_watchdog_check(chip);
+ 	if (rc)
+ 		goto unsafe;
++	if (hold_balance && active_charging)
++		chip->hold_balance = (struct smb_hold_balance) { };
+ healthy:
+ 	if (chip->safety_error)
+ 		dev_info(chip->dev, "battery safety recovered; charge thresholds still apply\n");
+@@ -1666,7 +1852,7 @@
+ 
+ unsafe:
+ 	chip->usb_hold_armed = false;
+-	stop_rc = smb_safety_stop(chip);
++	stop_rc = smb_hold_pause_input(chip);
+ 	if (chip->safety_error != rc || stop_rc)
+ 		dev_err_ratelimited(chip->dev,
+ 			"battery safety cutoff: stage=%s reason=%d control-result=%d\n",
+@@ -1676,6 +1862,23 @@
+ 	return stop_rc ? stop_rc : rc;
+ }
+ 
++/* Caller holds charge_control_lock. Notifications cannot move the deadline. */
++static unsigned long smb_charge_control_poll_delay(struct smb_chip *chip)
++{
++	u64 now_ms, elapsed;
++
++	if (!hold_balance || !chip->hold_balance_monitoring ||
++	    !chip->hold_balance.initialized || chip->hold_balance.fault)
++		return msecs_to_jiffies(SMB_SAFETY_POLL_MS);
++	now_ms = ktime_to_ms(ktime_get_boottime());
++	if (now_ms < chip->hold_balance.last_ms)
++		return 0;
++	elapsed = now_ms - chip->hold_balance.last_ms;
++	if (elapsed >= SMB_HOLD_SAMPLE_MS)
++		return 0;
++	return msecs_to_jiffies(SMB_HOLD_SAMPLE_MS - elapsed);
++}
++
+ static void smb_charge_control_work(struct work_struct *work)
+ {
+ 	struct smb_chip *chip = container_of(work, struct smb_chip,
+@@ -1684,10 +1887,12 @@
+ 
+ 	rc = smb_charge_control_apply(chip);
+ 	if (chip->safety_enabled) {
++		guard(mutex)(&chip->charge_control_lock);
++
+ 		/* Gauge notifications alone are not a monitoring deadline. */
+-		if (!READ_ONCE(chip->safety_stopped))
++		if (!chip->safety_stopped)
+ 			mod_delayed_work(system_wq, &chip->charge_control_work,
+-					 msecs_to_jiffies(SMB_SAFETY_POLL_MS));
++					 smb_charge_control_poll_delay(chip));
+ 		return;
+ 	}
+ 	if (rc >= 0)
+@@ -1830,7 +2035,7 @@
+ 	if (chip->safety_enabled) {
+ 		guard(mutex)(&chip->charge_control_lock);
+ 
+-		rc = smb_safety_stop(chip);
++		rc = smb_hold_pause_input(chip);
+ 		if (rc)
+ 			dev_err(chip->dev, "could not cut charger input on removal: %d\n", rc);
+ 		return;
+@@ -2556,7 +2761,7 @@
+ 	struct smb_chip *chip = data;
+ 	int rc;
+ 	if (chip->safety_enabled) {
+-		rc = smb_safety_stop(chip);
++		rc = smb_hold_pause_input(chip);
+ 		if (rc)
+ 			dev_err(chip->dev, "could not fail closed after probe error: %d\n", rc);
+ 		return;
+@@ -2649,13 +2854,16 @@
+ 	chip->input_requested_ua = chip->input_max_ua;
+ 	chip->usb_hold_enabled =
+ 		device_property_read_bool(chip->dev, "qcom,usb-powered-charge-hold");
++	if (hold_balance && (!chip->usb_hold_enabled || !chip->safety_afp_enabled))
++		return dev_err_probe(chip->dev, -EINVAL,
++			"charge accounting requires protected USB holding and watchdog AFP\n");
+ 	if (chip->usb_hold_enabled &&
+ 	    (!chip->source_control || chip->input_max_ua != 900000))
+ 		return dev_err_probe(chip->dev, -EINVAL,
+ 				     "USB charge hold requires a supplier and the 900 mA board limit\n");
+ 
+ 	if (chip->safety_enabled) {
+-		rc = smb_safety_stop(chip);
++		rc = smb_hold_pause_input(chip);
+ 		if (rc)
+ 			return dev_err_probe(chip->dev, rc,
+ 					     "could not inhibit input before charger setup\n");
+@@ -2811,7 +3019,7 @@
+ 	{
+ 		guard(mutex)(&chip->charge_control_lock);
+ 		/* No unmonitored charging while system workqueues cannot run. */
+-		rc = smb_safety_stop(chip);
++		rc = smb_hold_pause_input(chip);
+ 		if (rc)
+ 			chip->safety_stopped = false;
+ 	}

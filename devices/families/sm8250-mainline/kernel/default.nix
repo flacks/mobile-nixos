@@ -81,6 +81,7 @@ kernelBuilder (
       ./patches/0050-arm64-dts-qcom-instantnoodle-normal-charge-switches.patch
       ./patches/0051-power-supply-qcom-smbx-admit-default-current-sources.patch
       ./patches/0052-power-supply-qcom-smbx-use-typec-and-bc12-budgets.patch
+      ./patches/0053-power-supply-qcom-smbx-account-usb-hold-charge.patch
     ];
 
     isCompressed = "gz";
