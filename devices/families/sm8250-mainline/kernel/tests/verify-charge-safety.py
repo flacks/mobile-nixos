@@ -13,7 +13,7 @@ import tempfile
 
 
 FUNCTIONS = """
-smb_sleep_alarm smb_sleep_defer_locked smb_sleep_defer smb_cleanup_sleep
+smb_sleep_alarm smb_sleep_defer_locked smb_sleep_defer smb_sleep_defer_notification smb_cleanup_sleep
 smb_charge_control_decide smb_charge_control_next_inhibited
 smb_get_charging_enabled smb_set_charging_enabled smb_safety_update_bits
 smb_safety_watchdog_check smb_safety_watchdog_feed smb_safety_afp_set

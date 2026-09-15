@@ -145,6 +145,46 @@ static void sleep_monitor_cases(void)
   check("lower threshold resumes charging without a new cable edge",
         !stopped() && afp_on() && !chip.charge_control_inhibited &&
         !chip.sleep_source_changed && !chip.safety_fault_latch);
+  check("active charging can prepare after an input-off interval",
+        !smb_sleep_prepare(&sleep_device) && !stopped() && afp_on());
+  calls = io_ops;
+  int prior_wakes = hard_wakes;
+  smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, chip.battery_psy);
+  check("previous cutoff cannot suppress active charging notifications",
+        hard_wakes == prior_wakes + 1 && sleep_wake_source.active && io_ops == calls);
+  smb_sleep_complete(&sleep_device);
+
+  sleep_setup();
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
+  check("notification regression starts with verified input-off sleep",
+        !smb_sleep_prepare(&sleep_device) && stopped() && afp_off());
+  calls = io_ops;
+  pets = io.pets;
+  smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, chip.battery_psy);
+  check("battery update cannot abort verified input-off sleep",
+        !hard_wakes && !sleep_wake_source.active && io_ops == calls &&
+        io.pets == pets && !work_pending && chip.sleep_alarm.armed);
+  smb_external_power_changed(&psy);
+  check("supplier update is deferred while both power paths are off",
+        !hard_wakes && !sleep_wake_source.active && io_ops == calls &&
+        io.pets == pets && !work_pending && chip.sleep_alarm.armed);
+  prior_wakes = hard_wakes;
+  smb_handle_usb_plugin(0, &chip);
+  check("real cable IRQ still wakes verified input-off sleep",
+        hard_wakes == prior_wakes + 1 && sleep_wake_source.active &&
+        chip.sleep_source_changed && io_ops == calls);
+  smb_sleep_complete(&sleep_device);
+  check("input-off completion drains its alarm and wake ownership",
+        !chip.sleep_alarm.armed && !chip.sleep_prepared && !sleep_wake_source.active);
+
+  sleep_setup();
+  chip.sleep_prepared = true;
+  chip.safety_input_held = true;
+  calls = io_ops;
+  smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, chip.battery_psy);
+  check("cutoff intent alone cannot suppress a notification wake",
+        hard_wakes == 1 && sleep_wake_source.active && io_ops == calls);
+  smb_sleep_complete(&sleep_device);
 
   test_clock_offset = 0;
   enable_afp = hold_balance = true;

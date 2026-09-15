@@ -1,0 +1,113 @@
+From: Mobile NixOS OnePlus 8 Development
+Subject: [PATCH] power: supply: qcom-smbx: defer notifications during input-off sleep
+
+The sleep monitor aborts each suspend when a power-supply notification
+calls pm_system_wakeup after its own verified cutoff. Hardware
+function tracing attributes both immediate retries to
+smb_charge_control_notifier.
+
+Remember successful verification of both disabled paths for this
+prepare interval. Defer ordinary power-supply notifications until
+completion while input is off; the recovery alarm remains armed. Keep
+active-charge events, all charger IRQs and explicit control requests
+on the immediate wake path. Do not confuse the safety_input_held
+intent flag with verified cutoff.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -512,6 +512,7 @@
+ 	bool safety_feed_valid;
+ 	bool sleep_enabled;
+ 	bool sleep_prepared;
++	bool sleep_input_off;
+ 	bool sleep_source_changed;
+ 	struct alarm sleep_alarm;
+ 	struct wakeup_source *sleep_ws;
+@@ -618,6 +619,20 @@
+ 	guard(mutex)(&chip->charge_control_lock);
+ 
+ 	return smb_sleep_defer_locked(chip, source_changed);
++}
++
++/* A notification cannot require an immediate charging audit after both
++ * power paths were verified off. In particular, cutoff-induced gauge updates
++ * must not abort every suspend attempt. The periodic alarm still rechecks
++ * input-off recovery; real charger IRQs retain their immediate wake path.
++ */
++static bool smb_sleep_defer_notification(struct smb_chip *chip)
++{
++	guard(mutex)(&chip->charge_control_lock);
++
++	if (chip->sleep_prepared && chip->sleep_input_off)
++		return true;
++	return smb_sleep_defer_locked(chip, false);
+ }
+ 
+ static void smb_cleanup_sleep(void *data)
+@@ -2182,7 +2197,7 @@
+ 	    (psy == chip->battery_psy ||
+ 	     (chip->usb_current_node && psy->dev.parent &&
+ 	      dev_fwnode(psy->dev.parent) == chip->usb_current_node))) {
+-		if (smb_sleep_defer(chip, false))
++		if (smb_sleep_defer_notification(chip))
+ 			return NOTIFY_OK;
+ 		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
+ 	}
+@@ -2194,7 +2209,7 @@
+ {
+ 	struct smb_chip *chip = power_supply_get_drvdata(psy);
+ 
+-	if (smb_sleep_defer(chip, false))
++	if (smb_sleep_defer_notification(chip))
+ 		return;
+ 
+ 	guard(mutex)(&chip->charge_control_lock);
+@@ -2213,6 +2228,7 @@
+ 	{
+ 		guard(mutex)(&chip->charge_control_lock);
+ 		chip->sleep_prepared = false;
++		chip->sleep_input_off = false;
+ 		chip->safety_ready = false;
+ 		chip->safety_stopped = true;
+ 		chip->usb_hold_armed = false;
+@@ -3307,6 +3323,7 @@
+ 	{
+ 		guard(mutex)(&chip->charge_control_lock);
+ 		chip->sleep_prepared = true;
++		chip->sleep_input_off = false;
+ 		chip->sleep_source_changed = false;
+ 	}
+ 	cancel_delayed_work_sync(&chip->charge_control_work);
+@@ -3333,6 +3350,7 @@
+ 			rc = smb_hold_pause_input(chip);
+ 			if (rc)
+ 				goto failed;
++			chip->sleep_input_off = true;
+ 			return 0;
+ 		}
+ 		/* Missing monitoring must not silently drain a plugged-in phone. */
+@@ -3348,6 +3366,7 @@
+ 			rc = smb_hold_pause_input(chip);
+ 			if (rc)
+ 				goto failed;
++			chip->sleep_input_off = true;
+ 			deadline_ms = ktime_to_ms(ktime_get_boottime()) + SMB_SLEEP_OFF_POLL_MS;
+ 		} else if (ktime_to_ms(ktime_get_boottime()) >= deadline_ms) {
+ 			rc = -ETIMEDOUT;
+@@ -3367,6 +3386,7 @@
+ failed:
+ 		/* PM does not complete a device whose own prepare failed. */
+ 		chip->sleep_prepared = false;
++		chip->sleep_input_off = false;
+ 	}
+ 	__pm_relax(chip->sleep_ws);
+ 	mod_delayed_work(system_wq, &chip->charge_control_work, 0);
+@@ -3390,6 +3410,7 @@
+ 			return;
+ 		}
+ 		chip->sleep_prepared = false;
++		chip->sleep_input_off = false;
+ 		chip->safety_stopped = false;
+ 		smb_sleep_apply_source_event(chip);
+ 		/* All suppliers have resumed; expiry is checked before any feed. */
