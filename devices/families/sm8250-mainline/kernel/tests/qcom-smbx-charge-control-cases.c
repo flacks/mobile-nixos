@@ -1712,6 +1712,78 @@ static int usb_current_baseline_main(void)
  return failures ? 1 : 0;
 }
 
+/* Low SOC must not bypass the startup audit or prevent valid source recovery.
+ * These are injected gauge values, not a physical depleted-battery test.
+ */
+static void low_soc_cases(void)
+{
+  int before = checks;
+  const int capacities[] = {0, 1, 3};
+  enable_afp = hold_balance = true;
+  test_clock_offset = 0;
+  for (int source = 0; source < 3; source++) {
+    for (int maximize = 0; maximize < 2; maximize++) {
+      for (size_t i = 0; i < ARRAY_SIZE(capacities); i++) {
+        current_setup();
+        chip.usb_hold_enabled = true;
+        io.props[POWER_SUPPLY_PROP_CAPACITY] = capacities[i];
+        io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 3550000;
+        io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = -400000;
+        if (maximize) {
+          chip.charge_control_start = 0;
+          chip.charge_control_end = 100;
+        }
+        if (source == 1) {
+          io.regs[APSD_STATUS] = APSD_DTC_STATUS_DONE_BIT;
+          io.regs[APSD_RESULT_STATUS] = OCP_CHARGER_BIT;
+          budget_value = 100000;
+        } else if (source == 2) {
+          supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_PD;
+          supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 3000000;
+        }
+        io.regs[CHARGING_ENABLE_CMD] = CHARGING_ENABLE_CMD_BIT;
+        io.regs[USBIN_CMD_IL] = 0;
+        chip.safety_input_held = false;
+        chip.safety_start_after = jiffies + SMB_SAFETY_POLL_MS;
+        check("low SOC cuts inherited charging during the startup audit",
+              !smb_charge_control_apply(&chip) && stopped() && afp_off());
+        jiffies = chip.safety_start_after - 1;
+        check("low SOC notifications cannot shorten the startup audit",
+              !smb_charge_control_apply(&chip) && stopped() && !io.pets);
+        jiffies++;
+        unsigned int expected = source == 2 ? 900000 : 500000;
+        check("both GNOME policies admit a valid low SOC source after the audit",
+              !smb_charge_control_apply(&chip) &&
+              io.regs[CHARGING_ENABLE_CMD] == CHARGING_ENABLE_CMD_BIT &&
+              !(io.regs[USBIN_CMD_IL] & USBIN_SUSPEND_BIT) &&
+              !chip.charge_control_inhibited && afp_on() &&
+              chip.input_programmed_ua == expected &&
+              io.regs[FAST_CHARGE_CURRENT_CFG] == 10 &&
+              io.regs[FLOAT_VOLTAGE_CFG] == 80);
+        if (source == 0) budget_value = -1;
+        if (source == 1) io.regs[APSD_STATUS] = 0;
+        if (source == 2) supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 0;
+        check("low SOC cannot bypass a missing or invalid source budget",
+              smb_charge_control_apply(&chip) < 0 && stopped() && afp_off());
+        if (source == 0) budget_value = 500000;
+        if (source == 1) io.regs[APSD_STATUS] = APSD_DTC_STATUS_DONE_BIT;
+        if (source == 2) supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 3000000;
+        check("low SOC recovers from a transient source error without a policy toggle",
+              !smb_charge_control_apply(&chip) && !stopped() && afp_on() &&
+              chip.input_programmed_ua == expected && !chip.safety_fault_latch);
+        io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = chip.safety_voltage_max;
+        check("low SOC never overrides the independent overvoltage cutoff",
+              smb_charge_control_apply(&chip) == -EOVERFLOW && stopped() && afp_off());
+        io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 3550000;
+        check("low SOC cannot clear a latched safety fault merely by reading lower voltage",
+              smb_charge_control_apply(&chip) == -EOVERFLOW && stopped());
+      }
+    }
+  }
+  printf("Low SOC startup and source recovery: %d checks, %d failures\n",
+         checks - before, failures);
+}
+
 /* Keep the accounted 900 mA path in the same mode as the 500 mA path. */
 
 int main(void)
@@ -1796,5 +1868,6 @@ int main(void)
         smb_charge_control_apply(&chip) < 0 && stopped());
   printf("900 mA mode comparison: %d additional checks, %d failures\n",
          checks - before, failures);
+  low_soc_cases();
   return failures ? 1 : 0;
 }

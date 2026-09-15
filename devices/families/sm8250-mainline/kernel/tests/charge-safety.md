@@ -23,6 +23,12 @@ providers, reference cleanup, source changes before input release and
 preservation of immediate notifications during periodic work. The provider
 is read only for default-current SDP sources; explicit Type-C, fixed PD
 and other charging ports retain their independent budgets.
+Low-SOC cases exercise 0%, 1% and 3% under Preserve and Maximize policy
+values, with configured USB, ordinary OCP fallback and fixed 5 V PD. They
+verify the inherited-charge startup cutoff, the complete initial audit
+interval, automatic admission and recovery after a transient source error,
+and refusal to bypass or clear the independent overvoltage latch. Injected
+capacity and voltage values do not establish physical low-energy boot recovery.
 The old `verify-charge-threshold.sh` covers the initial patch only; it does
 not represent the current safety implementation.
 
@@ -33,7 +39,7 @@ and bounded discharge credit. Input stops at the allowance until observed
 discharge repays the debt. Reconnects and deliberate stops preserve debt;
 missed active samples and uncertain cutoffs fault the account. Successful,
 policy-permitted active charging starts a new account. Full suspend still
-cuts input. The 500 mA input setting uses the tested HC mode when opted in.
+cuts input. The 500 and 900 mA input settings use the tested HC mode when opted in.
 
 Host tests do not calibrate the gauge, prove battery charge accuracy, model
 kernel concurrency, or qualify physical charging sources. Exact-kernel
