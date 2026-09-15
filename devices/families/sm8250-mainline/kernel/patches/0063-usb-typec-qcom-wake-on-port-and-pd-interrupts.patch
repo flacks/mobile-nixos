@@ -1,0 +1,204 @@
+Subject: [PATCH] usb: typec: qcom: wake on port and PD PHY interrupts
+
+Port status and received PD messages can change the permitted input power
+while a consumer is asleep. Arm all requested port and PD PHY interrupts
+as wake sources during system suspend. Respect device wake policy and
+balance each successful wake reference on completion, partial failure and
+removal. Preserve ownership if cleanup fails so a later completion or
+suspend can retry without leaking or duplicating references.
+
+This enables source-change wakeups; it does not enable charger input
+through suspend or qualify physical wake latency.
+
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h
+@@ -6,8 +6,16 @@
+ #ifndef __QCOM_PMIC_TYPEC_H__
+ #define __QCOM_PMIC_TYPEC_H__
+ 
++struct pmic_typec_wake_irq {
++	int irq;
++	bool enabled;
++};
++
+ struct pmic_typec {
+ 	struct device		*dev;
++	struct pmic_typec_wake_irq *wake_irqs;
++	unsigned int max_wake_irqs;
++	unsigned int nr_wake_irqs;
+ 	struct tcpm_port	*tcpm_port;
+ 	struct tcpc_dev		tcpc;
+ 	struct pmic_typec_pdphy	*pmic_typec_pdphy;
+@@ -22,6 +30,8 @@
+ 	void (*port_stop)(struct pmic_typec *tcpm);
+ };
+ 
++int qcom_pmic_typec_register_wake_irq(struct pmic_typec *tcpm, int irq);
++
+ #define tcpc_to_tcpm(_tcpc_) container_of(_tcpc_, struct pmic_typec, tcpc)
+ 
+ #endif
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
+@@ -11,6 +11,7 @@
+ #include <linux/of.h>
+ #include <linux/of_graph.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_wakeup.h>
+ #include <linux/regmap.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/slab.h>
+@@ -27,6 +28,88 @@
+ struct pmic_typec_resources {
+ 	const struct pmic_typec_pdphy_resources	*pdphy_res;
+ 	const struct pmic_typec_port_resources	*port_res;
++};
++
++/* Every entry owns exactly one successful enable_irq_wake() reference. */
++int qcom_pmic_typec_register_wake_irq(struct pmic_typec *tcpm, int irq)
++{
++	unsigned int i;
++
++	if (irq < 0)
++		return -EINVAL;
++	for (i = 0; i < tcpm->nr_wake_irqs; i++)
++		if (tcpm->wake_irqs[i].irq == irq)
++			return -EEXIST;
++	if (tcpm->nr_wake_irqs == tcpm->max_wake_irqs)
++		return -ENOSPC;
++	tcpm->wake_irqs[tcpm->nr_wake_irqs++].irq = irq;
++	return 0;
++}
++
++static int qcom_pmic_typec_clear_wake_irqs(struct pmic_typec *tcpm)
++{
++	unsigned int i;
++	int ret, error = 0;
++
++	for (i = tcpm->nr_wake_irqs; i > 0; i--) {
++		struct pmic_typec_wake_irq *wake = &tcpm->wake_irqs[i - 1];
++
++		if (!wake->enabled)
++			continue;
++		ret = disable_irq_wake(wake->irq);
++		if (ret) {
++			if (!error)
++				error = ret;
++		} else {
++			wake->enabled = false;
++		}
++	}
++	return error;
++}
++
++static void qcom_pmic_typec_cleanup_wake_irqs(void *data)
++{
++	struct pmic_typec *tcpm = data;
++	int ret;
++
++	ret = qcom_pmic_typec_clear_wake_irqs(tcpm);
++	if (ret)
++		dev_warn(tcpm->dev, "Could not clear interrupt wake references: %d\n", ret);
++}
++
++static int qcom_pmic_typec_suspend(struct device *dev)
++{
++	struct pmic_typec *tcpm = dev_get_drvdata(dev);
++	unsigned int i;
++	int ret;
++
++	/* Retry any failed cleanup before taking another wake reference. */
++	ret = qcom_pmic_typec_clear_wake_irqs(tcpm);
++	if (ret || !device_may_wakeup(dev))
++		return ret;
++
++	for (i = 0; i < tcpm->nr_wake_irqs; i++) {
++		struct pmic_typec_wake_irq *wake = &tcpm->wake_irqs[i];
++
++		ret = enable_irq_wake(wake->irq);
++		if (ret) {
++			qcom_pmic_typec_cleanup_wake_irqs(tcpm);
++			return ret;
++		}
++		wake->enabled = true;
++	}
++	return 0;
++}
++
++static void qcom_pmic_typec_complete(struct device *dev)
++{
++	/* Also runs after another device aborts suspend or our arming fails. */
++	qcom_pmic_typec_cleanup_wake_irqs(dev_get_drvdata(dev));
++}
++
++static const struct dev_pm_ops qcom_pmic_typec_pm_ops = {
++	.suspend = qcom_pmic_typec_suspend,
++	.complete = qcom_pmic_typec_complete,
+ };
+ 
+ static int qcom_pmic_typec_init(struct tcpc_dev *tcpc)
+@@ -55,6 +138,13 @@
+ 
+ 	tcpm->dev = dev;
+ 	tcpm->tcpc.init = qcom_pmic_typec_init;
++	tcpm->max_wake_irqs = res->port_res->nr_irqs;
++	if (res->pdphy_res)
++		tcpm->max_wake_irqs += res->pdphy_res->nr_irqs;
++	tcpm->wake_irqs = devm_kcalloc(dev, tcpm->max_wake_irqs,
++				     sizeof(*tcpm->wake_irqs), GFP_KERNEL);
++	if (!tcpm->wake_irqs)
++		return -ENOMEM;
+ 
+ 	regmap = dev_get_regmap(dev->parent, NULL);
+ 	if (!regmap) {
+@@ -85,6 +175,14 @@
+ 		if (ret)
+ 			return ret;
+ 	}
++
++	/* Registered after the IRQ requests so cleanup precedes their release. */
++	ret = devm_add_action_or_reset(dev, qcom_pmic_typec_cleanup_wake_irqs, tcpm);
++	if (ret)
++		return ret;
++	ret = devm_device_init_wakeup(dev);
++	if (ret)
++		return ret;
+ 
+ 	platform_set_drvdata(pdev, tcpm);
+ 
+@@ -161,6 +259,7 @@
+ 	.driver = {
+ 		.name = "qcom,pmic-typec",
+ 		.of_match_table = qcom_pmic_typec_table,
++		.pm = pm_sleep_ptr(&qcom_pmic_typec_pm_ops),
+ 	},
+ 	.probe = qcom_pmic_typec_probe,
+ 	.remove = qcom_pmic_typec_remove,
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_port.c
+@@ -752,6 +752,9 @@
+ 						irq_data);
+ 		if (ret)
+ 			return ret;
++		ret = qcom_pmic_typec_register_wake_irq(tcpm, irq);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	tcpm->pmic_typec_port = pmic_typec_port;
+diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
+--- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
++++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec_pdphy.c
+@@ -598,6 +598,9 @@
+ 						IRQF_ONESHOT | IRQF_NO_AUTOEN,
+ 						res->irq_params[i].irq_name,
+ 						irq_data);
++		if (ret)
++			return ret;
++		ret = qcom_pmic_typec_register_wake_irq(tcpm, irq);
+ 		if (ret)
+ 			return ret;
+ 	}
