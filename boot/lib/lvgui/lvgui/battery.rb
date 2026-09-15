@@ -17,6 +17,9 @@ class LVGUI::Battery < LVGUI::Widget
   end
 
   def update_text()
+    # The fuel gauge may probe after the early boot UI has been created.
+    @battery ||= LVGUI::HAL::Battery.main_battery
+
     if @battery
       symbol =
         if @battery.charging? then

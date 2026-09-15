@@ -18,6 +18,19 @@ module LVGUI::HAL
         .compact
         .first
 
+      # Gauge drivers can name their supply after the chip (for example
+      # bq27411-0). Fall back to the standard power-supply type without
+      # selecting a charger or a peripheral's battery.
+      node ||= Dir.glob(File.join(NODE_BASE, "*")).sort.find do |path|
+        begin
+          data = Battery.new(path).uevent
+          data[:power_supply_type] == "Battery" && data[:power_supply_scope] != "Device"
+        rescue
+          # A supply can disappear while the directory is being scanned.
+          false
+        end
+      end
+
       if node
         Battery.new(node)
       else
