@@ -1,0 +1,116 @@
+From: Mobile NixOS OnePlus 8 Development
+Subject: [PATCH] power: supply: qcom-smbx: defer independent USB sleep notices
+
+Active charging suspend aborts when the gadget current provider drops
+its allowance during DWC3 suspend. The charging source was independently
+admitted from PD, explicit Type-C current, or a BC1.2 charging port;
+those paths do not consume the gadget allowance.
+
+Remember that independent admission for this prepare interval and defer
+only gadget current notifications. Battery and supplier notifications,
+real charger IRQs and explicit control requests retain immediate wakeups.
+Source invalidation revokes the notification exception. Publish proof
+only after source wake policy and the alarm deadline have passed, and
+clear it at every prepare, failure, completion and charging cleanup.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -513,6 +513,7 @@
+ 	bool sleep_enabled;
+ 	bool sleep_prepared;
+ 	bool sleep_input_off;
++	bool sleep_usb_independent;
+ 	bool sleep_source_changed;
+ 	struct alarm sleep_alarm;
+ 	struct wakeup_source *sleep_ws;
+@@ -625,12 +626,17 @@
+  * power paths were verified off. In particular, cutoff-induced gauge updates
+  * must not abort every suspend attempt. The periodic alarm still rechecks
+  * input-off recovery; real charger IRQs retain their immediate wake path.
++ * A verified independent charging source does not use the gadget allowance.
++ * Its bus-suspend notification is irrelevant until a real source edge; battery
++ * and supplier notifications still wake for an immediate safety audit.
+  */
+-static bool smb_sleep_defer_notification(struct smb_chip *chip)
++static bool smb_sleep_defer_notification(struct smb_chip *chip, bool usb_current)
+ {
+ 	guard(mutex)(&chip->charge_control_lock);
+ 
+-	if (chip->sleep_prepared && chip->sleep_input_off)
++	if (chip->sleep_prepared &&
++	    (chip->sleep_input_off ||
++	     (usb_current && chip->sleep_usb_independent && !chip->sleep_source_changed)))
+ 		return true;
+ 	return smb_sleep_defer_locked(chip, false);
+ }
+@@ -2192,12 +2198,14 @@
+ 	struct smb_chip *chip = container_of(nb, struct smb_chip, psy_nb);
+ 
+ 	struct power_supply *psy = data;
+-
+-	if (event == PSY_EVENT_PROP_CHANGED &&
+-	    (psy == chip->battery_psy ||
+-	     (chip->usb_current_node && psy->dev.parent &&
+-	      dev_fwnode(psy->dev.parent) == chip->usb_current_node))) {
+-		if (smb_sleep_defer_notification(chip))
++	bool usb_current;
++
++	if (event != PSY_EVENT_PROP_CHANGED)
++		return NOTIFY_OK;
++	usb_current = chip->usb_current_node && psy->dev.parent &&
++		      dev_fwnode(psy->dev.parent) == chip->usb_current_node;
++	if (psy == chip->battery_psy || usb_current) {
++		if (smb_sleep_defer_notification(chip, usb_current))
+ 			return NOTIFY_OK;
+ 		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
+ 	}
+@@ -2209,7 +2217,7 @@
+ {
+ 	struct smb_chip *chip = power_supply_get_drvdata(psy);
+ 
+-	if (smb_sleep_defer_notification(chip))
++	if (smb_sleep_defer_notification(chip, false))
+ 		return;
+ 
+ 	guard(mutex)(&chip->charge_control_lock);
+@@ -2229,6 +2237,7 @@
+ 		guard(mutex)(&chip->charge_control_lock);
+ 		chip->sleep_prepared = false;
+ 		chip->sleep_input_off = false;
++		chip->sleep_usb_independent = false;
+ 		chip->safety_ready = false;
+ 		chip->safety_stopped = true;
+ 		chip->usb_hold_armed = false;
+@@ -3324,6 +3333,7 @@
+ 		guard(mutex)(&chip->charge_control_lock);
+ 		chip->sleep_prepared = true;
+ 		chip->sleep_input_off = false;
++		chip->sleep_usb_independent = false;
+ 		chip->sleep_source_changed = false;
+ 	}
+ 	cancel_delayed_work_sync(&chip->charge_control_work);
+@@ -3372,6 +3382,7 @@
+ 			rc = -ETIMEDOUT;
+ 			goto stop;
+ 		}
++		chip->sleep_usb_independent = active;
+ 		alarm_start(&chip->sleep_alarm, ms_to_ktime(deadline_ms));
+ 		dev_dbg(chip->dev, "sleep monitor: active=%u alarm_ms=%llu\n",
+ 			active, (unsigned long long)deadline_ms);
+@@ -3387,6 +3398,7 @@
+ 		/* PM does not complete a device whose own prepare failed. */
+ 		chip->sleep_prepared = false;
+ 		chip->sleep_input_off = false;
++		chip->sleep_usb_independent = false;
+ 	}
+ 	__pm_relax(chip->sleep_ws);
+ 	mod_delayed_work(system_wq, &chip->charge_control_work, 0);
+@@ -3411,6 +3423,7 @@
+ 		}
+ 		chip->sleep_prepared = false;
+ 		chip->sleep_input_off = false;
++		chip->sleep_usb_independent = false;
+ 		chip->safety_stopped = false;
+ 		smb_sleep_apply_source_event(chip);
+ 		/* All suppliers have resumed; expiry is checked before any feed. */

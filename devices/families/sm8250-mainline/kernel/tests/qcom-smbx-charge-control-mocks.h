@@ -188,6 +188,7 @@ struct smb_chip {
   bool hold_balance_monitoring;
   bool safety_feed_valid;
   bool sleep_enabled, sleep_prepared, sleep_source_changed, sleep_input_off;
+  bool sleep_usb_independent;
   struct alarm sleep_alarm;
   struct wakeup_source *sleep_ws;
   u64 safety_feed_deadline_ms;

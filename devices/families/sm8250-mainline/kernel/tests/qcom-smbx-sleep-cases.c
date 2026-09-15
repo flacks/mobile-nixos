@@ -41,6 +41,14 @@ static void source_event_during_cancel(void)
   smb_handle_usb_plugin(0, &chip);
 }
 
+static void sleep_usb_bind(void)
+{
+  chip.usb_current_node = &budget_node;
+  sleep_device.node = &budget_node;
+  budget_device.node = &budget_node;
+  budget_supply.dev.parent = &budget_device;
+}
+
 static void sleep_monitor_cases(void)
 {
   int before = checks;
@@ -79,6 +87,66 @@ static void sleep_monitor_cases(void)
         !chip.sleep_prepared && !chip.sleep_alarm.armed && !stopped() &&
         afp_on() && io.pets == pets + 1 && !sleep_wake_source.active &&
         work_pending && !chip.safety_fault_latch);
+
+  sleep_setup();
+  sleep_usb_bind();
+  check("PD sleep records independence from the gadget current allowance",
+        !smb_sleep_prepare(&sleep_device) && chip.sleep_usb_independent &&
+        !chip.sleep_input_off && !stopped() && afp_on());
+  calls = io_ops;
+  pets = io.pets;
+  smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, &budget_supply);
+  check("USB bus suspend notification does not abort independent PD charging",
+        !hard_wakes && !sleep_wake_source.active && io_ops == calls &&
+        io.pets == pets && chip.sleep_alarm.armed && !work_pending);
+  int usb_prior_wakes = hard_wakes;
+  smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, chip.battery_psy);
+  check("independent source does not suppress battery safety notifications",
+        hard_wakes == usb_prior_wakes + 1 && io_ops == calls);
+  usb_prior_wakes = hard_wakes;
+  smb_external_power_changed(&psy);
+  check("independent source does not suppress supplier contract notifications",
+        hard_wakes == usb_prior_wakes + 1 && io_ops == calls);
+  usb_prior_wakes = hard_wakes;
+  smb_handle_usb_plugin(0, &chip);
+  check("independent source does not suppress a physical cable IRQ",
+        hard_wakes == usb_prior_wakes + 1 && chip.sleep_source_changed && io_ops == calls);
+  usb_prior_wakes = hard_wakes;
+  smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, &budget_supply);
+  check("source invalidation prevents subsequent USB notification suppression",
+        hard_wakes == usb_prior_wakes + 1 && io_ops == calls);
+  smb_sleep_complete(&sleep_device);
+  check("completion clears per-sleep USB independence",
+        !chip.sleep_prepared && !chip.sleep_usb_independent && !chip.sleep_alarm.armed);
+
+  sleep_setup();
+  sleep_usb_bind();
+  chip.sleep_prepared = true;
+  calls = io_ops;
+  smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, &budget_supply);
+  check("USB notifications still wake before independent admission is verified",
+        hard_wakes == 1 && !chip.sleep_usb_independent && io_ops == calls);
+  smb_sleep_complete(&sleep_device);
+
+  sleep_setup();
+  sleep_usb_bind();
+  chip.sleep_usb_independent = true;
+  rtc_present = false;
+  check("failed prepare clears stale independent-source proof",
+        smb_sleep_prepare(&sleep_device) == -EBUSY &&
+        !chip.sleep_usb_independent && !chip.sleep_prepared && stopped());
+
+  sleep_setup();
+  sleep_usb_bind();
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
+  check("input-off sleep does not claim active source independence",
+        !smb_sleep_prepare(&sleep_device) && chip.sleep_input_off &&
+        !chip.sleep_usb_independent && stopped());
+  calls = io_ops;
+  smb_charge_control_notifier(&chip.psy_nb, PSY_EVENT_PROP_CHANGED, &budget_supply);
+  check("verified input-off sleep also defers gadget notifications",
+        !hard_wakes && io_ops == calls && chip.sleep_alarm.armed);
+  smb_sleep_complete(&sleep_device);
 
   sleep_setup();
   io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
