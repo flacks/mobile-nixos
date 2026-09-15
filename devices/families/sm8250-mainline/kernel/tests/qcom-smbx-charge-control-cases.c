@@ -893,6 +893,12 @@ static void deadline_setup(void) {
   enable_afp = true;
   hold_open();
 }
+static void advance_to_watchdog_deadline(long delta_ms) {
+  u64 now_ms = ktime_to_ms(ktime_get_boottime());
+  u64 target_ms = chip.safety_feed_deadline_ms + delta_ms;
+  assert(target_ms >= now_ms);
+  jiffies += target_ms - now_ms;
+}
 static bool timeout_latched(void) {
   return chip.safety_fault_latch == -ETIMEDOUT;
 }
@@ -900,15 +906,15 @@ static int deadline_cases(void) {
   policy_cases();
   deadline_setup();
   int pets = io.pets;
-  jiffies = chip.safety_feed_deadline - 1;
+  advance_to_watchdog_deadline(-1);
   check("healthy feed before bark renews the deadline",
         !smb_charge_control_apply(&chip) && usb_held() && afp_on() &&
             io.pets == pets + 1 &&
-            chip.safety_feed_deadline == jiffies + 16000);
+            chip.safety_feed_deadline_ms == ktime_to_ms(ktime_get_boottime()) + 16000);
   for (int delay = 0; delay <= 9000; delay += 9000) {
     deadline_setup();
     pets = io.pets;
-    jiffies = chip.safety_feed_deadline + delay;
+    advance_to_watchdog_deadline(delay);
     check("bark deadline or later stops and latches without feeding",
           smb_charge_control_apply(&chip) == -ETIMEDOUT && timeout_latched() &&
               stopped() && afp_off() && io.pets == pets);
@@ -941,7 +947,7 @@ static int deadline_cases(void) {
   }
   deadline_setup();
   pets = io.pets;
-  jiffies = chip.safety_feed_deadline;
+  advance_to_watchdog_deadline(0);
   union power_supply_propval request = {.intval = 0};
   check("manual stop as the first late operation records timeout before "
         "disarming",
@@ -949,7 +955,7 @@ static int deadline_cases(void) {
             timeout_latched() && stopped() && afp_off() && io.pets == pets);
   deadline_setup();
   pets = io.pets;
-  jiffies = chip.safety_feed_deadline;
+  advance_to_watchdog_deadline(0);
   struct device dev = {.data = &chip};
   check("late suspend still cuts paths but preserves the missed deadline",
         !smb_suspend(&dev) && timeout_latched() && stopped() && afp_off());
@@ -982,7 +988,7 @@ static int deadline_cases(void) {
             !chip.safety_fault_latch && stopped() && io.pets == pets);
   deadline_setup();
   pets = io.pets;
-  jiffies = chip.safety_feed_deadline - 1;
+  advance_to_watchdog_deadline(-1);
   delay_prop = POWER_SUPPLY_PROP_TEMP;
   io_delay = 2;
   check("audit crossing the deadline cuts off before another feed",
@@ -990,7 +996,7 @@ static int deadline_cases(void) {
             stopped() && io.pets == pets);
   deadline_setup();
   pets = io.pets;
-  jiffies = chip.safety_feed_deadline - 1;
+  advance_to_watchdog_deadline(-1);
   delay_write_addr = BARK_BITE_WDOG_PET;
   io_delay = 2;
   check("late feed completion cannot overwrite the old expired deadline",
@@ -998,7 +1004,7 @@ static int deadline_cases(void) {
             stopped() && afp_off() && io.pets == pets + 1);
   deadline_setup();
   request.intval = 0;
-  jiffies = chip.safety_feed_deadline - 1;
+  advance_to_watchdog_deadline(-1);
   delay_write_addr = WD_CFG;
   io_delay = 2;
   check("slow disarm records expiry before invalidating the deadline",
@@ -1037,7 +1043,7 @@ static int deadline_cases(void) {
   for (int control = 0; control < 2; control++) {
     deadline_setup();
     pets = io.pets;
-    jiffies = chip.safety_feed_deadline;
+    advance_to_watchdog_deadline(0);
     io.write_error = control ? CHARGING_ENABLE_CMD : USBIN_CMD_IL;
     check("failed cutoff after timeout retains AFP and forbids feeding",
           smb_charge_control_apply(&chip) < 0 && timeout_latched() &&
@@ -1051,20 +1057,23 @@ static int deadline_cases(void) {
   smb_safety_stop(&chip);
   chip.usb_hold_armed = false;
   jiffies = ~0UL - 10000;
+  test_clock_offset = 1000 - jiffies;
   chip.safety_start_after = jiffies;
   smb_charge_control_apply(&chip);
   jiffies = chip.usb_hold_after;
-  check("armed feed deadline crosses jiffies wrap",
+  check("watchdog deadline uses boottime independently of jiffies wrap",
         !smb_charge_control_apply(&chip) && afp_on() &&
-            chip.safety_feed_deadline < jiffies);
-  jiffies = chip.safety_feed_deadline;
+            chip.safety_feed_deadline_ms ==
+                ktime_to_ms(ktime_get_boottime()) + 16000);
+  advance_to_watchdog_deadline(0);
   check("expiry comparison survives jiffies wrap",
-        smb_charge_control_apply(&chip) == -ETIMEDOUT && timeout_latched() &&
-            stopped());
+        jiffies < 16000 && smb_charge_control_apply(&chip) == -ETIMEDOUT &&
+            timeout_latched() && stopped());
+  test_clock_offset = 0;
 
   deadline_setup();
   pets = io.pets;
-  jiffies = chip.safety_feed_deadline;
+  advance_to_watchdog_deadline(0);
   io.regs[INT_RT_STS] = 0;
   supplier.values[POWER_SUPPLY_PROP_ONLINE] = 0;
   check("physical absence seen first cannot be immediately relatched on disarm",
@@ -1072,7 +1081,7 @@ static int deadline_cases(void) {
             stopped() && afp_off() && io.pets == pets);
   deadline_setup();
   pets = io.pets;
-  jiffies = chip.safety_feed_deadline;
+  advance_to_watchdog_deadline(0);
   smb_handle_usb_plugin(0, &chip);
   check("source IRQ without observed absence cannot erase a timeout",
         timeout_latched() && stopped() && afp_off() && io.pets == pets);
@@ -1085,7 +1094,7 @@ static int deadline_cases(void) {
         smb_charge_control_apply(&chip) < 0 && timeout_latched() && stopped() &&
             io.pets == pets);
   deadline_setup();
-  jiffies = chip.safety_feed_deadline;
+  advance_to_watchdog_deadline(0);
   chip.safety_fault_latch = -EOVERFLOW;
   check("deadline handling preserves an earlier voltage fault",
         smb_charge_control_apply(&chip) == -EOVERFLOW &&
@@ -1215,7 +1224,7 @@ static int legacy_cases(void) {
     jiffies = chip.usb_hold_after;
     smb_charge_control_apply(&chip);
     pets = io.pets;
-    jiffies = chip.safety_feed_deadline;
+    advance_to_watchdog_deadline(0);
     check("limited input retains deadline cutoff and no refeed",
           smb_charge_control_apply(&chip) == -ETIMEDOUT && timeout_latched() &&
               stopped() && afp_off() && io.pets == pets);
@@ -1602,7 +1611,7 @@ static int baseline_main(void) {
   check("accounting cannot bypass the temperature cutoff",
         smb_charge_control_apply(&chip) == -ERANGE && stopped() && afp_off());
   balance_setup(500000);
-  jiffies = chip.safety_feed_deadline;
+  advance_to_watchdog_deadline(0);
   pets = io.pets;
   check("watchdog deadline still owns late input cutoff",
         smb_charge_control_apply(&chip) == -ETIMEDOUT && stopped() &&
@@ -1612,7 +1621,7 @@ static int baseline_main(void) {
   jiffies = ~0UL - 500;
   test_clock_offset = clock - jiffies;
   chip.safety_start_after = chip.usb_hold_after = jiffies - 1;
-  chip.safety_feed_deadline = jiffies + 16000;
+  chip.safety_feed_deadline_ms = ktime_to_ms(ktime_get_boottime()) + 16000;
   check("normal monotonic accounting survives jiffies wrap",
         !tick(0, 1000) && usb_held() &&
             chip.hold_balance.last_ms == clock + 1000);
@@ -1784,6 +1793,65 @@ static void low_soc_cases(void)
          checks - before, failures);
 }
 
+static void boottime_deadline_cases(void)
+{
+  int before = checks;
+  enable_afp = true;
+  hold_balance = false;
+  test_clock_offset = 0;
+  source_setup();
+  running();
+  int pets = io.pets;
+  unsigned long ticks = jiffies;
+  test_clock_offset += SMB_SAFETY_WATCHDOG_DEADLINE_MS - 1;
+  check("armed watchdog remains valid just before the boottime deadline",
+        !smb_safety_watchdog_check(&chip) && jiffies == ticks);
+  test_clock_offset++;
+  check("armed watchdog expires when only time asleep advances",
+        smb_safety_watchdog_check(&chip) == -ETIMEDOUT &&
+        timeout_latched() && jiffies == ticks);
+  check("elapsed sleep cannot be erased by a fresh watchdog feed",
+        smb_charge_control_apply(&chip) == -ETIMEDOUT && stopped() &&
+        afp_off() && io.pets == pets);
+
+  test_clock_offset = 0;
+  source_setup();
+  running();
+  struct device dev = {.data = &chip};
+  check("intentional suspend disarms the watchdog after verified cutoff",
+        !smb_suspend(&dev) && stopped() && afp_off());
+  ticks = jiffies;
+  test_clock_offset += 3600000;
+  smb_resume(&dev);
+  check("a disarmed watchdog permits fresh admission after long sleep",
+        !smb_charge_control_apply(&chip) && !stopped() && afp_on() &&
+        !chip.safety_fault_latch && jiffies == ticks);
+
+  test_clock_offset = 0;
+  source_setup();
+  running();
+  pets = io.pets;
+  io.write_error = USBIN_CMD_IL;
+  check("failed suspend cutoff retains hardware watchdog protection",
+        smb_suspend(&dev) < 0 && !chip.safety_stopped && afp_on());
+  io.write_error = -1;
+  test_clock_offset += SMB_SAFETY_WATCHDOG_DEADLINE_MS;
+  check("time asleep still expires a watchdog retained after cutoff failure",
+        smb_charge_control_apply(&chip) == -ETIMEDOUT && timeout_latched() &&
+        stopped() && afp_off() && io.pets == pets);
+
+  test_clock_offset = 0;
+  enable_afp = false;
+  source_setup();
+  running();
+  test_clock_offset += 3600000;
+  check("watchdog opt-out retains existing elapsed-time behavior",
+        !smb_charge_control_apply(&chip) && !chip.safety_fault_latch);
+  test_clock_offset = 0;
+  printf("Suspend-aware watchdog: %d checks, %d failures\n",
+         checks - before, failures);
+}
+
 /* Keep the accounted 900 mA path in the same mode as the 500 mA path. */
 
 int main(void)
@@ -1869,5 +1937,6 @@ int main(void)
   printf("900 mA mode comparison: %d additional checks, %d failures\n",
          checks - before, failures);
   low_soc_cases();
+  boottime_deadline_cases();
   return failures ? 1 : 0;
 }

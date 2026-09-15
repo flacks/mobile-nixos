@@ -95,6 +95,7 @@ kernelBuilder (
     ++ [
       ./patches/0060-power-supply-qcom-smbx-cut-input-before-validation.patch
       ./patches/0061-power-supply-qcom-smbx-use-hc-mode-for-accounted-900ma.patch
+      ./patches/0062-power-supply-qcom-smbx-use-boottime-watchdog-deadline.patch
     ];
 
     isCompressed = "gz";

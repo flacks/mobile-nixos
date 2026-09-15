@@ -150,7 +150,7 @@ struct smb_chip {
   struct smb_hold_balance hold_balance;
   bool hold_balance_monitoring;
   bool safety_feed_valid;
-  unsigned long safety_feed_deadline;
+  u64 safety_feed_deadline_ms;
   bool safety_afp_enabled, safety_afp_armed;
   int status_change_work;
   unsigned long safety_start_after;

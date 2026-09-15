@@ -1,0 +1,69 @@
+Subject: [PATCH] power: supply: qcom-smbx: count suspend time in watchdog deadlines
+
+The hardware watchdog continues counting while system timekeeping is
+suspended. Use CLOCK_BOOTTIME for the software feed deadline so a later
+feed cannot hide elapsed sleep. Keep the deadline anchored before I/O,
+and retain expiry through failed cutoff/disarm.
+Intentional verified stops still disarm and invalidate the deadline.
+
+This prepares the watchdog for monitored charging during sleep. The
+existing system-suspend input cutoff remains unchanged.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -500,7 +500,7 @@
+ 	bool safety_afp_enabled;
+ 	bool safety_afp_armed;
+ 	bool safety_feed_valid;
+-	unsigned long safety_feed_deadline;
++	u64 safety_feed_deadline_ms;
+ 	struct smb_hold_balance hold_balance;
+ 	bool hold_balance_monitoring;
+ 	bool usb_hold_enabled;
+@@ -1042,7 +1042,7 @@
+ 		return chip->safety_fault_latch;
+ 	if (chip->safety_afp_enabled && chip->safety_afp_armed &&
+ 	    chip->safety_feed_valid &&
+-	    time_after_eq(jiffies, chip->safety_feed_deadline)) {
++	    ktime_to_ms(ktime_get_boottime()) >= chip->safety_feed_deadline_ms) {
+ 		chip->safety_fault_latch = -ETIMEDOUT;
+ 		dev_err(chip->dev, "battery safety: armed watchdog deadline missed; reconnect source\n");
+ 		return -ETIMEDOUT;
+@@ -1052,14 +1052,18 @@
+ 
+ static int smb_safety_watchdog_feed(struct smb_chip *chip)
+ {
+-	unsigned long deadline;
++	u64 deadline_ms;
+ 	int rc;
+ 
+ 	rc = smb_safety_watchdog_check(chip);
+ 	if (rc)
+ 		return rc;
+-	/* Credit time before the write; a slow transaction cannot extend it. */
+-	deadline = jiffies + msecs_to_jiffies(SMB_SAFETY_WATCHDOG_DEADLINE_MS);
++	/*
++	 * Hardware keeps counting while suspended. Credit boottime before the
++	 * write; neither sleep nor a slow transaction may extend the deadline.
++	 */
++	deadline_ms = ktime_to_ms(ktime_get_boottime()) +
++		      SMB_SAFETY_WATCHDOG_DEADLINE_MS;
+ 	rc = regmap_write(chip->regmap, chip->base + BARK_BITE_WDOG_PET,
+ 			  BARK_BITE_WDOG_PET_BIT);
+ 	if (rc)
+@@ -1068,11 +1072,12 @@
+ 	rc = smb_safety_watchdog_check(chip);
+ 	if (rc)
+ 		return rc;
+-	if (chip->safety_afp_enabled && time_after_eq(jiffies, deadline)) {
++	if (chip->safety_afp_enabled &&
++	    ktime_to_ms(ktime_get_boottime()) >= deadline_ms) {
+ 		chip->safety_fault_latch = -ETIMEDOUT;
+ 		return -ETIMEDOUT;
+ 	}
+-	chip->safety_feed_deadline = deadline;
++	chip->safety_feed_deadline_ms = deadline_ms;
+ 	chip->safety_feed_valid = true;
+ 	return 0;
+ }
