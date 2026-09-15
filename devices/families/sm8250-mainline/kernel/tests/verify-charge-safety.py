@@ -87,7 +87,18 @@ def harness(source):
         if line.startswith("#define ") and not line.endswith("\\")
     )
     cases = (HERE / "qcom-smbx-charge-control-cases.c").read_text()
-    return prelude + defines + "\n" + "\n".join(actual) + cases
+    # Run the actual configuration portion of probe against inherited charging.
+    # Later registration/IIO setup is outside this fixture; the boundary must
+    # include every property rejection before the first IIO lookup.
+    probe = source[source.index("static int smb_probe("):]
+    start = probe.index("\tchip->gen = match_data->gen;")
+    end = probe.index("\tchip->usb_in_v_chan = devm_iio_channel_get(")
+    probe_config = ("\nstatic int actual_probe_config(struct smb_chip *chip, "
+                    "const struct smb_match_data *match_data)\n{\nint rc;\n" +
+                    probe[start:end] + "return 0;\n}\n")
+    probe_cases = (HERE / "qcom-smbx-probe-cases.c").read_text()
+    return (prelude + defines + "\n" + "\n".join(actual) + probe_config +
+            probe_cases + cases)
 
 
 def main():

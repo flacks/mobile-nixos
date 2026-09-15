@@ -8,6 +8,7 @@ typedef uint64_t u64;
 #define S64_MIN INT64_MIN
 #define U64_MAX UINT64_MAX
 static bool hold_balance;
+static bool watchdog_afp;
 static u64 test_clock_offset;
 #define ktime_get_boottime() ((u64)(jiffies + test_clock_offset))
 #define ktime_to_ms(value) (value)
@@ -136,7 +137,13 @@ power_supply_get_property_from_supplier(void *psy, int prop,
 struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; };
 struct notifier_block { int unused; };
+struct smb_match_data {
+  int gen;
+  unsigned int icl_max_ua, icl_step_ua, icl_status, usbin_current_scale;
+};
 struct smb_chip {
+  const struct smb_match_data *match_data;
+  unsigned int icl_status, usbin_current_scale;
   struct fwnode_handle *usb_current_node;
   struct notifier_block psy_nb;
   struct delayed_work charge_control_work;
@@ -165,6 +172,29 @@ struct smb_chip {
       safety_current_max;
   unsigned int safety_fv_sel, safety_fcc_sel;
 };
+static struct {
+  bool safety, gauge, supplier, ceiling, hold;
+  unsigned int limit;
+  int limit_error;
+} probe_properties;
+static bool device_property_read_bool(void *dev, const char *name) {
+  if (!strcmp(name, "qcom,software-charge-safety")) return probe_properties.safety;
+  if (!strcmp(name, "qcom,usb-powered-charge-hold")) return probe_properties.hold;
+  abort();
+}
+static bool device_property_present(void *dev, const char *name) {
+  if (!strcmp(name, "qcom,fuel-gauge")) return probe_properties.gauge;
+  if (!strcmp(name, "power-supplies")) return probe_properties.supplier;
+  if (!strcmp(name, "input-current-limit-microamp")) return probe_properties.ceiling;
+  abort();
+}
+static int device_property_read_u32(void *dev, const char *name, unsigned int *value) {
+  if (strcmp(name, "input-current-limit-microamp")) abort();
+  if (probe_properties.limit_error) return probe_properties.limit_error;
+  *value = probe_properties.limit;
+  return 0;
+}
+#define dev_err_probe(dev, error, ...) (error)
 static int regmap_read(struct fake_io *io, unsigned int addr,
                        unsigned int *val) {
   if ((int)addr == delay_read_addr) {

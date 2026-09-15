@@ -91,7 +91,8 @@ kernelBuilder (
       ./patches/0057-power-supply-qcom-smbx-consume-gadget-current.patch
       ./patches/0058-dt-bindings-power-supply-qcom-smbx-usb-current.patch
     ]
-    ++ lib.optional usbCurrentBudget ./patches/0059-arm64-dts-qcom-instantnoodle-usb-current.patch;
+    ++ lib.optional usbCurrentBudget ./patches/0059-arm64-dts-qcom-instantnoodle-usb-current.patch
+    ++ [ ./patches/0060-power-supply-qcom-smbx-cut-input-before-validation.patch ];
 
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];

@@ -59,3 +59,13 @@ power-supply read holds the provider's platform device lock through
 lookup/read/put, so a bound driver cannot be removed during the read.
 Contention returns an error to the safety worker and cuts SDP input. USB
 driver removal is not a substitute for physically testing cable detach.
+
+The charger fixture also executes the actual property-validation portion of
+`smb_probe`, starting with firmware-established input and main charging on.
+It checks invalid limits, missing suppliers/gauge, incompatible accounting
+options and property-read failures, plus independent cutoff write/read faults.
+Software safety on recognized SMB5 must stop inherited charging before those
+configuration checks can return an error. Unsupported hardware and the legacy
+opt-out remain separate. This fixture does not cover allocation or hardware
+identification failures before a register map, base and match are available,
+nor does it prove that a failing physical register access can stop charging.

@@ -1641,6 +1641,7 @@ int main(void)
 {
  int prior = baseline_main();
  check("existing safety cases pass", prior == 0);
+ probe_cases();
  const int permissions[] = {0, 2000, 100000, 500000, 900000};
  const unsigned int expected[] = {0, 0, 100000, 500000, 900000};
  for (size_t i = 0; i < ARRAY_SIZE(permissions); i++) {

@@ -1,0 +1,41 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: cut inherited input before validating safety properties
+
+A rejected 500 mA board ceiling with USB hold enabled returned before the
+first input cutoff. The driver never registered and firmware-established
+charging continued without the software monitor. Other property failures,
+including a missing fuel gauge, take the same early return path.
+
+After establishing the register map, base address, SMB5 match and explicit
+software safety opt-in, cut input and main charging with the existing
+independent controls and readback checks. Do this before configuration
+validation. Keep the later cutoff and first-audit delay, the board ceiling
+restriction and legacy opt-out behavior unchanged.
+
+This does not cover failures before the hardware identity is available, or
+failed register access. An I/O failure is reported and both independent
+cutoff controls are attempted. It is not evidence of a verified cutoff.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -2916,6 +2916,16 @@
+ 	chip->gen = match_data->gen;
+ 	chip->safety_enabled = device_property_read_bool(chip->dev,
+ 						       "qcom,software-charge-safety");
++	/* Once SMB5 and the explicit safety opt-in are known, stop inherited
++	 * charging before a property error can abort probe. The later setup
++	 * cutoff still establishes the watchdog and first-audit delay.
++	 */
++	if (chip->safety_enabled && chip->gen == SMB5) {
++		rc = smb_safety_stop(chip);
++		if (rc)
++			return dev_err_probe(chip->dev, rc,
++					     "could not cut charging before property validation\n");
++	}
+ 	if (chip->safety_enabled &&
+ 	    (chip->gen != SMB5 ||
+ 	     !device_property_present(chip->dev, "qcom,fuel-gauge")))
