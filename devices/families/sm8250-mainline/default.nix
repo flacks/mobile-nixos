@@ -26,6 +26,7 @@ let
         passthru = (old.passthru or { }) // {
           features = (old.passthru.features or { }) // {
             qcomSmbxChargeBalance = true;
+            qcomSmbxSleepMonitor = true;
           };
         };
       });

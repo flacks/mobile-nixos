@@ -97,6 +97,7 @@ kernelBuilder (
       ./patches/0061-power-supply-qcom-smbx-use-hc-mode-for-accounted-900ma.patch
       ./patches/0062-power-supply-qcom-smbx-use-boottime-watchdog-deadline.patch
       ./patches/0063-usb-typec-qcom-wake-on-port-and-pd-interrupts.patch
+      ./patches/0064-power-supply-qcom-smbx-monitor-system-sleep.patch
     ];
 
     isCompressed = "gz";

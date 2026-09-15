@@ -1,0 +1,556 @@
+Subject: [PATCH] power: supply: qcom-smbx: monitor charging across system sleep
+
+Add opt-in alarm-backed auditing across system sleep. Preserve the existing
+input cutoff where charging cannot remain monitored, including threshold
+holding and USB configured-current budgets. Keep an input-off alarm for
+lower-threshold recovery without a cable edge. Defer events until all
+suppliers resume, retain watchdog expiry and source lifecycle ownership,
+and keep shutdown and hibernation cutoffs independent of the alarm path.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -8,6 +8,7 @@
+  * hardware found in pmi8998 and related PMICs.
+  */
+ 
++#include <linux/alarmtimer.h>
+ #include <linux/bits.h>
+ #include <linux/devm-helpers.h>
+ #include <linux/iio/consumer.h>
+@@ -20,6 +21,8 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm.h>
+ #include <linux/pm_wakeirq.h>
++#include <linux/pm_wakeup.h>
++#include <linux/suspend.h>
+ #include <linux/of.h>
+ #include <linux/power_supply.h>
+ #include <linux/property.h>
+@@ -38,6 +41,13 @@
+ static bool watchdog_afp;
+ module_param(watchdog_afp, bool, 0400);
+ MODULE_PARM_DESC(watchdog_afp, "Arm watchdog AFP only during monitored USB input");
++
++/* Opt-in until alarm latency and source wakeups are qualified on hardware. */
++static bool sleep_monitor;
++module_param(sleep_monitor, bool, 0400);
++MODULE_PARM_DESC(sleep_monitor, "Monitor active charging and input-off recovery across sleep");
++
++#define SMB_SLEEP_OFF_POLL_MS 60000
+ 
+ enum smb_generation {
+ 	SMB2,
+@@ -500,6 +510,11 @@
+ 	bool safety_afp_enabled;
+ 	bool safety_afp_armed;
+ 	bool safety_feed_valid;
++	bool sleep_enabled;
++	bool sleep_prepared;
++	bool sleep_source_changed;
++	struct alarm sleep_alarm;
++	struct wakeup_source *sleep_ws;
+ 	u64 safety_feed_deadline_ms;
+ 	struct smb_hold_balance hold_balance;
+ 	bool hold_balance_monitoring;
+@@ -576,6 +591,43 @@
+ 	POWER_SUPPLY_PROP_ONLINE,
+ 	POWER_SUPPLY_PROP_USB_TYPE,
+ };
++
++/* No bus I/O in the alarm callback, including when timekeeping is asleep. */
++static void smb_sleep_alarm(struct alarm *alarm, ktime_t now)
++{
++	struct smb_chip *chip = container_of(alarm, struct smb_chip, sleep_alarm);
++
++	__pm_stay_awake(chip->sleep_ws);
++	pm_system_wakeup();
++}
++
++/* Notify the PM core before deferring an event until suppliers resume. */
++static bool smb_sleep_defer_locked(struct smb_chip *chip, bool source_changed)
++{
++	if (!chip->sleep_prepared)
++		return false;
++	if (source_changed)
++		chip->sleep_source_changed = true;
++	__pm_stay_awake(chip->sleep_ws);
++	pm_system_wakeup();
++	return true;
++}
++
++static bool smb_sleep_defer(struct smb_chip *chip, bool source_changed)
++{
++	guard(mutex)(&chip->charge_control_lock);
++
++	return smb_sleep_defer_locked(chip, source_changed);
++}
++
++static void smb_cleanup_sleep(void *data)
++{
++	struct smb_chip *chip = data;
++
++	alarm_cancel(&chip->sleep_alarm);
++	__pm_relax(chip->sleep_ws);
++	wakeup_source_unregister(chip->sleep_ws);
++}
+ 
+ static int smb_get_prop_usb_online(struct smb_chip *chip, int *val)
+ {
+@@ -1493,6 +1545,22 @@
+ 	return rc;
+ }
+ 
++/* Caller holds charge_control_lock; a deferred edge ends the old cycle. */
++static int smb_sleep_apply_source_event(struct smb_chip *chip)
++{
++	int rc;
++
++	if (!chip->sleep_source_changed)
++		return 0;
++	chip->sleep_source_changed = false;
++	chip->charge_control_inhibited = true;
++	rc = smb_source_apply_limit(chip, 0);
++	if (rc && !chip->safety_fault_latch)
++		chip->safety_fault_latch = -ECOMM;
++	chip->safety_start_after = jiffies + msecs_to_jiffies(SMB_SAFETY_POLL_MS);
++	return rc;
++}
++
+ static int smb_safety_watchdog_init(struct smb_chip *chip)
+ {
+ 	int rc;
+@@ -1835,14 +1903,13 @@
+ 	return 0;
+ }
+ 
+-static int smb_charge_control_apply(struct smb_chip *chip)
++static int smb_charge_control_apply_locked(struct smb_chip *chip)
+ {
+ 	unsigned int source_limit = 0, current_limit;
+ 	const char *stage = "battery audit";
+ 	bool allow_hold, active_charging = false;
+ 	int rc, stop_rc;
+ 
+-	guard(mutex)(&chip->charge_control_lock);
+ 	if (!chip->safety_enabled)
+ 		return smb_charge_control_apply_policy(chip);
+ 	/* Keep inherited charging off across a complete polling interval before
+@@ -1957,6 +2024,15 @@
+ 	return stop_rc ? stop_rc : rc;
+ }
+ 
++static int smb_charge_control_apply(struct smb_chip *chip)
++{
++	guard(mutex)(&chip->charge_control_lock);
++
++	if (chip->sleep_prepared)
++		return -EBUSY;
++	return smb_charge_control_apply_locked(chip);
++}
++
+ /* Caller holds charge_control_lock. Notifications cannot move the deadline. */
+ static unsigned long smb_charge_control_poll_delay(struct smb_chip *chip)
+ {
+@@ -1986,7 +2062,7 @@
+ 
+ 		/* Gauge notifications alone are not a monitoring deadline. */
+ 		/* Preserve an immediate notification queued while this audit ran. */
+-		if (!chip->safety_stopped)
++		if (!chip->safety_stopped && !chip->sleep_prepared)
+ 			queue_delayed_work(system_wq, &chip->charge_control_work,
+ 					   smb_charge_control_poll_delay(chip));
+ 		return;
+@@ -2036,6 +2112,11 @@
+ 		return -EINVAL;
+ 
+ 	mutex_lock(&chip->charge_control_lock);
++	if (chip->sleep_prepared) {
++		mutex_unlock(&chip->charge_control_lock);
++		return -EBUSY;
++	}
++
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_START_THRESHOLD:
+ 		if (val->intval > chip->charge_control_end) {
+@@ -2100,8 +2181,11 @@
+ 	if (event == PSY_EVENT_PROP_CHANGED &&
+ 	    (psy == chip->battery_psy ||
+ 	     (chip->usb_current_node && psy->dev.parent &&
+-	      dev_fwnode(psy->dev.parent) == chip->usb_current_node)))
++	      dev_fwnode(psy->dev.parent) == chip->usb_current_node))) {
++		if (smb_sleep_defer(chip, false))
++			return NOTIFY_OK;
+ 		mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++	}
+ 
+ 	return NOTIFY_OK;
+ }
+@@ -2109,6 +2193,9 @@
+ static void smb_external_power_changed(struct power_supply *psy)
+ {
+ 	struct smb_chip *chip = power_supply_get_drvdata(psy);
++
++	if (smb_sleep_defer(chip, false))
++		return;
+ 
+ 	guard(mutex)(&chip->charge_control_lock);
+ 	/* Registration can notify before probe finishes; removal and suspend
+@@ -2125,9 +2212,14 @@
+ 
+ 	{
+ 		guard(mutex)(&chip->charge_control_lock);
++		chip->sleep_prepared = false;
+ 		chip->safety_ready = false;
+ 		chip->safety_stopped = true;
+ 		chip->usb_hold_armed = false;
++	}
++	if (chip->sleep_enabled) {
++		alarm_cancel(&chip->sleep_alarm);
++		__pm_relax(chip->sleep_ws);
+ 	}
+ 	power_supply_unreg_notifier(&chip->psy_nb);
+ 	cancel_delayed_work_sync(&chip->charge_control_work);
+@@ -2255,6 +2347,10 @@
+ 	unsigned int reg;
+ 	int rc;
+ 
++	guard(mutex)(&chip->charge_control_lock);
++
++	if (chip->sleep_prepared)
++		return -EBUSY;
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_MANUFACTURER:
+ 		val->strval = "Qualcomm";
+@@ -2265,7 +2361,6 @@
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 		return smb_get_current_limit(chip, &val->intval);
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT: {
+-		guard(mutex)(&chip->charge_control_lock);
+ 		rc = regmap_read(chip->regmap, chip->base + USBIN_CURRENT_LIMIT_CFG,
+ 				 &reg);
+ 		if (!rc)
+@@ -2297,15 +2392,20 @@
+ {
+ 	struct smb_chip *chip = power_supply_get_drvdata(psy);
+ 
++	if (smb_sleep_defer(chip, false))
++		return -EBUSY;
++
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+ 		if (chip->safety_enabled) {
+ 			{
+ 				guard(mutex)(&chip->charge_control_lock);
++				if (chip->sleep_prepared)
++					return -EBUSY;
+ 				chip->safety_user_suspend = !val->intval;
++				/* Apply the accepted request before prepare can interleave. */
++				return smb_charge_control_apply_locked(chip);
+ 			}
+-			/* A request to resume input must pass the same safety checks. */
+-			return smb_charge_control_apply(chip);
+ 		}
+ 		return regmap_update_bits(chip->regmap, chip->base + USBIN_CMD_IL,
+ 					  USBIN_SUSPEND_BIT, !val->intval);
+@@ -2316,9 +2416,11 @@
+ 				return -EINVAL;
+ 			{
+ 				guard(mutex)(&chip->charge_control_lock);
++				if (chip->sleep_prepared)
++					return -EBUSY;
+ 				chip->input_requested_ua = val->intval;
++				return smb_charge_control_apply_locked(chip);
+ 			}
+-			return smb_charge_control_apply(chip);
+ 		}
+ 		return smb_set_current_limit(chip, val->intval);
+ 	default:
+@@ -2345,6 +2447,11 @@
+ 	struct smb_chip *chip = data;
+ 	int rc;
+ 
++	guard(mutex)(&chip->charge_control_lock);
++
++	if (smb_sleep_defer_locked(chip, false))
++		return IRQ_HANDLED;
++
+ 	rc = smbx_ov_status(chip);
+ 	if (rc < 0) {
+ 		dev_err(chip->dev, "could not read overvoltage status: %d\n", rc);
+@@ -2368,9 +2475,12 @@
+ 	struct smb_chip *chip = data;
+ 	int rc;
+ 
++	guard(mutex)(&chip->charge_control_lock);
++
++	if (smb_sleep_defer_locked(chip, true))
++		return IRQ_HANDLED;
++
+ 	if (chip->battery_psy) {
+-		guard(mutex)(&chip->charge_control_lock);
+-
+ 		/* A source transition ends the previous charging cycle, even if
+ 		 * a quick reconnect happens before the worker observes absence.
+ 		 * The common policy may start again at the start threshold or
+@@ -2402,6 +2512,11 @@
+ {
+ 	struct smb_chip *chip = data;
+ 
++	guard(mutex)(&chip->charge_control_lock);
++
++	if (smb_sleep_defer_locked(chip, false))
++		return IRQ_HANDLED;
++
+ 	power_supply_changed(chip->chg_psy);
+ 
+ 	return IRQ_HANDLED;
+@@ -2411,6 +2526,11 @@
+ {
+ 	struct smb_chip *chip = data;
+ 	int rc;
++
++	guard(mutex)(&chip->charge_control_lock);
++
++	if (smb_sleep_defer_locked(chip, false))
++		return IRQ_HANDLED;
+ 
+ 	power_supply_changed(chip->chg_psy);
+ 	if (chip->safety_enabled) {
+@@ -2962,6 +3082,10 @@
+ 		return dev_err_probe(chip->dev, -EINVAL,
+ 				     "watchdog AFP requires monitored SMB5 source control\n");
+ 	chip->safety_afp_enabled = watchdog_afp;
++	if (sleep_monitor && !chip->safety_afp_enabled)
++		return dev_err_probe(chip->dev, -EINVAL,
++				     "sleep monitoring requires watchdog AFP\n");
++	chip->sleep_enabled = sleep_monitor;
+ 	chip->input_requested_ua = chip->input_max_ua;
+ 	chip->usb_hold_enabled =
+ 		device_property_read_bool(chip->dev, "qcom,usb-powered-charge-hold");
+@@ -3065,6 +3189,16 @@
+ 	if (rc)
+ 		return dev_err_probe(chip->dev, rc,
+ 				     "Failed to init status change work\n");
++
++	alarm_init(&chip->sleep_alarm, ALARM_BOOTTIME, smb_sleep_alarm);
++	if (chip->sleep_enabled) {
++		chip->sleep_ws = wakeup_source_register(chip->dev, dev_name(chip->dev));
++		if (!chip->sleep_ws)
++			return -ENOMEM;
++		rc = devm_add_action_or_reset(chip->dev, smb_cleanup_sleep, chip);
++		if (rc)
++			return rc;
++	}
+ 
+ 	rc = smb_init_charge_control(chip);
+ 	if (rc)
+@@ -3118,7 +3252,155 @@
+ 	return 0;
+ }
+ 
+-static int smb_suspend(struct device *dev)
++/* The source provider must wake for CC/PD changes, not only cable removal. */
++static bool smb_sleep_source_wakes(struct smb_chip *chip)
++{
++	struct power_supply *source;
++	bool wake;
++
++	if (!device_may_wakeup(chip->dev) ||
++	    device_property_count_u32(chip->dev, "power-supplies") != 1)
++		return false;
++	source = power_supply_get_by_reference(dev_fwnode(chip->dev), "power-supplies");
++	if (IS_ERR_OR_NULL(source))
++		return false;
++	wake = source->dev.parent && device_may_wakeup(source->dev.parent);
++	power_supply_put(source);
++	return wake;
++}
++
++/* USB bus suspend does not retain an SDP configured-current allowance. */
++static bool smb_sleep_independent_source(struct smb_chip *chip)
++{
++	union power_supply_propval type, current_max;
++	unsigned int apsd;
++	int rc;
++
++	rc = power_supply_get_property_from_supplier(chip->chg_psy,
++					POWER_SUPPLY_PROP_USB_TYPE, &type);
++	if (rc)
++		return false;
++	if (smb_source_is_pd(type.intval))
++		return true;
++	rc = power_supply_get_property_from_supplier(chip->chg_psy,
++					POWER_SUPPLY_PROP_CURRENT_MAX, &current_max);
++	if (!rc && type.intval == POWER_SUPPLY_USB_TYPE_C && current_max.intval >= 1500000)
++		return true;
++	rc = regmap_read(chip->regmap, chip->base + APSD_RESULT_STATUS, &apsd);
++	if (rc)
++		return false;
++	apsd &= APSD_RESULT_STATUS_MASK;
++	return apsd == DCP_CHARGER_BIT || apsd == CDP_CHARGER_BIT ||
++	       apsd == OCP_CHARGER_BIT;
++}
++
++static int smb_sleep_prepare(struct device *dev)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++	u64 deadline_ms;
++	unsigned int present;
++	bool active;
++	int rc;
++
++	if (!chip->sleep_enabled)
++		return 0;
++	{
++		guard(mutex)(&chip->charge_control_lock);
++		chip->sleep_prepared = true;
++		chip->sleep_source_changed = false;
++	}
++	cancel_delayed_work_sync(&chip->charge_control_work);
++	{
++		guard(mutex)(&chip->charge_control_lock);
++
++		/* Include cable edges that arrived while draining the worker. */
++		rc = smb_sleep_apply_source_event(chip);
++		if (rc)
++			goto stop;
++		/* All suppliers are still functional in the prepare phase. */
++		deadline_ms = ktime_to_ms(ktime_get_boottime()) + SMB_SAFETY_POLL_MS;
++		rc = smb_charge_control_apply_locked(chip);
++		if (rc) {
++			/* A verified fault cutoff may sleep with input-off monitoring. */
++			rc = smb_hold_pause_input(chip);
++			if (rc)
++				goto failed;
++		}
++		rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &present);
++		if (rc)
++			goto stop;
++		if (!(present & USBIN_PLUGIN_RT_STS_BIT)) {
++			rc = smb_hold_pause_input(chip);
++			if (rc)
++				goto failed;
++			return 0;
++		}
++		/* Missing monitoring must not silently drain a plugged-in phone. */
++		if (!alarmtimer_get_rtcdev() || !smb_sleep_source_wakes(chip)) {
++			rc = -EBUSY;
++			goto stop;
++		}
++		active = !chip->charge_control_inhibited && !chip->safety_input_held &&
++			 chip->safety_afp_armed && chip->safety_feed_valid &&
++			 smb_sleep_independent_source(chip);
++		if (!active) {
++			/* Holding cannot span an unobserved sample interval. */
++			rc = smb_hold_pause_input(chip);
++			if (rc)
++				goto failed;
++			deadline_ms = ktime_to_ms(ktime_get_boottime()) + SMB_SLEEP_OFF_POLL_MS;
++		} else if (ktime_to_ms(ktime_get_boottime()) >= deadline_ms) {
++			rc = -ETIMEDOUT;
++			goto stop;
++		}
++		alarm_start(&chip->sleep_alarm, ms_to_ktime(deadline_ms));
++		dev_dbg(chip->dev, "sleep monitor: active=%u alarm_ms=%llu\n",
++			active, (unsigned long long)deadline_ms);
++		return 0;
++stop:
++		{
++			int stop_rc = smb_hold_pause_input(chip);
++
++			if (stop_rc)
++				rc = stop_rc;
++		}
++failed:
++		/* PM does not complete a device whose own prepare failed. */
++		chip->sleep_prepared = false;
++	}
++	__pm_relax(chip->sleep_ws);
++	mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++	return rc;
++}
++
++static void smb_sleep_complete(struct device *dev)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++	int rc;
++
++	if (!chip->sleep_enabled)
++		return;
++	/* Drain the callback before dropping its wake reference. */
++	alarm_cancel(&chip->sleep_alarm);
++	{
++		guard(mutex)(&chip->charge_control_lock);
++
++		if (!chip->sleep_prepared) {
++			__pm_relax(chip->sleep_ws);
++			return;
++		}
++		chip->sleep_prepared = false;
++		chip->safety_stopped = false;
++		smb_sleep_apply_source_event(chip);
++		/* All suppliers have resumed; expiry is checked before any feed. */
++		rc = smb_charge_control_apply_locked(chip);
++		dev_dbg(chip->dev, "sleep monitor: resume audit=%d\n", rc);
++	}
++	__pm_relax(chip->sleep_ws);
++	mod_delayed_work(system_wq, &chip->charge_control_work, 0);
++}
++
++static int smb_force_suspend(struct device *dev)
+ {
+ 	struct smb_chip *chip = dev_get_drvdata(dev);
+ 	int rc;
+@@ -3147,7 +3429,7 @@
+ {
+ 	struct smb_chip *chip = dev_get_drvdata(dev);
+ 
+-	if (chip->safety_enabled) {
++	if (chip->safety_enabled && !chip->sleep_prepared) {
+ 		{
+ 			guard(mutex)(&chip->charge_control_lock);
+ 			chip->safety_stopped = false;
+@@ -3161,11 +3443,40 @@
+ {
+ 	struct smb_chip *chip = platform_get_drvdata(pdev);
+ 
+-	if (chip->safety_enabled && smb_suspend(&pdev->dev))
++	if (chip->sleep_enabled)
++		alarm_cancel(&chip->sleep_alarm);
++	if (chip->safety_enabled && smb_force_suspend(&pdev->dev))
+ 		dev_err(chip->dev, "could not inhibit charging for shutdown\n");
+ }
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(smb_pm_ops, smb_suspend, smb_resume);
++static int smb_suspend(struct device *dev)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++
++	if (chip->sleep_prepared)
++		return 0;
++	return smb_force_suspend(dev);
++}
++
++static int smb_freeze(struct device *dev)
++{
++	struct smb_chip *chip = dev_get_drvdata(dev);
++
++	if (chip->sleep_enabled)
++		alarm_cancel(&chip->sleep_alarm);
++	return smb_force_suspend(dev);
++}
++
++static const struct dev_pm_ops smb_pm_ops = {
++	.prepare = smb_sleep_prepare,
++	.complete = smb_sleep_complete,
++	.suspend = smb_suspend,
++	.resume = smb_resume,
++	.freeze = smb_freeze,
++	.thaw = smb_resume,
++	.poweroff = smb_freeze,
++	.restore = smb_resume,
++};
+ 
+ static const struct of_device_id smb_match_id_table[] = {
+ 	{ .compatible = "qcom,pmi8998-charger", .data = &pmi8998_match_data },

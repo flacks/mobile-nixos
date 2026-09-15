@@ -9,6 +9,8 @@ typedef uint64_t u64;
 #define U64_MAX UINT64_MAX
 static bool hold_balance;
 static bool watchdog_afp;
+static bool sleep_monitor;
+static unsigned int io_ops;
 static u64 test_clock_offset;
 #define ktime_get_boottime() ((u64)(jiffies + test_clock_offset))
 #define ktime_to_ms(value) (value)
@@ -41,12 +43,20 @@ static int mock_mod(unsigned long delay) { work_pending = true; work_delay = del
 static int mock_queue(unsigned long delay) { if (work_pending) return 0; mock_mod(delay); return 1; }
 #define mod_delayed_work(wq, work, delay) ((void)(wq), (void)(work), mock_mod(delay))
 #define queue_delayed_work(wq, work, delay) ((void)(wq), (void)(work), mock_queue(delay))
-#define cancel_delayed_work_sync(work) ((void)(work), cancels++)
+static void (*cancel_hook)(void);
+static int mock_cancel(void) {
+  if (cancel_hook) { void (*hook)(void) = cancel_hook; cancel_hook = NULL; hook(); }
+  return cancels++;
+}
+#define cancel_delayed_work_sync(work) ((void)(work), mock_cancel())
 struct device {
   void *data, *node;
   struct device *parent;
+  bool may_wake;
 };
 #define dev_get_drvdata(dev) ((dev)->data)
+struct platform_device { struct device dev; };
+#define platform_get_drvdata(pdev) ((pdev)->dev.data)
 enum { SMB2, SMB5 };
 #define power_supply_changed(...) ((void)0)
 enum smb_charge_control_action {
@@ -125,6 +135,7 @@ static struct {
 static int
 power_supply_get_property_from_supplier(void *psy, int prop,
                                         union power_supply_propval *val) {
+  io_ops++;
   supplier.counts[prop]++;
   if (supplier.error == prop)
     return -ENODEV;
@@ -141,6 +152,32 @@ struct smb_match_data {
   int gen;
   unsigned int icl_max_ua, icl_step_ua, icl_status, usbin_current_scale;
 };
+typedef u64 ktime_t;
+struct alarm { u64 deadline; bool armed; };
+struct wakeup_source { bool active; unsigned int wakes; };
+static bool rtc_present;
+static int sleep_source_count, sleep_source_refs, sleep_source_error;
+static struct power_supply sleep_supply;
+static bool sleep_source_present;
+static unsigned int hard_wakes, alarm_cancels;
+#define ms_to_ktime(ms) (ms)
+static void alarm_start(struct alarm *alarm, ktime_t deadline)
+{ alarm->deadline = deadline; alarm->armed = true; }
+static int alarm_cancel(struct alarm *alarm)
+{ int prior = alarm->armed; alarm->armed = false; alarm_cancels++; return prior; }
+static void *alarmtimer_get_rtcdev(void)
+{ return rtc_present ? &rtc_present : NULL; }
+static void __pm_stay_awake(struct wakeup_source *ws)
+{ if (ws) { ws->active = true; ws->wakes++; } }
+static void __pm_relax(struct wakeup_source *ws)
+{ if (ws) ws->active = false; }
+static void wakeup_source_unregister(struct wakeup_source *ws)
+{ if (ws) ws->active = false; }
+static void pm_system_wakeup(void) { hard_wakes++; }
+static bool device_may_wakeup(struct device *dev)
+{ return dev && dev->may_wake; }
+static int device_property_count_u32(void *dev, const char *name)
+{ (void)dev; if (strcmp(name, "power-supplies")) abort(); return sleep_source_count; }
 struct smb_chip {
   const struct smb_match_data *match_data;
   unsigned int icl_status, usbin_current_scale;
@@ -150,6 +187,9 @@ struct smb_chip {
   struct smb_hold_balance hold_balance;
   bool hold_balance_monitoring;
   bool safety_feed_valid;
+  bool sleep_enabled, sleep_prepared, sleep_source_changed;
+  struct alarm sleep_alarm;
+  struct wakeup_source *sleep_ws;
   u64 safety_feed_deadline_ms;
   bool safety_afp_enabled, safety_afp_armed;
   int status_change_work;
@@ -197,6 +237,7 @@ static int device_property_read_u32(void *dev, const char *name, unsigned int *v
 #define dev_err_probe(dev, error, ...) (error)
 static int regmap_read(struct fake_io *io, unsigned int addr,
                        unsigned int *val) {
+  io_ops++;
   if ((int)addr == delay_read_addr) {
     jiffies += io_delay;
     delay_read_addr = -1;
@@ -215,6 +256,7 @@ static int regmap_read(struct fake_io *io, unsigned int addr,
 }
 static int regmap_update_bits(struct fake_io *io, unsigned int addr,
                               unsigned int mask, unsigned int val) {
+  io_ops++;
   if ((int)addr == delay_write_addr) {
     jiffies += io_delay;
     delay_write_addr = -1;
@@ -244,6 +286,7 @@ static int regmap_update_bits(struct fake_io *io, unsigned int addr,
 }
 static int regmap_write(struct fake_io *io, unsigned int addr,
                         unsigned int val) {
+  io_ops++;
   if ((int)addr == delay_write_addr) {
     jiffies += io_delay;
     delay_write_addr = -1;
@@ -287,6 +330,11 @@ static bool device_is_bound(struct device *d)
 { assert(d == &budget_device && provider_locked); return provider_bound; }
 static struct power_supply *power_supply_get_by_reference(void *node, const char *property)
 {
+ if (!strcmp(property, "power-supplies")) {
+   if (sleep_source_error) return ERR_PTR(sleep_source_error);
+   if (!sleep_source_present) return NULL;
+   sleep_source_refs++; return &sleep_supply;
+ }
  assert(node == &budget_node && !strcmp(property, "qcom,usb-current-provider"));
  assert(provider_locked && provider_bound);
  if (supply_error) return ERR_PTR(supply_error);
@@ -294,7 +342,8 @@ static struct power_supply *power_supply_get_by_reference(void *node, const char
  supply_refs++; return &budget_supply;
 }
 static void power_supply_put(struct power_supply *p)
-{ assert(p == &budget_supply && provider_locked && supply_refs == 1); supply_refs--; }
+{ if (p == &sleep_supply) { assert(sleep_source_refs == 1); sleep_source_refs--; return; }
+  assert(p == &budget_supply && provider_locked && supply_refs == 1); supply_refs--; }
 static void device_unlock(struct device *d)
 { assert(d == &budget_device && provider_locked && supply_refs == 0); provider_locked = false; }
 static void put_device(struct device *d)
@@ -302,6 +351,7 @@ static void put_device(struct device *d)
 
 static int power_supply_get_property(void *object, int prop,
                                      union power_supply_propval *val) {
+  io_ops++;
   if (object == &budget_supply) {
     assert(provider_locked && supply_refs == 1 && prop == POWER_SUPPLY_PROP_CURRENT_MAX);
     budget_reads++;

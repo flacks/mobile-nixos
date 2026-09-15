@@ -13,15 +13,18 @@ import tempfile
 
 
 FUNCTIONS = """
+smb_sleep_alarm smb_sleep_defer_locked smb_sleep_defer smb_cleanup_sleep
 smb_charge_control_decide smb_charge_control_next_inhibited
 smb_get_charging_enabled smb_set_charging_enabled smb_safety_update_bits
 smb_safety_watchdog_check smb_safety_watchdog_feed smb_safety_afp_set
 smb_safety_stop smb_hold_balance_pause smb_hold_pause_input
 smb5_set_current_limit_locked smb5_set_current_limit smb_set_current_limit
 smb_source_round_limit smb_source_is_pd smb_usb_current_limit smb_source_default_limit
-smb_source_get_limit smb_source_apply_limit smb_safety_watchdog_init
+smb_source_get_limit smb_source_apply_limit smb_sleep_apply_source_event smb_safety_watchdog_init
 smb_safety_check smb_charge_control_apply_policy smb_hold_balance_sample
-smb_usb_hold_check smb_charge_control_apply smb_suspend smb_resume
+smb_usb_hold_check smb_charge_control_apply_locked smb_charge_control_apply
+smb_force_suspend smb_resume smb_sleep_source_wakes smb_sleep_independent_source
+smb_sleep_prepare smb_sleep_complete smb_suspend smb_freeze smb_shutdown
 smb_restore_charge_state smb_handle_usb_plugin smb_external_power_changed
 smb_set_property smb_handle_wdog_bark smb_charge_control_poll_delay
 smb_charge_control_work smb_charge_control_notifier
@@ -87,6 +90,10 @@ def harness(source):
         if line.startswith("#define ") and not line.endswith("\\")
     )
     cases = (HERE / "qcom-smbx-charge-control-cases.c").read_text()
+    extra_cases = (HERE / "qcom-smbx-sleep-cases.c").read_text()
+    assert cases.count("int main(void)") == 1
+    cases = cases.replace("int main(void)", extra_cases + "\nint main(void)")
+    cases = cases.replace("  boottime_deadline_cases();", "  boottime_deadline_cases();\n  sleep_monitor_cases();")
     # Run the actual configuration portion of probe against inherited charging.
     # Later registration/IIO setup is outside this fixture; the boundary must
     # include every property rejection before the first IIO lookup.
