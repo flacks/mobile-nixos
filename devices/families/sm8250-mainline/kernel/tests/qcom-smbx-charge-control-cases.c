@@ -1637,7 +1637,7 @@ static void current_setup(void)
  work_pending = false; work_delay = -1;
  assert(!device_refs && !supply_refs);
 }
-int main(void)
+static int usb_current_baseline_main(void)
 {
  int prior = baseline_main();
  check("existing safety cases pass", prior == 0);
@@ -1710,4 +1710,91 @@ int main(void)
  check("unrelated power supply does not wake consumer", !work_pending);
  printf("USB current consumer total: %d checks, %d failures\n", checks, failures);
  return failures ? 1 : 0;
+}
+
+/* Keep the accounted 900 mA path in the same mode as the 500 mA path. */
+
+int main(void)
+{
+  int prior = usb_current_baseline_main();
+  if (prior) return prior;
+  int before = checks;
+  enable_afp = true;
+  hold_balance = true;
+  source_setup();
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;
+  check("900 mA Type-C admission uses HC mode at the same ceiling",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        chip.input_max_ua == 900000 && chip.input_requested_ua == 900000 &&
+        chip.input_programmed_ua == 900000 &&
+        io.regs[USBIN_CURRENT_LIMIT_CFG] == 18 &&
+        (io.regs[USBIN_ICL_OPTIONS] & 7) == USBIN_MODE_CHG_BIT &&
+        !(io.regs[CMD_ICL_OVERRIDE] & ICL_OVERRIDE_BIT) &&
+        (io.regs[USBIN_LOAD_CFG] & ICL_OVERRIDE_AFTER_APSD_BIT));
+  check("mode change preserves battery voltage, current, thresholds and AFP",
+        io.regs[FLOAT_VOLTAGE_CFG] == 80 &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10 &&
+        chip.charge_control_start == 75 && chip.charge_control_end == 80 &&
+        chip.safety_afp_armed);
+
+  hold_balance = false;
+  source_setup();
+  check("opt-out retains the previous discrete 900 mA mode",
+        !smb_charge_control_apply(&chip) && chip.input_programmed_ua == 900000 &&
+        (io.regs[USBIN_ICL_OPTIONS] & 7) ==
+          (CFG_USB3P0_SEL_BIT | USB51_MODE_BIT) &&
+        (io.regs[CMD_ICL_OVERRIDE] & ICL_OVERRIDE_BIT) &&
+        !(io.regs[USBIN_LOAD_CFG] & ICL_OVERRIDE_AFTER_APSD_BIT));
+
+  const unsigned int currents[] = {100000, 150000, 500000};
+  const unsigned int modes[] = {0, CFG_USB3P0_SEL_BIT, USBIN_MODE_CHG_BIT};
+  hold_balance = true;
+  for (size_t i = 0; i < ARRAY_SIZE(currents); ++i) {
+    source_setup();
+    check("lower current modes and limits remain unchanged",
+          !smb5_set_current_limit_locked(&chip, currents[i]) &&
+          chip.input_programmed_ua == currents[i] &&
+          (io.regs[USBIN_ICL_OPTIONS] & 7) == modes[i]);
+  }
+
+  const int addresses[] = {USBIN_CURRENT_LIMIT_CFG, USBIN_ICL_OPTIONS,
+                          CMD_ICL_OVERRIDE, USBIN_LOAD_CFG};
+  for (int failure = 0; failure < 3; ++failure) {
+    for (size_t i = 0; i < ARRAY_SIZE(addresses); ++i) {
+      hold_balance = false;
+      source_setup();
+      chip.input_requested_ua = 500000;
+      running();
+      hold_balance = true;
+      if (failure == 0) io.read_error = addresses[i];
+      if (failure == 1) io.write_error = addresses[i];
+      if (failure == 2) io.ignored_write = addresses[i];
+      check("900 mA mode I/O failure cuts input and latches fault",
+            smb5_set_current_limit_locked(&chip, 900000) < 0 &&
+            stopped() && chip.safety_fault_latch == -ECOMM &&
+            chip.input_programmed_ua == 500000);
+      check("failed mode change never changes battery limits",
+            io.regs[FLOAT_VOLTAGE_CFG] == 80 &&
+            io.regs[FAST_CHARGE_CURRENT_CFG] == 10);
+    }
+  }
+
+  const int permissions[] = {0, 2000, 100000, 500000};
+  for (size_t i = 0; i < ARRAY_SIZE(permissions); ++i) {
+    current_setup();
+    budget_value = permissions[i];
+    union power_supply_propval request = {.intval = 900000};
+    check("900 mA request still respects the configured USB allowance",
+          !smb_set_property(&psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &request) &&
+          (permissions[i] < 100000 ? stopped() :
+           chip.input_programmed_ua == (unsigned int)permissions[i]));
+  }
+
+  source_setup();
+  io.props[POWER_SUPPLY_PROP_TEMP] = chip.safety_temp_max;
+  check("new mode cannot bypass temperature cutoff",
+        smb_charge_control_apply(&chip) < 0 && stopped());
+  printf("900 mA mode comparison: %d additional checks, %d failures\n",
+         checks - before, failures);
+  return failures ? 1 : 0;
 }

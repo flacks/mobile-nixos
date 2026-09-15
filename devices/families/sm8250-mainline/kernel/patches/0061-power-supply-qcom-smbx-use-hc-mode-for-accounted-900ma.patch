@@ -1,0 +1,13 @@
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1205,7 +1205,8 @@
+ 		options = hold_balance ? USBIN_MODE_CHG_BIT : USB51_MODE_BIT;
+ 		break;
+ 	case 900000:
+-		options = CFG_USB3P0_SEL_BIT | USB51_MODE_BIT;
++		options = hold_balance ? USBIN_MODE_CHG_BIT :
++			CFG_USB3P0_SEL_BIT | USB51_MODE_BIT;
+ 		break;
+ 	default:
+ 		options = USBIN_MODE_CHG_BIT;

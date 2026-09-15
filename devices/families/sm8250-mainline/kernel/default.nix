@@ -92,7 +92,10 @@ kernelBuilder (
       ./patches/0058-dt-bindings-power-supply-qcom-smbx-usb-current.patch
     ]
     ++ lib.optional usbCurrentBudget ./patches/0059-arm64-dts-qcom-instantnoodle-usb-current.patch
-    ++ [ ./patches/0060-power-supply-qcom-smbx-cut-input-before-validation.patch ];
+    ++ [
+      ./patches/0060-power-supply-qcom-smbx-cut-input-before-validation.patch
+      ./patches/0061-power-supply-qcom-smbx-use-hc-mode-for-accounted-900ma.patch
+    ];
 
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];
