@@ -33,13 +33,27 @@ The old `verify-charge-threshold.sh` covers the initial patch only; it does
 not represent the current safety implementation.
 
 `qcom_smbx.hold_balance=1` is an experimental, default-off boot/module option.
-It requires USB holding and `qcom_smbx.watchdog_afp=1`; neither phone enables
-it by default. Signed gauge estimates use a provisional 0.5 mAh allowance
+It requires USB holding and `qcom_smbx.watchdog_afp=1`; deployments must opt in
+explicitly. Signed gauge estimates use a provisional 0.5 mAh allowance
 and bounded discharge credit. Input stops at the allowance until observed
 discharge repays the debt. Reconnects and deliberate stops preserve debt;
 missed active samples and uncertain cutoffs fault the account. Successful,
-policy-permitted active charging starts a new account. Full suspend still
-cuts input. The 500 and 900 mA input settings use the tested HC mode when opted in.
+policy-permitted active charging starts a new account. The 500 and 900 mA
+input settings use the tested HC mode when opted in.
+
+The separate `qcom_smbx.sleep_monitor=1` option requires watchdog AFP, an RTC
+alarm and wake-capable source detection. It can retain independently budgeted
+active charging until a five-second audit alarm. Threshold holding cuts input
+before sleep and uses a 60-second recovery alarm; uninterrupted system-power
+holding during sleep is not implemented. Without the option, suspend cuts input.
+The driver wakes the system to audit it but does not initiate another suspend.
+
+Repeated-cycle cases exercise five sleep intervals at each of the 500 and
+900 mA fixed-source input budgets. They preserve both empty and positive charge
+accounts across unobserved intervals, require observed repayment before
+readmission, and cross the lower threshold during the final sleep interval.
+These cases do not establish physical sleep-time discharge, wake latency or
+net energy over repeated system suspend. Those require a target measurement.
 
 Host tests do not calibrate the gauge, prove battery charge accuracy, model
 kernel concurrency, or qualify physical charging sources. Exact-kernel

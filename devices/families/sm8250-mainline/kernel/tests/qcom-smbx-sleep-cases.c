@@ -49,6 +49,51 @@ static void sleep_usb_bind(void)
   budget_supply.dev.parent = &budget_device;
 }
 
+static void repeated_sleep_holding_cases(void)
+{
+  int before = checks;
+  for (int budget = 500000; budget <= 900000; budget += 400000) {
+    balance_setup(budget);
+    sleep_enable();
+    for (int cycle = 0; cycle < 5; cycle++) {
+      io.props[POWER_SUPPLY_PROP_CAPACITY] = 79 - cycle;
+      /* Keep the crossing in the sleep interval, not in preparation. */
+      if (cycle == 4) io.props[POWER_SUPPLY_PROP_CAPACITY] = 76;
+      /* Seed both an empty account and bounded existing charge debt. */
+      chip.hold_balance.charge_uams = cycle % 2 ? 250000000 : 0;
+      check("repeated holding prepares only with verified input cutoff",
+            !smb_sleep_prepare(&sleep_device) && chip.sleep_input_off &&
+            chip.sleep_prepared && stopped() && afp_off());
+      s64 debt = chip.hold_balance.charge_uams;
+      if (cycle == 4) io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
+      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = -250000;
+      fire_sleep_alarm(60000);
+      smb_sleep_complete(&sleep_device);
+      check("repeated holding releases its alarm and wake ownership",
+            !chip.sleep_prepared && !chip.sleep_alarm.armed &&
+            !sleep_wake_source.active && !sleep_source_refs);
+      if (cycle == 4) {
+        check("sleep-time lower crossing starts a fresh permitted charge cycle",
+              !stopped() && !chip.charge_control_inhibited && afp_on() &&
+              !chip.hold_balance.initialized && !chip.hold_balance.fault);
+      } else {
+        check("unobserved sleep does not erase accumulated holding debt",
+              (debt > 0 ? stopped() : usb_held()) &&
+              chip.charge_control_inhibited &&
+              chip.hold_balance.charge_uams == debt && !chip.hold_balance.fault);
+        for (int tick_number = 0; tick_number < 8; tick_number++)
+          check("one-second recovery audits survive repeated sleep",
+                !tick(-250000, 1000) && !chip.hold_balance.fault &&
+                !chip.safety_fault_latch);
+        check("observed awake discharge restores useful threshold holding",
+              usb_held() && afp_on() && chip.input_programmed_ua == budget);
+      }
+    }
+  }
+  test_clock_offset = 0;
+  printf("Repeated sleep holding: %d checks, %d failures\n", checks - before, failures);
+}
+
 static void sleep_monitor_cases(void)
 {
   int before = checks;
@@ -408,4 +453,5 @@ static void sleep_monitor_cases(void)
   sleep_monitor = false;
   test_clock_offset = 0;
   printf("Sleep monitoring: %d checks, %d failures\n", checks - before, failures);
+  repeated_sleep_holding_cases();
 }
