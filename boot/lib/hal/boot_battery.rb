@@ -82,7 +82,9 @@ module Hal
           begin
             current = Integer(File.read(path), 10)
             maximum = Integer(File.read(File.join(@root, name, "max_brightness")), 10)
-            cap = [1, maximum * @percent / 100].max
+            # MRuby division can retain a fraction (1023 * 5 / 100 => 51.15).
+            # Sysfs brightness accepts an integer, so round down explicitly.
+            cap = [1, (maximum * @percent / 100).to_i].max
             next unless current > cap
             @changed[path] ||= [current, cap]
             File.write(path, cap.to_s)

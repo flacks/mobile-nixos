@@ -21,11 +21,11 @@ write.call("typec", "POWER_SUPPLY_TYPE=USB\nPOWER_SUPPLY_ONLINE=bad\n")
 check.call(reader.read[:online].nil?, "Invalid source must be unknown")
 
 path = File.join(root, "display", "brightness")
-File.write(File.join(root, "display", "max_brightness"), "1000")
-File.write(path, "400")
+File.write(File.join(root, "display", "max_brightness"), "1023\n")
+File.write(path, "400\n")
 backlight = Hal::BootBattery::Backlight.new(["display"], 5, root)
 backlight.dim
-check.call(File.read(path) == "50", "Real interpreter must dim backlight")
+check.call(File.read(path) == "51", "Real interpreter must dim backlight")
 backlight.restore
 check.call(File.read(path) == "400", "Real interpreter must restore backlight")
 puts({runtime_checks: checks, passed: true}.to_json)
