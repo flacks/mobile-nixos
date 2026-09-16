@@ -115,6 +115,9 @@ in
         "phy_qcom_qmp_ufs"
         "phy_qcom_snps_femto_v2"
         "qcom_pmic_tcpm"
+        # SMB5 needs this IIO provider before an initrd battery hold. Waiting
+        # for stage-2 coldplug leaves its input disabled after deferred probe.
+        "qcom_spmi_adc5"
         "qcom_smbx"
         "qcom_refgen_regulator"
         "qcom_usb_vbus_regulator"
