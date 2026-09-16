@@ -81,6 +81,10 @@ class Tasks::Mount < Task
 
   def refresh_lvm()
     return if Configuration["standaloneRecovery"]
+    # Dependency probing must not activate disks behind the boot gate.
+    if Configuration["bootBattery"] && Configuration["bootBattery"]["enable"]
+      return unless Targets[:BootBattery].ran
+    end
 
     unless System.which("lvm").nil? then
       begin

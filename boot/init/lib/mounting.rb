@@ -68,6 +68,9 @@ module Mounting
         depends: config["depends"],
       )
 
+      battery_gate = Configuration["bootBattery"] && Configuration["bootBattery"]["enable"]
+      task.add_dependency(:Target, :BootBattery) if battery_gate
+
       # TODO: Handle failures gracefully
       # init_fail FFFF00 root_mount_failure "Could not mount root filesystem"
 
@@ -76,6 +79,7 @@ module Mounting
           device,
           type: config["fsType"],
         )
+        resize_task.add_dependency(:Target, :BootBattery) if battery_gate
         task.add_dependency(:Task, resize_task)
       end
 
@@ -103,4 +107,3 @@ module Mounting
     end
   end
 end
-

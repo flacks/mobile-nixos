@@ -21,6 +21,7 @@ let
   libs = concatMapStringsSep " " (name: "${../lib}/${name}") [
     "00-monkey_patches/*.rb"
     "hal/recovery.rb"
+    "hal/boot_battery.rb"
     "evdev/*.rb"
     "init/configuration.rb"
     "linux/*.rb"

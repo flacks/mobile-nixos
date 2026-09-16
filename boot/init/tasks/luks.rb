@@ -47,6 +47,9 @@ class Tasks::Luks < Task
     #    "preOpenCommands",
     #    "yubikey",
     @info = info
+    if Configuration["bootBattery"] && Configuration["bootBattery"]["enable"] && !Configuration["standaloneRecovery"]
+      add_dependency(:Target, :BootBattery)
+    end
     @provider = (Configuration["luksUnlockProviders"] || {})[mapper]
     @cryptsetup_args = []
     if @info["allowDiscards"]

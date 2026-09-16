@@ -47,4 +47,19 @@
   # Declare the USB 2.0 configured-device budget instead of configfs's 2 mA
   # default. Source detection and charging safety remain the charger's job.
   mobile.usb.gadgetfs.maxPower = lib.mkDefault 500;
+
+  # Opt-in startup headroom policy, pending physical low-battery qualification.
+  # These are not vendor-calibrated cutoff values. Kernel charge and thermal
+  # protections remain active independently, including in GNOME Maximize mode.
+  mobile.boot.stage-1.battery = {
+    battery = "bq27411-0";
+    inputs = [
+      "pm8150b-charger"
+      "tcpm-source-psy-c440000.spmi:pmic@2:typec@1500"
+    ];
+    minimumCapacity = lib.mkDefault 5;
+    resumeCapacity = lib.mkDefault 10;
+    minimumVoltage = lib.mkDefault 3600000;
+    backlights = [ "ae94000.dsi.0" ];
+  };
 }

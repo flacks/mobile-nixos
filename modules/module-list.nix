@@ -25,6 +25,7 @@
   ./hardware-soc.nix
   ./hardware.nix
   ./initrd-base.nix
+  ./initrd-battery.nix
   ./initrd-boot-gui.nix
   ./initrd-fbterm.nix
   ./initrd-fail.nix
