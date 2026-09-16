@@ -17,6 +17,11 @@ class Tasks::BootBattery < SingletonTask
     end
     add_dependency(:Mount, "/sys")
     add_dependency(:Mount, "/run")
+    (@config["deferredMounts"] || []).each do |mount|
+      task = Tasks::Mount.registry[Tasks::Mount.normalize_mountpoint(mount)]
+      raise "Missing battery-gated backing mount: #{mount}" unless task
+      task.add_dependency(:Target, :BootBattery)
+    end
     Targets[:BootBattery].add_dependency(:Task, self)
     Targets[:SwitchRoot].add_dependency(:Target, :BootBattery)
   end

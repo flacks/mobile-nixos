@@ -36,7 +36,7 @@ runCommand "mobile-boot-battery-tests"
     PY
     mrbc -g -o $out/tasks.mrb tasks.rb
     mrbc -g -o $out/runtime.mrb runtime.rb
-    for mode in recover no-resize failed-poweroff disabled standalone; do
+    for mode in recover no-resize backing-mount failed-poweroff disabled standalone; do
       ${mobile-nixos.stage-1.script-loader}/bin/loader $out/tasks.mrb "$mode" >> $out/results
     done
     ${mobile-nixos.stage-1.script-loader}/bin/loader $out/runtime.mrb "$PWD/fixture" >> $out/results

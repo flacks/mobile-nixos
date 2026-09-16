@@ -49,6 +49,17 @@ in
       default = [ ];
       description = "Exact backlight names to dim while normal boot is held.";
     };
+    deferredMounts = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Additional stage-1 special mounts to hold until battery admission,
+        such as the writable backing filesystem of a file-based LUKS root.
+        These must not provide drivers, firmware or USB recovery needed by
+        the gate itself. Normal boot filesystems and LUKS unlock are already
+        gated without this list.
+      '';
+    };
     brightnessPercent = lib.mkOption {
       type = lib.types.ints.between 1 100;
       default = 5;
@@ -65,6 +76,22 @@ in
       {
         assertion = cfg.resumeCapacity > cfg.minimumCapacity;
         message = "The stage-1 battery recovery capacity must exceed initial boot capacity.";
+      }
+      {
+        assertion = lib.all (
+          mount:
+          builtins.hasAttr mount config.boot.specialFileSystems
+          && !(builtins.elem mount [
+            "/"
+            "/dev"
+            "/proc"
+            "/sys"
+            "/run"
+            "/sys/kernel/config"
+            "/vendor"
+          ])
+        ) cfg.deferredMounts;
+        message = "Deferred battery-gate mounts must exist and must not be essential initrd or USB mounts.";
       }
     ];
     mobile.boot.stage-1.bootConfig.bootBattery = cfg;

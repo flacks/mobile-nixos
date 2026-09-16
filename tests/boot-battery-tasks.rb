@@ -7,12 +7,12 @@ require "fileutils"
 require "tmpdir"
 
 ROOT = File.expand_path("..", __dir__)
-MODES = %w[recover no-resize failed-poweroff disabled standalone]
+MODES = %w[recover no-resize backing-mount failed-poweroff disabled standalone]
 unless ARGV[0]
   MODES.each do |mode|
     raise "Failed #{mode}" unless system(RbConfig.ruby, __FILE__, mode)
   end
-  puts "5 task resolver scenarios passed"
+  puts "6 task resolver scenarios passed"
   exit
 end
 mode = ARGV[0]
@@ -34,6 +34,7 @@ Configuration = {
     "enable" => mode != "disabled", "battery" => "gauge", "inputs" => ["charger", "typec"],
     "minimumCapacity" => 5, "resumeCapacity" => 10, "minimumVoltage" => 3_600_000,
     "stableSeconds" => 10, "unplugGraceSeconds" => 10, "backlights" => [], "brightnessPercent" => 5,
+    "deferredMounts" => mode == "backing-mount" ? ["/run/initramfs/storage"] : [],
   },
   "standaloneRecovery" => mode == "standalone",
 }
@@ -117,7 +118,8 @@ class Tasks::BootBattery
   def sleep(seconds)
     raise "Gate did not release" if $clock > 60
     forbidden = $events.any? do |event|
-      [:resize, :unlock, :switch_root, :lvm].include?(event[0]) || event == [:mount, "/mnt"]
+      [:resize, :unlock, :switch_root, :lvm].include?(event[0]) ||
+        (event[0] == :mount && ["/mnt", "/run/initramfs/storage"].include?(event[1]))
     end
     raise "Disk or desktop ran while battery gate held: #{$events}" if forbidden
     raise "USB recovery was not ready" unless $events.include?([:gadget])
@@ -136,7 +138,7 @@ end
 class << FileUtils
   def mkdir_p(path)
     path = File.expand_path(path)
-    raise "Unexpected directory #{path}" unless ["/run/boot", "/mnt", "/dev", "/proc", "/sys", "/run"].include?(path)
+    raise "Unexpected directory #{path}" unless ["/run/boot", "/mnt", "/dev", "/proc", "/sys", "/run", "/run/initramfs/storage"].include?(path)
   end
 end
 
@@ -146,18 +148,24 @@ Configuration["nixos"] = {"boot" => {"specialFileSystems" => %w[/dev /proc /sys 
 end.to_h}}
 Configuration["bootFileSystems"] = {"/" => {"device" => "/dev/null", "fsType" => "ext4", "options" => [], "depends" => [], "autoResize" => mode != "no-resize"}}
 Configuration["luksDevices"] = {"root" => {"device" => "/dev/null"}}
+if mode == "backing-mount"
+  Configuration["nixos"]["boot"]["specialFileSystems"]["/run/initramfs/storage"] = {
+    "device" => "/dev/null", "fsType" => "ext4", "options" => ["rw"], "depends" => [],
+  }
+  Configuration["luksUnlockProviders"] = {"root" => {"mounts" => ["/run/initramfs/storage"]}}
+end
 Mounting.create_special_mount_points
 Mounting.create_boot_mount_points
 Targets[:Environment]
 Targets[:Graphics].add_dependency(:Task, Tasks::UDev.instance)
 Targets[:SwitchRoot].add_dependency(:Task, Tasks::UDev.instance)
 Tasks::SwitchRoot.instance
-if %w[recover no-resize failed-poweroff].include?(mode)
+if %w[recover no-resize backing-mount failed-poweroff].include?(mode)
   Tasks::Mount.registry["/mnt"].refresh_lvm
 end
 Tasks.go
 
-if %w[recover no-resize failed-poweroff].include?(mode)
+if %w[recover no-resize backing-mount failed-poweroff].include?(mode)
   raise "Expected held then admitted boot" unless $clock == 30 && $events.include?([:gate_status, "boot"])
   admitted = $events.index([:gate_status, "boot"])
   %i[resize unlock switch_root].each do |event|
@@ -166,6 +174,9 @@ if %w[recover no-resize failed-poweroff].include?(mode)
     raise "Missing or premature #{event}" unless index && index > admitted
   end
   raise "Missing or premature root mount" unless $events.index([:mount, "/mnt"]) > admitted
+  if mode == "backing-mount"
+    raise "Backing filesystem mounted before admission" unless $events.index([:mount, "/run/initramfs/storage"]) > admitted
+  end
   raise "Poweroff handling missing" if mode == "failed-poweroff" && !$events.include?([:poweroff])
   raise "Attached charger caused poweroff" if mode == "recover" && $events.include?([:poweroff])
 else
