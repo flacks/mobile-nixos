@@ -68,12 +68,17 @@ existing device acceptance procedure is repeated.
 
 `tests/verify-mhi-mission.py <unpatched-kernel-source>` reconstructs the selected
 MHI source from this package's ordered patches and compiles the actual Mission
-transition and device destruction functions against a small bus fixture. It
-checks that duplicate initialization preserves embedded clients and event rings,
+transition, device creation and destruction functions against a small bus fixture.
+It checks that duplicate initialization preserves embedded clients and event rings,
 failed initialization can retry, hardware state is validated, and generic MHI
-controllers retain their behavior. Three mutations must fail the behavioral
-checks. Power-up, shutdown and recovery reset placement is checked separately
+controllers retain their behavior. It injects allocation failure before the first
+client and after partial creation, and checks that duplicate events retry missing
+clients with balanced wake references, without disturbing existing clients or
+transport rings. Four mutations must fail the behavioral checks. Power-up,
+shutdown and recovery reset placement is checked separately
 in source; the fixture does not execute those complete hardware lifecycles.
+Bus operations and reference accounting are mocked. Allocation retry coverage
+does not establish recovery from the creator's separate `device_add()` failures.
 
 Patch 0067 addresses destructive duplicate initialization when polling and the
 hardware EE event both queue Mission mode. Two retained failed OnePlus 8 boots

@@ -68,8 +68,9 @@ def main():
         pm, main, header = (texts[f] for f in FILES)
         mission = function(pm, 'mhi_pm_mission_mode_transition')
         destroy = function(main, 'mhi_destroy_device')
+        create = function(main, 'mhi_create_devices')
         template = (HERE / 'mhi-mission-cases.c').read_text()
-        code = template.replace('/* ACTUAL_FUNCTIONS */', destroy + '\n' + mission)
+        code = template.replace('/* ACTUAL_FUNCTIONS */', destroy + '\n' + create + '\n' + mission)
         result = run(root, code, 'mission')
         receipt = {'patches': manifest,
                    'source_sha256': {f: hashlib.sha256(s.encode()).hexdigest()
@@ -98,18 +99,20 @@ def main():
                                                  'mhi_cntrl->ee == ee &&', 1),
             'missing_completion': mission.replace('mhi_cntrl->mission_mode_done = true;',
                                                  'mhi_cntrl->mission_mode_done = false;', 1),
+            'missing_client_retry': mission.replace('\t\tmhi_create_devices(mhi_cntrl);',
+                                                     '\t\t/* Missing allocation retry. */', 1),
         }
         receipt['mutants'] = {}
         for name, mutated in mutants.items():
             assert mutated != mission, name
             tested = run(root, template.replace('/* ACTUAL_FUNCTIONS */',
-                                                destroy + '\n' + mutated), name)
+                                                destroy + '\n' + create + '\n' + mutated), name)
             assert tested.returncode != 0, name
             receipt['mutants'][name] = 'rejected'
         receipt['lifecycle_reset_source_checks'] = 'passed; source placement only'
         if args.output:
             args.output.write_text(json.dumps(receipt, indent=2) + '\n')
-        print('Lifecycle reset placement and three regression mutations passed')
+        print('Lifecycle reset placement and four regression mutations passed')
 
 
 if __name__ == '__main__':
