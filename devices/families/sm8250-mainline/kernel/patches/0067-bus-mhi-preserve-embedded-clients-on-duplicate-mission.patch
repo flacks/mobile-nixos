@@ -1,0 +1,92 @@
+Subject: [PATCH] bus: mhi: preserve embedded clients on duplicate Mission events
+
+The embedded SDX55 polling fallback can race the hardware EE event and
+queue Mission initialization twice. The second invocation removes the
+AMSS clients just created by the first and resets their hardware event
+rings. Two failed OnePlus 8 boots show this replay before QRTR and runtime
+firmware service fail; successful comparison boots initialize once.
+
+Remember completed initialization for embedded controllers. Validate the
+current hardware EE before ignoring a duplicate, allow failed setup to
+retry, and clear completion on shutdown, recovery and a new power-up.
+Other MHI controllers retain their existing behavior.
+
+diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
+--- a/drivers/bus/mhi/host/pm.c
++++ b/drivers/bus/mhi/host/pm.c
+@@ -417,6 +417,18 @@
+ 		wake_up_all(&mhi_cntrl->state_event);
+ 		return -EIO;
+ 	}
++	/*
++	 * The embedded poll fallback and an EE event can queue the same
++	 * transition. The state worker serializes both calls, but replaying
++	 * this body would destroy the newly created Mission-mode clients.
++	 * Validate hardware above and skip only a completed initialization.
++	 */
++	if (mhi_cntrl->embedded_sbl &&
++	    mhi_cntrl->mission_mode_done && current_ee == ee) {
++		write_unlock_irq(&mhi_cntrl->pm_lock);
++		return 0;
++	}
++	mhi_cntrl->mission_mode_done = false;
+ 	mhi_cntrl->ee = ee;
+ 	write_unlock_irq(&mhi_cntrl->pm_lock);
+ 
+@@ -543,6 +555,13 @@
+ 	 */
+ 	mhi_create_devices(mhi_cntrl);
+ 
++	write_lock_irq(&mhi_cntrl->pm_lock);
++	if (mhi_cntrl->embedded_sbl && mhi_cntrl->ee == ee &&
++	    MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state) &&
++	    !MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
++		mhi_cntrl->mission_mode_done = true;
++	write_unlock_irq(&mhi_cntrl->pm_lock);
++
+ 	read_lock_bh(&mhi_cntrl->pm_lock);
+ 
+ error_mission_mode:
+@@ -711,6 +730,7 @@
+ 	}
+ 
+ 	mhi_cntrl->ee = MHI_EE_DISABLE_TRANSITION;
++	mhi_cntrl->mission_mode_done = false;
+ 	mhi_cntrl->dev_state = MHI_STATE_RESET;
+ 
+ 	/* Wake up threads waiting for state transition */
+@@ -1287,6 +1307,7 @@
+ 	mhi_write_reg(mhi_cntrl, mhi_cntrl->bhi, BHI_INTVEC, 0);
+ 	mhi_cntrl->pm_state = MHI_PM_POR;
+ 	mhi_cntrl->ee = MHI_EE_MAX;
++	mhi_cntrl->mission_mode_done = false;
+ 	current_ee = mhi_get_exec_env(mhi_cntrl);
+ 	write_unlock_irq(&mhi_cntrl->pm_lock);
+ 
+@@ -1380,6 +1401,7 @@
+ 
+ 	/* mark device inactive to avoid any further host processing */
+ 	mhi_cntrl->ee = MHI_EE_DISABLE_TRANSITION;
++	mhi_cntrl->mission_mode_done = false;
+ 	mhi_cntrl->dev_state = MHI_STATE_RESET;
+ 
+ 	wake_up_all(&mhi_cntrl->state_event);
+diff --git a/include/linux/mhi.h b/include/linux/mhi.h
+--- a/include/linux/mhi.h
++++ b/include/linux/mhi.h
+@@ -371,6 +371,7 @@
+  * @pm_state: MHI power management state
+  * @db_access: DB access states
+  * @ee: MHI device execution environment
++ * @mission_mode_done: Embedded Mission initialization completed in this lifecycle
+  * @dev_state: MHI device state
+  * @dev_wake: Device wakeup count
+  * @pending_pkts: Pending packets for the controller
+@@ -452,6 +453,7 @@
+ 	u32 pm_state;
+ 	u32 db_access;
+ 	enum mhi_ee_type ee;
++	bool mission_mode_done;
+ 	enum mhi_state dev_state;
+ 	atomic_t dev_wake;
+ 	atomic_t pending_pkts;

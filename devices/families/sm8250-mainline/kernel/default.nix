@@ -100,6 +100,7 @@ kernelBuilder (
       ./patches/0064-power-supply-qcom-smbx-monitor-system-sleep.patch
       ./patches/0065-power-supply-qcom-smbx-defer-input-off-sleep-notifications.patch
       ./patches/0066-power-supply-qcom-smbx-defer-independent-usb-sleep-notifications.patch
+      ./patches/0067-bus-mhi-preserve-embedded-clients-on-duplicate-mission.patch
     ];
 
     isCompressed = "gz";

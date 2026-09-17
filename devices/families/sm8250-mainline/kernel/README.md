@@ -63,3 +63,21 @@ Host verification cannot replace a physical rebase acceptance run. Display,
 touch/resume, USB role switching, Wi-Fi, gauge behavior, audio, charging,
 storage integrity, and cold-boot reliability remain hardware risks until the
 existing device acceptance procedure is repeated.
+
+## Embedded modem Mission initialization regression
+
+`tests/verify-mhi-mission.py <unpatched-kernel-source>` reconstructs the selected
+MHI source from this package's ordered patches and compiles the actual Mission
+transition and device destruction functions against a small bus fixture. It
+checks that duplicate initialization preserves embedded clients and event rings,
+failed initialization can retry, hardware state is validated, and generic MHI
+controllers retain their behavior. Three mutations must fail the behavioral
+checks. Power-up, shutdown and recovery reset placement is checked separately
+in source; the fixture does not execute those complete hardware lifecycles.
+
+Patch 0067 addresses destructive duplicate initialization when polling and the
+hardware EE event both queue Mission mode. Two retained failed OnePlus 8 boots
+show this duplication; five successful comparisons initialize once. The host
+regression demonstrates the software defect, but modem startup reliability and
+charging qualification still require testing the resulting kernel on Chimera.
+This patch does not establish a cause or fix for the separate resume timeout.
