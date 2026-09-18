@@ -92,6 +92,9 @@ in
       package = kernelPackage;
       modular = true;
       modules = [
+        # CPU frequency policies need the EPSS L3 interconnect provider.
+        # Load it before a battery hold, rather than stage-2 coldplug.
+        "icc_osm_l3"
         # qcom_pon populates the PMIC power-key/resin children. Stage 2 has no
         # module tree, so load the parent while the stage-1 closure is mounted.
         "qcom_pon"
