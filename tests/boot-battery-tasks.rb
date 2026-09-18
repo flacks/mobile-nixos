@@ -47,6 +47,7 @@ module Progress
   def self.start; end
   def self.update(state)
     $events << [:label, state[:label]] if state[:label]
+    $events << [:battery_hold, state[:battery_hold]] if state.key?(:battery_hold)
   end
 end
 module System
@@ -123,6 +124,7 @@ class Tasks::BootBattery
     end
     raise "Disk or desktop ran while battery gate held: #{$events}" if forbidden
     raise "USB recovery was not ready" unless $events.include?([:gadget])
+    raise "Splash was not told to idle while held" unless $events.select { |event| event[0] == :battery_hold }.last == [:battery_hold, true]
     $clock += seconds
   end
 end
@@ -168,10 +170,12 @@ Tasks.go
 if %w[recover no-resize backing-mount failed-poweroff].include?(mode)
   raise "Expected held then admitted boot" unless $clock == 30 && $events.include?([:gate_status, "boot"])
   admitted = $events.index([:gate_status, "boot"])
+  resumed = $events.index([:battery_hold, nil])
+  raise "Splash did not resume at admission" unless resumed && resumed > admitted
   %i[resize unlock switch_root].each do |event|
     next if event == :resize && mode == "no-resize"
     index = $events.index([event])
-    raise "Missing or premature #{event}" unless index && index > admitted
+    raise "Missing or premature #{event}" unless index && index > resumed
   end
   raise "Missing or premature root mount" unless $events.index([:mount, "/mnt"]) > admitted
   if mode == "backing-mount"
@@ -180,6 +184,7 @@ if %w[recover no-resize backing-mount failed-poweroff].include?(mode)
   raise "Poweroff handling missing" if mode == "failed-poweroff" && !$events.include?([:poweroff])
   raise "Attached charger caused poweroff" if mode == "recover" && $events.include?([:poweroff])
 else
+  raise "Inactive gate changed splash polling" if $events.any? { |event| event[0] == :battery_hold }
   raise "Gate unexpectedly polled" if $events.any? { |event| event[0] == :sample }
   if mode == "standalone"
     raise "Recovery created normal disk tasks" unless (Tasks::Luks.registry || {}).empty? && !Tasks::Mount.registry["/mnt"]

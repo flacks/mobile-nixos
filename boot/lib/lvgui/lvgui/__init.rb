@@ -132,11 +132,13 @@ module LVGUI
   end
 
   # Runs the app, black boxes LVGL things.
-  def self.main_loop()
+  # A caller can supply a rate callback for a mostly idle UI. Other apps keep
+  # the normal rate, including nested animation loops during splash exit.
+  def self.main_loop(refresh_rate: nil)
     # Main loop
     while true
       LVGL::Hacks::LVTask.handle_tasks
-      sleep(1.0/REFRESH_RATE)
+      sleep(1.0 / (refresh_rate ? refresh_rate.call : REFRESH_RATE))
       yield if block_given?
     end
   end

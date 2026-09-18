@@ -33,12 +33,26 @@ runCommand "mobile-boot-battery-tests"
     gate = (root / 'init/tasks/boot_battery.rb').read_text()
     Path('tasks.rb').write_text('\n'.join([source, modes, prelude, tasks, helper, gate, body]))
     Path('runtime.rb').write_text('\n'.join([source, helper, Path('${./boot-battery-runtime.rb}').read_text()]))
+    # Exercise the real render loop and splash message consumer with fake IPC
+    # and rendering, using the same fixtures as the host Ruby test.
+    gui = (root / 'lib/lvgui/lvgui/__init.rb').read_text()
+    rate = next(line for line in gui.splitlines() if 'REFRESH_RATE =' in line)
+    main_loop = gui[gui.index('  def self.main_loop('):gui.index('  def self.focus_group(')]
+    splash_test = Path('${./boot-splash-battery.rb}').read_text()
+    fixture = splash_test[splash_test.index('# Runtime fixtures'):splash_test.index('# Host runner')]
+    splash = (root / 'splash/main.rb').read_text()
+    Path('splash.rb').write_text('\n'.join([source, 'module LVGUI', rate, main_loop, 'end', fixture,
+        'begin', splash, 'rescue SplashTestComplete', 'puts "#{ARGV[0]}: passed"', 'end']))
     PY
     mrbc -g -o $out/tasks.mrb tasks.rb
     mrbc -g -o $out/runtime.mrb runtime.rb
+    mrbc -g -o $out/splash.mrb splash.rb
     for mode in recover no-resize backing-mount failed-poweroff disabled standalone; do
       ${mobile-nixos.stage-1.script-loader}/bin/loader $out/tasks.mrb "$mode" >> $out/results
     done
     ${mobile-nixos.stage-1.script-loader}/bin/loader $out/runtime.mrb "$PWD/fixture" >> $out/results
+    for mode in hold-release ask quit ordinary default-loop; do
+      ${mobile-nixos.stage-1.script-loader}/bin/loader $out/splash.mrb "$mode" >> $out/results
+    done
     cat $out/results
   ''

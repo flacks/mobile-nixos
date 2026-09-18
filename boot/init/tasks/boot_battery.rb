@@ -43,7 +43,7 @@ class Tasks::BootBattery < SingletonTask
       File.write("/run/boot/battery-gate.json", sample.merge(action: action, uptime: now).to_json)
       if action == :boot
         backlight.restore
-        Progress.update({label: nil})
+        Progress.update({label: nil, battery_hold: nil})
         $logger.info("Battery boot gate admitted startup")
         return
       end
@@ -55,7 +55,7 @@ class Tasks::BootBattery < SingletonTask
         "Waiting for battery readings. Connect a charger."
       end
       label += " Connect a charger." if sample[:online] == false
-      Progress.update({label: label})
+      Progress.update({label: label, battery_hold: true})
       if action == :poweroff
         Progress.update({label: "Battery too low and charger disconnected. Powering off."})
         $logger.warn("Battery boot gate requested unplugged poweroff")

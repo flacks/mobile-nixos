@@ -30,7 +30,11 @@ else
 end
 
 # Main loop handles updating the UI, and doing some work...
-LVGUI.main_loop do
+# Battery holds update their label every five seconds. Poll slowly while idle,
+# keeping messages and input responsive within half a second. Interactive
+# commands and normal startup retain the usual animation rate.
+battery_hold = false
+LVGUI.main_loop(refresh_rate: ->() { battery_hold ? 2 : LVGUI::REFRESH_RATE }) do
   # ... work like handling the queue!
 
   # Empty all messages from the queue before continuing.
@@ -48,6 +52,7 @@ LVGUI.main_loop do
     end
 
     # Update the UI...
+    battery_hold = msg["battery_hold"] == true && !msg["command"]
 
     # First updating the current progress
     ui.set_progress(msg["progress"])
