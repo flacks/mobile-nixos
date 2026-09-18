@@ -33,6 +33,9 @@
 extern int mn_hal_default_dpi;
 extern void * mn_hal_default_font;
 
+/* Hand-written bindings for the display power extension. */
+void mrb_lvgui_display_power_init(mrb_state *mrb, struct RClass *native);
+
 
 //
 ////////////////////////////////////////////////////////////////////////////////
@@ -12758,6 +12761,8 @@ mrb_mruby_lvgui_native_gem_init(mrb_state* mrb)
   mLVGUI__Native = mrb_define_module(mrb, "LVGUI");
   mLVGUI__Native = mrb_define_module_under(mrb, mLVGUI__Native, "Native");
 
+  mrb_lvgui_display_power_init(mrb, mLVGUI__Native);
+
   mLVGUI__Native__References = mrb_hash_new(mrb);
   mrb_define_const(mrb, mLVGUI__Native, "References", mLVGUI__Native__References);
 
@@ -17562,4 +17567,3 @@ mrb_mruby_lvgui_native_gem_final(mrb_state* mrb)
 
 //
 ////////////////////////////////////////////////////////////////////////////////
-

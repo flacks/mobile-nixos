@@ -9,6 +9,7 @@
 , libevdev
 , libinput
 , libxkbcommon
+, python3
 , withSimulator ? false
 }:
 
@@ -28,6 +29,8 @@ in
       rev = "4d1c176c2cfdf11a1e9624ae702c1dafd694c33c";
       hash = "sha256-6gHTdu8TMn7JQ7dSdCPi2/VXeq+p8iHnmojm+cHbew8=";
     };
+
+    patches = [ ./display-power.patch ];
 
     # Document `LVGL_ENV_SIMULATOR` in the built headers.
     # This allows the mrbgem to know about it.
@@ -58,6 +61,17 @@ in
     ;
 
     enableParallelBuilding = true;
+
+    doCheck = stdenv.buildPlatform.canExecute stdenv.hostPlatform;
+    nativeCheckInputs = [ python3 ];
+    checkPhase = ''
+      runHook preCheck
+      mkdir display-power-tests
+      cp ${../../../tests/lvgui-display-power.py} display-power-tests/lvgui-display-power.py
+      cp ${../../../tests/lvgui-display-power.c} display-power-tests/lvgui-display-power.c
+      python3 display-power-tests/lvgui-display-power.py . --cc "$CC"
+      runHook postCheck
+    '';
 
     # https://github.com/mobile-nixos/lvgui/issues/23
     env.NIX_CFLAGS_COMPILE = "-Wno-error";

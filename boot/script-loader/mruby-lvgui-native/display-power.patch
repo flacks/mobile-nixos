@@ -1,0 +1,114 @@
+--- a/lv_drivers/display/drm.c
++++ b/lv_drivers/display/drm.c
+@@ -75,6 +75,7 @@
+ 	drmModeCrtc *saved_crtc;
+ 
+ 	int fd;
++	bool blanked;
+ };
+ 
+ static struct modeset_dev *modeset_list = NULL;
+@@ -85,15 +86,41 @@
+  *        PUBLIC IMPLEMENTATION         *
+  ***************************************/
+ 
++/* Keep the current framebuffer and mode for an explicit, reversible blank.
++ * Rendering continues into the mapped buffer while the CRTC is disabled.
++ * A failed operation must not change our software ownership of this state.
++ */
++int drm_set_display_enabled(bool enabled)
++{
++	struct modeset_dev *dev = modeset_list;
++	int ret;
++
++	if (!dev || dev->fd < 0)
++		return -ENODEV;
++	if (dev->blanked == !enabled)
++		return 0;
++
++	if (enabled)
++		ret = drmModeSetCrtc(dev->fd, dev->crtc, dev->fb, 0, 0,
++				&dev->conn, 1, &dev->mode);
++	else
++		ret = drmModeSetCrtc(dev->fd, dev->crtc, 0, 0, 0, NULL, 0, NULL);
++	if (ret)
++		return ret;
++
++	dev->blanked = !enabled;
++	return 0;
++}
++
+ void drm_flush(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_t *color_p)
+ {
+ 	int ret;
+ 	// Pick the first device
+ 	struct modeset_dev* dev = modeset_list;
+ 
+-	if (modeset_list->fd < 0) {
++	if (!dev || dev->fd < 0) {
+ 		err("drm_flush called when DRM device is not initialized properly.");
+-
++		lv_disp_flush_ready(disp_drv);
+ 		return;
+ 	}
+ 
+@@ -175,8 +202,10 @@
+ 	// another buffer, rather than presenting the same buffer.
+ 	// Though, this does allow rendering to work on some devices (e.g. SDM845).
+ 	// This also serves to do the actual modesetting.
+-	ret = drmModeSetCrtc(dev->fd, dev->crtc, dev->fb, 0, 0,
+-			&dev->conn, 1, &dev->mode);
++	ret = 0;
++	if (!dev->blanked)
++		ret = drmModeSetCrtc(dev->fd, dev->crtc, dev->fb, 0, 0,
++				&dev->conn, 1, &dev->mode);
+ 
+ 	// Only complain once; it's possibly not an issue.
+ 	static bool flip_err_once = false;
+--- a/lv_drivers/display/drm.h
++++ b/lv_drivers/display/drm.h
+@@ -42,6 +42,7 @@
+  **********************/
+ void drm_init(lv_disp_drv_t* drv);
+ void drm_exit(void);
++int drm_set_display_enabled(bool enabled);
+ void drm_flush(lv_disp_drv_t * drv, const lv_area_t * area, lv_color_t * color_p);
+ 
+ enum drm_orientation {
+--- a/hal.h
++++ b/hal.h
+@@ -13,6 +13,8 @@
+ typedef uint8_t hal_panel_orientation_t;
+ 
+ void hal_init(const char* asset_path);
++/* Zero on success, negative errno when unavailable or a modeset fails. */
++int hal_set_display_enabled(bool enabled);
+ lv_group_t * lvgui_get_focus_group(void);
+ void lvgui_focus_ring_disable(void);
+ char * hal_asset_path(const char* asset_path);
+--- a/hal.c
++++ b/hal.c
+@@ -1,4 +1,5 @@
+ #include <stdio.h>
++#include <errno.h>
+ #include <sys/time.h>
+ #include "lvgl/lvgl.h"
+ #include "lv_drv_conf.h"
+@@ -47,6 +48,17 @@
+ #if USE_KEYBOARD
+ #	include "lv_drivers/indev/keyboard.h"
+ #endif
++
++/* A compiled DRM backend may have fallen back to framebuffer at runtime. */
++int hal_set_display_enabled(bool enabled)
++{
++#if USE_DRM
++	if (disp_drv.flush_cb == drm_flush)
++		return drm_set_display_enabled(enabled);
++#endif
++	(void)enabled;
++	return -ENOTSUP;
++}
+ 
+ // irb(main):005:0> (1440 * 2560 * 4)/1024/1024
+ //            width * height * bytes MB
