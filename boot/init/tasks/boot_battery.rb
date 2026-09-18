@@ -42,12 +42,14 @@ class Tasks::BootBattery < SingletonTask
       action = policy.step(sample, now)
       File.write("/run/boot/battery-gate.json", sample.merge(action: action, uptime: now).to_json)
       if action == :boot
+        Hal::Recovery.end_battery_hold
         backlight.restore
         Progress.update({label: nil, battery_hold: nil})
         $logger.info("Battery boot gate admitted startup")
         return
       end
 
+      Hal::Recovery.begin_battery_hold
       backlight.dim
       label = if sample[:capacity] && sample[:voltage]
         "Battery #{sample[:capacity]}%. Waiting for #{@config["resumeCapacity"]}% and sufficient voltage before starting."
@@ -57,7 +59,7 @@ class Tasks::BootBattery < SingletonTask
       label += " Connect a charger." if sample[:online] == false
       Progress.update({label: label, battery_hold: true})
       if action == :poweroff
-        Progress.update({label: "Battery too low and charger disconnected. Powering off."})
+        Progress.update({label: "Battery too low and charger disconnected. Powering off.", battery_hold: nil})
         $logger.warn("Battery boot gate requested unplugged poweroff")
         begin
           # The initrd's hardshutdown binary invokes the kernel POWER_OFF

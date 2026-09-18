@@ -65,6 +65,17 @@ in
       default = 5;
       description = "Maximum backlight percentage during a charge hold; restored before continuing.";
     };
+    displayTimeoutSeconds = lib.mkOption {
+      type = lib.types.ints.between 0 120;
+      default = 10;
+      description = ''
+        Turn off the waiting screen after this many seconds. Power or either
+        volume key shows it again for the same interval. Zero disables the
+        timeout. Requires reversible DRM blanking and a working wake input;
+        otherwise the screen stays dim. This does not suspend the system or
+        alter battery admission, root unlocking or charger policy.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {

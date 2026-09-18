@@ -41,18 +41,25 @@ runCommand "mobile-boot-battery-tests"
     splash_test = Path('${./boot-splash-battery.rb}').read_text()
     fixture = splash_test[splash_test.index('# Runtime fixtures'):splash_test.index('# Host runner')]
     splash = (root / 'splash/main.rb').read_text()
+    display = (root / 'splash/battery_display.rb').read_text()
     Path('splash.rb').write_text('\n'.join([source, 'module LVGUI', rate, main_loop, 'end', fixture,
-        'begin', splash, 'rescue SplashTestComplete', 'puts "#{ARGV[0]}: passed"', 'end']))
+        display, 'begin', splash, 'rescue SplashTestComplete', 'puts "#{ARGV[0]}: passed"', 'end']))
+    Path('display.rb').write_text(display + '\n' + Path('${./boot-battery-display.rb}').read_text())
+    Path('recovery.rb').write_text((root / 'lib/hal/recovery.rb').read_text() + '\n' + Path('${./boot-battery-recovery.rb}').read_text())
     PY
     mrbc -g -o $out/tasks.mrb tasks.rb
     mrbc -g -o $out/runtime.mrb runtime.rb
     mrbc -g -o $out/splash.mrb splash.rb
+    mrbc -g -o $out/display.mrb display.rb
+    mrbc -g -o $out/recovery.mrb recovery.rb
     for mode in recover no-resize backing-mount failed-poweroff disabled standalone; do
       ${mobile-nixos.stage-1.script-loader}/bin/loader $out/tasks.mrb "$mode" >> $out/results
     done
     ${mobile-nixos.stage-1.script-loader}/bin/loader $out/runtime.mrb "$PWD/fixture" >> $out/results
-    for mode in hold-release ask quit ordinary default-loop; do
+    for mode in hold-release ask quit ordinary default-loop dark-ask dark-quit poweroff; do
       ${mobile-nixos.stage-1.script-loader}/bin/loader $out/splash.mrb "$mode" >> $out/results
     done
+    ${mobile-nixos.stage-1.script-loader}/bin/loader $out/display.mrb >> $out/results
+    ${mobile-nixos.stage-1.script-loader}/bin/loader $out/recovery.mrb >> $out/results
     cat $out/results
   ''

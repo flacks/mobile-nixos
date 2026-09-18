@@ -14,6 +14,7 @@ mobile-nixos.mkLVGUIApp {
   rubyFiles = [
     "configuration.rb"
     "ui.rb"
+    "battery_display.rb"
     "main.rb"
   ];
   inherit assets;

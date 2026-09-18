@@ -41,6 +41,8 @@ Configuration = {
 module Hal
   module Recovery
     def self.wants_recovery?; false; end
+    def self.begin_battery_hold; $events << [:recovery_hold]; end
+    def self.end_battery_hold; $events << [:recovery_release]; end
   end
 end
 module Progress
@@ -124,7 +126,8 @@ class Tasks::BootBattery
     end
     raise "Disk or desktop ran while battery gate held: #{$events}" if forbidden
     raise "USB recovery was not ready" unless $events.include?([:gadget])
-    raise "Splash was not told to idle while held" unless $events.select { |event| event[0] == :battery_hold }.last == [:battery_hold, true]
+    expected_hold = $events.last == [:poweroff] ? nil : true
+    raise "Splash did not receive wait/poweroff state" unless $events.select { |event| event[0] == :battery_hold }.last == [:battery_hold, expected_hold]
     $clock += seconds
   end
 end
@@ -170,7 +173,7 @@ Tasks.go
 if %w[recover no-resize backing-mount failed-poweroff].include?(mode)
   raise "Expected held then admitted boot" unless $clock == 30 && $events.include?([:gate_status, "boot"])
   admitted = $events.index([:gate_status, "boot"])
-  resumed = $events.index([:battery_hold, nil])
+  resumed = $events.each_index.find { |i| i > admitted && $events[i] == [:battery_hold, nil] }
   raise "Splash did not resume at admission" unless resumed && resumed > admitted
   %i[resize unlock switch_root].each do |event|
     next if event == :resize && mode == "no-resize"

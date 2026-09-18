@@ -18,3 +18,10 @@ rescue ArgumentError
 end
 
 puts "Native display power binding and unavailable-backend errors passed"
+
+[true, false].each do |enabled|
+  result = LVGUI::Native.hal_set_wake_keys_only(enabled)
+  raise "Unexpected wake input result" unless result.is_a?(Integer) && result <= 0
+end
+raise "Uninitialized wake input must be unavailable" unless LVGUI::Native.hal_wake_key_activity < 0
+puts "Native wake input bindings passed"

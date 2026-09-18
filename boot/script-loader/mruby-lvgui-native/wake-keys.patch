@@ -1,0 +1,233 @@
+--- a/lv_drivers/indev/libinput_drv.h
++++ b/lv_drivers/indev/libinput_drv.h
+@@ -31,7 +31,7 @@
+  *      DEFINES
+  *********************/
+ 
+-typedef struct {
++typedef struct libinput_drv_instance {
+ 	// Configure this input driver to be a specific LVGL input type.
+ 	int lv_indev_drv_type;
+ 
+@@ -53,6 +53,12 @@
+ 	bool is_pointer;
+ 	bool is_touchscreen;
+ 	bool is_keyboard;
++
++	/* Wake-only Power/volume gestures, tracked independently of LVGL's last
++	 * event. An empty poll is not a physical key release. */
++	struct libinput_drv_instance *next;
++	unsigned wake_down, wake_suppressed;
++	bool wake_available, wake_draining;
+ 
+ 	// Starting from here, properties used to keep track of the state between
+ 	// calls.
+@@ -80,6 +86,9 @@
+  * Starts the libinput driver with the usual defaults.
+  */
+ void libinput_drv_init(libinput_drv_add_cb_t callback);
++void libinput_set_wake_keys_only(bool enabled);
++/* Activity serial, or -ENODEV when no Power/volume input is available. */
++int libinput_wake_key_activity(void);
+ 
+ /**
+  * Initialize a new libinput device instance
+--- a/lv_drivers/indev/libinput.c
++++ b/lv_drivers/indev/libinput.c
+@@ -12,6 +12,7 @@
+ #include <errno.h>
+ #include <stdbool.h>
+ #include <linux/input.h>
++#include <libevdev/libevdev.h>
+ #include <sys/inotify.h>
+ #include "../display/drm.h"
+ 
+@@ -93,6 +94,93 @@
+ static struct pollfd hotplug_fds[1];
+ 
+ static libinput_drv_add_cb_t libinput_drv_add_cb;
++
++/* Application-owned charging screen mode. Only Power/volume are reserved;
++ * ordinary keyboard and pointer handling keeps its existing behavior. */
++static libinput_drv_instance *wake_instances;
++static bool wake_keys_only;
++static unsigned wake_activity;
++static const unsigned wake_codes[] = { KEY_POWER, KEY_VOLUMEUP, KEY_VOLUMEDOWN };
++
++static unsigned wake_bit(unsigned code)
++{
++	for (unsigned i = 0; i < sizeof(wake_codes) / sizeof(wake_codes[0]); i++)
++		if (wake_codes[i] == code) return 1u << i;
++	return 0;
++}
++
++static void wake_reset_keyboard(libinput_drv_instance *instance)
++{
++	instance->key = 0;
++	instance->state = LV_INDEV_STATE_REL;
++	/* lv_indev_reset does not clear the keyboard's previous Enter key. */
++	lv_indev_reset(instance->indev);
++	instance->indev->proc.keyboard.last_key = 0;
++	instance->indev->proc.keyboard.last_state = LV_INDEV_STATE_REL;
++}
++
++/* Consume both edges of a wake gesture, even across a prompt transition.
++ * Orphan releases are also consumed (e.g. a held key at applet startup). */
++static bool wake_filter_key(libinput_drv_instance *instance, unsigned code, bool pressed)
++{
++	unsigned bit = wake_bit(code);
++	if (!bit) return false;
++	bool was_down = (instance->wake_down & bit) != 0;
++	bool consume = wake_keys_only || instance->wake_draining ||
++		(instance->wake_suppressed & bit) || (!pressed && !was_down);
++	if (pressed) {
++		instance->wake_down |= bit;
++		if (consume) instance->wake_suppressed |= bit;
++		if (wake_keys_only && !was_down)
++			wake_activity = (wake_activity + 1) & 0x7fffffff;
++	} else {
++		instance->wake_down &= ~bit;
++		instance->wake_suppressed &= ~bit;
++	}
++	if (consume) wake_reset_keyboard(instance);
++	return consume;
++}
++
++void libinput_set_wake_keys_only(bool enabled)
++{
++	if (enabled == wake_keys_only) return;
++	wake_keys_only = enabled;
++	for (libinput_drv_instance *instance = wake_instances; instance; instance = instance->next) {
++		instance->wake_suppressed |= instance->wake_down;
++		/* Drain keys queued before the transition before accepting fresh input. */
++		instance->wake_draining = !enabled;
++		if (instance->is_keyboard) wake_reset_keyboard(instance);
++	}
++}
++
++int libinput_wake_key_activity(void)
++{
++	for (libinput_drv_instance *instance = wake_instances; instance; instance = instance->next)
++		if (instance->wake_available) return (int)wake_activity;
++	return -ENODEV;
++}
++
++/* Snapshot keys held before libinput began delivering events. A new recovery
++ * applet must not interpret release of the splash wake press as selection. */
++static void wake_add_instance(libinput_drv_instance *instance, const char *path)
++{
++	struct libevdev *dev = NULL;
++	int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
++	if (fd >= 0 && libevdev_new_from_fd(fd, &dev) == 0) {
++		for (unsigned i = 0; i < sizeof(wake_codes) / sizeof(wake_codes[0]); i++) {
++			unsigned code = wake_codes[i];
++			if (instance->is_keyboard && libinput_device_keyboard_has_key(instance->libinput_device, code) == 1)
++				instance->wake_available = true;
++			if (libevdev_get_event_value(dev, EV_KEY, code))
++				instance->wake_down |= 1u << i;
++		}
++		libevdev_free(dev);
++	}
++	if (fd >= 0) close(fd);
++	instance->wake_suppressed = instance->wake_down;
++	instance->next = wake_instances;
++	wake_instances = instance;
++}
+ 
+ /**********************
+  *      MACROS
+@@ -297,6 +385,7 @@
+ 	indev_drv.read_cb = libinput_read;
+ 	indev_drv.user_data = instance;
+ 	instance->indev = lv_indev_drv_register(&indev_drv);
++	wake_add_instance(instance, dev_name);
+ 
+ 	LVGUI_LOG_INFO("[indev/libinput]: done with '%s'...", dev_name);
+ 
+@@ -421,6 +510,11 @@
+ 
+ 			case LIBINPUT_EVENT_KEYBOARD_KEY:
+ 				if (instance->lv_indev_drv_type & LV_INDEV_TYPE_KEYBOARD) {
++					struct libinput_event_keyboard *key_event = libinput_event_get_keyboard_event(event);
++					if (wake_filter_key(instance,
++						libinput_event_keyboard_get_key(key_event),
++						libinput_event_keyboard_get_key_state(key_event) == LIBINPUT_KEY_STATE_PRESSED))
++						break;
+ 					libinput_drv_handle_keyboard_input(instance, event, data);
+ 
+ 					// Whatever happens, we have to send the current key event.
+@@ -429,8 +523,12 @@
+ 				}
+ 				break;
+ 
++			case LIBINPUT_EVENT_DEVICE_REMOVED:
++				instance->wake_available = false;
++				instance->wake_down = instance->wake_suppressed = 0;
++				wake_reset_keyboard(instance);
++				break;
+ 			case LIBINPUT_EVENT_DEVICE_ADDED:
+-			case LIBINPUT_EVENT_DEVICE_REMOVED:
+ 			case LIBINPUT_EVENT_GESTURE_PINCH_BEGIN:
+ 			case LIBINPUT_EVENT_GESTURE_PINCH_END:
+ 			case LIBINPUT_EVENT_GESTURE_PINCH_UPDATE:
+@@ -473,6 +571,7 @@
+ 		libinput_event_destroy(event);
+ 	}
+ 
++	instance->wake_draining = false;
+ 	if (changed) {
+ 		data->state = instance->state;
+ 		data->key = instance->key;
+--- a/hal.c
++++ b/hal.c
+@@ -360,3 +360,23 @@
+ #endif
+ 	return 0;
+ }
++
++int hal_set_wake_keys_only(bool enabled)
++{
++#if USE_LIBINPUT
++	libinput_set_wake_keys_only(enabled);
++	return 0;
++#else
++	(void)enabled;
++	return -ENOTSUP;
++#endif
++}
++
++int hal_wake_key_activity(void)
++{
++#if USE_LIBINPUT
++	return libinput_wake_key_activity();
++#else
++	return -ENOTSUP;
++#endif
++}
+--- a/hal.h
++++ b/hal.h
+@@ -15,6 +15,9 @@
+ void hal_init(const char* asset_path);
+ /* Zero on success, negative errno when unavailable or a modeset fails. */
+ int hal_set_display_enabled(bool enabled);
++/* Reserve Power/volume for wake without forwarding the gesture to widgets. */
++int hal_set_wake_keys_only(bool enabled);
++int hal_wake_key_activity(void);
+ lv_group_t * lvgui_get_focus_group(void);
+ void lvgui_focus_ring_disable(void);
+ char * hal_asset_path(const char* asset_path);
+--- a/lvgui.mk
++++ b/lvgui.mk
+@@ -43,9 +43,9 @@
+ LDFLAGS += $(shell $(PKG_CONFIG) --libs sdl2)
+ REQUIRES += sdl2
+ else
+-CFLAGS += $(shell $(PKG_CONFIG) --cflags libinput)
+-LDFLAGS += $(shell $(PKG_CONFIG) --libs libinput)
+-REQUIRES += libinput
++CFLAGS += $(shell $(PKG_CONFIG) --cflags libinput libevdev)
++LDFLAGS += $(shell $(PKG_CONFIG) --libs libinput libevdev)
++REQUIRES += libinput libevdev
+ 
+ CFLAGS += $(shell $(PKG_CONFIG) --cflags libdrm)
+ LDFLAGS += $(shell $(PKG_CONFIG) --libs libdrm)

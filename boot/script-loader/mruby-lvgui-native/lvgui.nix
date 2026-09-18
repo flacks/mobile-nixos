@@ -30,7 +30,7 @@ in
       hash = "sha256-6gHTdu8TMn7JQ7dSdCPi2/VXeq+p8iHnmojm+cHbew8=";
     };
 
-    patches = [ ./display-power.patch ];
+    patches = [ ./display-power.patch ./wake-keys.patch ];
 
     # Document `LVGL_ENV_SIMULATOR` in the built headers.
     # This allows the mrbgem to know about it.
@@ -70,6 +70,9 @@ in
       cp ${../../../tests/lvgui-display-power.py} display-power-tests/lvgui-display-power.py
       cp ${../../../tests/lvgui-display-power.c} display-power-tests/lvgui-display-power.c
       python3 display-power-tests/lvgui-display-power.py . --cc "$CC"
+      cp ${../../../tests/lvgui-wake-keys.py} display-power-tests/lvgui-wake-keys.py
+      cp ${../../../tests/lvgui-wake-keys.c} display-power-tests/lvgui-wake-keys.c
+      python3 display-power-tests/lvgui-wake-keys.py . --cc "$CC"
       runHook postCheck
     '';
 
