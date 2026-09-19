@@ -1,0 +1,208 @@
+Subject: [PATCH] bus: mhi: trace embedded resume state before recovery
+
+A cached M3 timeout cannot distinguish a modem still asleep from an M0
+completion left pending in the control ring. PCI callback success also
+hides the MHI resume error when recovery is scheduled.
+
+Add an opt-in tracepoint for the active embedded PCI resume path, before
+the M0 request and after its wait. Preserve raw register results and copy
+approximate control-ring cursors under the existing PM lifetime fence.
+Do not process events, change polling, or delay recovery. With the event
+disabled there are no diagnostic register reads or additional locks.
+
+diff --git a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
+--- a/drivers/bus/mhi/host/internal.h
++++ b/drivers/bus/mhi/host/internal.h
+@@ -10,6 +10,17 @@
+ #include "../common.h"
+ 
+ extern const struct bus_type mhi_bus_type;
++
++/* Optional resume evidence; cursor reads are approximate, not atomic. */
++struct mhi_resume_snapshot {
++	u64 sampled_ns;
++	u64 ring_base, ring_len, host_rp, device_rp, device_wp;
++	u32 pm_state, dev_state, ee, ctrl, status;
++	u32 index, vector, irq;
++	int stage, wait_result, ctrl_result, status_result;
++	bool access_valid, ring_present, host_valid, device_valid;
++	bool cursors_unchanged; /* Host/device RP reread agreement only, not WP. */
++};
+ 
+ #define MHI_SFR_LEN 256
+ 
+diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
+--- a/drivers/bus/mhi/host/pm.c
++++ b/drivers/bus/mhi/host/pm.c
+@@ -14,6 +14,7 @@
+ #include <linux/module.h>
+ #include <linux/overflow.h>
+ #include <linux/slab.h>
++#include <linux/timekeeping.h>
+ #include <linux/wait.h>
+ #include "internal.h"
+ #include "trace.h"
+@@ -1126,11 +1127,100 @@
+ }
+ EXPORT_SYMBOL_GPL(mhi_pm_suspend);
+ 
++/*
++ * Caller holds pm_lock. This is restricted to active embedded PCI resume:
++ * that driver's teardown enters an error/shutdown state before freeing the
++ * controller contexts. pm_lock alone is not a reference to those contexts.
++ * Never read registers or contexts after that state transition.
++ */
++static bool mhi_resume_snapshot_locked(struct mhi_controller *mhi_cntrl,
++				       struct mhi_resume_snapshot *s,
++				       int stage, int wait_result)
++{
++	struct mhi_event_ctxt *ctxt;
++	struct mhi_event *event;
++	struct mhi_ring *ring;
++	unsigned long base, rp;
++	u64 offset;
++	unsigned int i;
++
++	if (!mhi_cntrl->embedded_sbl || !trace_mhi_resume_snapshot_enabled())
++		return false;
++
++	lockdep_assert_held(&mhi_cntrl->pm_lock);
++	memset(s, 0, sizeof(*s));
++	s->sampled_ns = ktime_get_boottime_ns();
++	s->stage = stage;
++	s->wait_result = wait_result;
++	s->pm_state = mhi_cntrl->pm_state;
++	s->dev_state = mhi_cntrl->dev_state;
++	s->ee = mhi_cntrl->ee;
++	s->ctrl = s->status = U32_MAX;
++	s->ctrl_result = s->status_result = -EACCES;
++	s->index = s->vector = s->irq = U32_MAX;
++	s->access_valid = MHI_REG_ACCESS_VALID(s->pm_state) &&
++			  !MHI_PM_IN_ERROR_STATE(s->pm_state);
++	if (!s->access_valid)
++		return true;
++
++	/* A successful bus read can still return all ones; keep the raw values. */
++	s->ctrl_result = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs,
++				      MHICTRL, &s->ctrl);
++	s->status_result = mhi_read_reg(mhi_cntrl, mhi_cntrl->regs,
++					MHISTATUS, &s->status);
++	if (!mhi_cntrl->mhi_ctxt || !mhi_cntrl->mhi_ctxt->er_ctxt ||
++	    !mhi_cntrl->mhi_event)
++		return true;
++
++	/* The first host-managed control ring carries the embedded M0 event. */
++	for (i = 0; i < mhi_cntrl->total_ev_rings; i++) {
++		event = &mhi_cntrl->mhi_event[i];
++		if (event->offload_ev || event->data_type != MHI_ER_CTRL)
++			continue;
++		if (event->er_index >= mhi_cntrl->total_ev_rings)
++			return true;
++		ring = &event->ring;
++		ctxt = &mhi_cntrl->mhi_ctxt->er_ctxt[event->er_index];
++		s->ring_present = true;
++		s->index = event->er_index;
++		s->vector = event->irq;
++		if (mhi_cntrl->irq && event->irq < mhi_cntrl->nr_irqs)
++			s->irq = mhi_cntrl->irq[event->irq];
++		s->ring_base = ring->iommu_base;
++		s->ring_len = ring->len;
++		base = (unsigned long)ring->base;
++		rp = (unsigned long)READ_ONCE(ring->rp);
++		s->device_rp = le64_to_cpu(READ_ONCE(ctxt->rp));
++		s->device_wp = le64_to_cpu(READ_ONCE(ctxt->wp));
++		/* Compare host and device cursors only in the same DMA domain. */
++		offset = rp - base;
++		if (base && rp >= base && ring->el_size && offset < ring->len &&
++		    !(offset % ring->el_size) &&
++		    offset <= U64_MAX - s->ring_base) {
++			s->host_rp = s->ring_base + offset;
++			s->host_valid = true;
++		}
++		offset = s->device_rp - s->ring_base;
++		s->device_valid = s->device_rp >= s->ring_base &&
++				  ring->el_size && offset < ring->len &&
++				  !(offset % ring->el_size);
++		s->cursors_unchanged = rp == (unsigned long)READ_ONCE(ring->rp) &&
++			s->device_rp == le64_to_cpu(READ_ONCE(ctxt->rp));
++		/* No payload reads, event processing, doorbells or ring locks. */
++		break;
++	}
++
++	return true;
++}
++
+ static int __mhi_pm_resume(struct mhi_controller *mhi_cntrl, bool force)
+ {
+ 	struct mhi_chan *itr, *tmp;
+ 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
++	struct mhi_resume_snapshot snapshot;
+ 	enum mhi_pm_state cur_state;
++	unsigned long flags;
++	bool sampled;
+ 	int ret;
+ 
+ 	dev_dbg(dev, "Entered with PM state: %s, MHI state: %s\n",
+@@ -1170,14 +1260,25 @@
+ 	}
+ 
+ 	/* Set MHI to M0 and wait for completion */
++	sampled = mhi_resume_snapshot_locked(mhi_cntrl, &snapshot, 0, 0);
+ 	mhi_set_mhi_state(mhi_cntrl, MHI_STATE_M0);
+ 	write_unlock_irq(&mhi_cntrl->pm_lock);
++	if (sampled)
++		trace_mhi_resume_snapshot(mhi_cntrl, &snapshot);
+ 
+ 	ret = wait_event_timeout(mhi_cntrl->state_event,
+ 				 mhi_cntrl->dev_state == MHI_STATE_M0 ||
+ 				 mhi_cntrl->dev_state == MHI_STATE_M2 ||
+ 				 MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state),
+ 				 msecs_to_jiffies(mhi_cntrl->timeout_ms));
++
++	if (mhi_cntrl->embedded_sbl && trace_mhi_resume_snapshot_enabled()) {
++		read_lock_irqsave(&mhi_cntrl->pm_lock, flags);
++		sampled = mhi_resume_snapshot_locked(mhi_cntrl, &snapshot, 1, ret);
++		read_unlock_irqrestore(&mhi_cntrl->pm_lock, flags);
++		if (sampled)
++			trace_mhi_resume_snapshot(mhi_cntrl, &snapshot);
++	}
+ 
+ 	if (!ret || MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+ 		dev_err(dev,
+diff --git a/drivers/bus/mhi/host/trace.h b/drivers/bus/mhi/host/trace.h
+--- a/drivers/bus/mhi/host/trace.h
++++ b/drivers/bus/mhi/host/trace.h
+@@ -169,6 +169,33 @@
+ 		  __print_symbolic(__entry->pm_state, MHI_PM_STATE_LIST))
+ );
+ 
++TRACE_EVENT(mhi_resume_snapshot,
++	TP_PROTO(struct mhi_controller *mhi_cntrl,
++		 const struct mhi_resume_snapshot *snapshot),
++	TP_ARGS(mhi_cntrl, snapshot),
++	TP_STRUCT__entry(
++		__string(name, mhi_cntrl->mhi_dev->name)
++		__field_struct(struct mhi_resume_snapshot, snapshot)
++	),
++	TP_fast_assign(
++		__assign_str(name);
++		__entry->snapshot = *snapshot;
++	),
++	TP_printk("%s: stage=%d sampled_ns=%llu wait=%d pm=0x%x dev=%u ee=%u access=%d ctrl=0x%x/%d status=0x%x/%d ring=%d index=%u vector=%u irq=%u base=0x%llx len=0x%llx host=0x%llx/%d device=0x%llx/%d wp=0x%llx cursors_unchanged=%d",
++		__get_str(name), __entry->snapshot.stage,
++		__entry->snapshot.sampled_ns, __entry->snapshot.wait_result,
++		__entry->snapshot.pm_state, __entry->snapshot.dev_state,
++		__entry->snapshot.ee, __entry->snapshot.access_valid,
++		__entry->snapshot.ctrl, __entry->snapshot.ctrl_result,
++		__entry->snapshot.status, __entry->snapshot.status_result,
++		__entry->snapshot.ring_present, __entry->snapshot.index,
++		__entry->snapshot.vector, __entry->snapshot.irq,
++		__entry->snapshot.ring_base, __entry->snapshot.ring_len,
++		__entry->snapshot.host_rp, __entry->snapshot.host_valid,
++		__entry->snapshot.device_rp, __entry->snapshot.device_valid,
++		__entry->snapshot.device_wp, __entry->snapshot.cursors_unchanged)
++);
++
+ DECLARE_EVENT_CLASS(mhi_process_event_ring,
+ 
+ 	TP_PROTO(struct mhi_controller *mhi_cntrl, struct mhi_ring_element *rp),
