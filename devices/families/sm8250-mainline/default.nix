@@ -18,6 +18,7 @@ let
     (pkgs.callPackage ./kernel {
       dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
       usbCurrentBudget = config.mobile.hardware.usb.gadgetCurrentBudget;
+      mhiResumeTracing = config.mobile.development.mhiResumeTracing;
       inherit kernelBuilder useCcache;
     }).overrideAttrs
       (old: {
@@ -84,6 +85,8 @@ let
   };
 in
 {
+  imports = [ ./development.nix ];
+
   mobile.hardware.soc = "qualcomm-sm8250";
 
   mobile.boot.stage-1 = {
