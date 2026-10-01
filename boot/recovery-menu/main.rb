@@ -1,6 +1,7 @@
 # File with boot selection
 STAGE = Configuration["stage"]
 SELECTIONS = "/run/boot/selection.json"
+MANAGED_MENU = "/run/boot/generation-menu.json"
 
 # Runs and prints a command. Probably.
 def run(*cmd)
@@ -9,6 +10,92 @@ def run(*cmd)
 end
 
 module BootGUI
+  def self.choose(generation)
+    File.write("/run/boot/choice", {
+      generation: generation,
+      use_generation_kernel: false,
+    }.to_json)
+    VTConsole.map_console(1)
+    exit 0
+  end
+
+  class BootMenuWindow < LVGUI::BaseWindow
+    include LVGUI::BaseUIElements
+    include LVGUI::ButtonPalette
+
+    def initialize()
+      @menu = JSON.parse(File.read(MANAGED_MENU))
+      super()
+      @container.get_style(LVGL::PAGE_STYLE::SCRL).tap do |style|
+        style.body_padding_top = LVGUI.row_padding
+        style.body_padding_inner = LVGUI.row_padding
+      end
+      @status = add_main_text("")
+      add_main_text(@menu["error"]) if @menu["error"]
+      @menu["choices"].each do |choice|
+        prefix = choice["default"] ? "Default" : "Previous - reboot required"
+        button = add_button("#{prefix}\n#{choice["name"]}", style: (choice["default"] ? :primary : nil)) do
+          pause()
+          BootGUI.choose(choice["id"])
+        end
+        pause_on_press(button)
+      end
+      add_main_text("Touch or press a button to pause automatic boot.\nSelecting the previous generation changes the boot image.")
+      recovery = add_button("Recovery") do
+        pause()
+        @active = false
+        MainWindow.instance.present
+      end
+      pause_on_press(recovery)
+      @container.event_handler = ->(event) do
+        pause() if event == LVGL::EVENT::PRESSED
+      end
+      @task = LVGL::Hacks::LVTask.create_task(100, LVGL::TASK_PRIO::LOW, ->() { tick() })
+    end
+
+    def pause_on_press(button)
+      handler = button.event_handler
+      button.event_handler = ->(event) do
+        pause() if event == LVGL::EVENT::PRESSED
+        handler.call(event)
+      end
+    end
+
+    def monotonic_time()
+      File.read("/proc/uptime").split.first.to_f
+    end
+
+    def on_present()
+      @active = true
+      @countdown ||= BootCountdown.new(@menu["timeout"], monotonic_time(), automatic: @menu["automatic"])
+      tick()
+    end
+
+    def pause()
+      @countdown.pause if @countdown
+    end
+
+    def tick()
+      return unless @active && @countdown
+      if Evdev.keys_held([:BTN_TOUCH, :KEY_POWER, :KEY_VOLUMEUP, :KEY_VOLUMEDOWN, :KEY_ESC])
+        pause()
+      end
+      now = monotonic_time()
+      text = if @countdown.paused?
+        "Automatic boot paused.\nSelect a generation to continue."
+      else
+        "Booting the default generation in #{@countdown.remaining(now)} seconds."
+      end
+      @status.set_text(text)
+      BootGUI.choose(@menu["default"]) if @countdown.expired?(now)
+    end
+
+    def on_header_init()
+      @header_bar = MobileNixOS::EnhancedHeaderBar.new(@screen)
+      @header_bar.set_label("Boot")
+    end
+  end
+
   class MainWindow < LVGUI::BaseWindow
     include LVGUI::ButtonPalette
 
@@ -62,6 +149,9 @@ module BootGUI
 
       # Our buttons palette!
       unless Configuration["standaloneRecovery"]
+        if File.exist?(MANAGED_MENU)
+          add_button("Back to boot menu") { BootMenuWindow.instance.present }
+        end
         add_button("Generations  #{LVGL::Symbols::RIGHT}", style: :primary) do
           GenerationsWindow.instance.present
         end
@@ -177,7 +267,11 @@ module BootGUI
 end
 
 # We need to start somewhere...
-BootGUI::MainWindow.instance.present
+if File.exist?(MANAGED_MENU) && !Configuration["standaloneRecovery"]
+  BootGUI::BootMenuWindow.instance.present
+else
+  BootGUI::MainWindow.instance.present
+end
 
 # And keep the GUI active.
 LVGUI.main_loop

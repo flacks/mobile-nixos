@@ -7,6 +7,9 @@ mobile-nixos.mkLVGUIApp {
   rubyFiles = [
     "${../lib}/hal/reboot_modes.rb"
     "${../lib}/init/configuration.rb"
+    "${../lib}/linux/input_event_codes.rb"
+    "${../lib}/evdev/__init.rb"
+    "countdown.rb"
     "main.rb"
   ];
 }

@@ -264,12 +264,17 @@ class Tasks::SwitchRoot < SingletonTask
 
   # Creates the generation selection list.
   def generate_selection()
-    selection = NixOSGeneration.generations.map do |generation|
-      {
-        id: generation.path,
-        name: generation.label,
-      }
-    end
+    selection =
+      if @generation_menu
+        @generation_menu["choices"]
+      else
+        NixOSGeneration.generations.map do |generation|
+          {
+            id: generation.path,
+            name: generation.label,
+          }
+        end
+      end
 
     # Prepend a special entry representing the default action.
     selection.unshift(
@@ -277,11 +282,59 @@ class Tasks::SwitchRoot < SingletonTask
         id: "$default",
         name: "NixOS - Default",
       }
-    )
+    ) unless @generation_menu
 
     FileUtils.mkdir_p("/run/boot/")
     # The recovery applet uses this file to allow generation selection.
     File.write("/run/boot/selection.json", selection.to_json)
+  end
+
+  def generation_backend(*arguments)
+    cfg = Configuration["generationSelection"]
+    # Mounts and hostname changes live only in this subprocess's namespaces.
+    # The recursive /run bind includes the encrypted root's backing filesystem.
+    script = <<~SH
+      set -eu
+      mount --make-rprivate /
+      hostname "$1"
+      shift
+      for path in proc sys dev run; do
+        target=/mnt/$path
+        test ! -L "$target"
+        mkdir -p "$target"
+        mount --rbind /$path "$target"
+      done
+      exec env -u LD_LIBRARY_PATH NIX_REMOTE=local chroot /mnt "$@"
+    SH
+    System.run(
+      "unshare", "-m", "-u", "sh", "-ec", script,
+      "generation-backend", cfg["hostname"], *cfg["backend"], *arguments
+    )
+  end
+
+  def prepare_generation_menu()
+    cfg = Configuration["generationSelection"]
+    return unless cfg
+    default = default_selection_path()
+    FileUtils.mkdir_p("/run/boot")
+    path = "/run/boot/generation-menu.json"
+    begin
+      generation_backend("menu", default, path)
+      @generation_menu = JSON.parse(File.read(path))
+      raise "Unsupported generation menu protocol" unless @generation_menu["version"] == 1
+      raise "Wrong default generation" unless @generation_menu["default"] == default
+    rescue => error
+      log("Generation menu inspection failed: #{error}")
+      @generation_menu = {
+        "version" => 1,
+        "default" => default,
+        "choices" => [{ "id" => default, "name" => "Installed generation", "default" => true }],
+        "error" => "Boot state could not be verified. Previous generation is unavailable.",
+      }
+    end
+    @generation_menu["timeout"] = cfg["timeout"]
+    @generation_menu["automatic"] = !Hal::Recovery.wants_recovery?
+    File.write(path, @generation_menu.to_json)
   end
 
   #
@@ -346,28 +399,50 @@ class Tasks::SwitchRoot < SingletonTask
 
   # Pauses the boot to allow the user to select a generation.
   def choose_generation()
-    generate_selection()
+    loop do
+      generate_selection()
 
-    # Synchronuously (pause the init code) show the selection applet.
-    System.run(LOADER, "/applets/boot-selection.mrb")
+      # Synchronuously (pause the init code) show the selection applet.
+      System.run(LOADER, "/applets/boot-selection.mrb")
 
-    # Read data from the user
-    data = JSON.parse(File.read("/run/boot/choice"))
-    generation = data["generation"]
-    @use_generation_kernel = data["use_generation_kernel"]
+      # Read data from the user.
+      data = JSON.parse(File.read("/run/boot/choice"))
+      generation = data["generation"]
+      @use_generation_kernel = data["use_generation_kernel"]
 
-    # Why "$default" rather than passing a path?
-    # Because there may be no generations folder. It's easier to cheat and
-    # use "$default" and rely on the existing default "maybe rehydrate"
-    # codepath.
-    generation = default_selection_path() if generation == "$default"
-    NixOSGeneration.new(generation)
+      # Legacy menus use "$default" when no generations folder exists.
+      generation = default_selection_path() if generation == "$default"
+      unless @generation_menu
+        return NixOSGeneration.new(generation)
+      end
+      allowed = @generation_menu["choices"].map { |choice| choice["id"] }
+      raise "Generation is not retained" unless allowed.include?(generation)
+      return NixOSGeneration.new(generation) if generation == @generation_menu["default"]
+      begin
+        generation_backend("select", generation)
+      rescue => error
+        log("Generation selection failed: #{error}")
+        @generation_menu["automatic"] = false
+        @generation_menu["error"] = "Selection failed. Check battery power or recover boot state."
+        File.write("/run/boot/generation-menu.json", @generation_menu.to_json)
+        next
+      end
+      # The retained image contains this generation's kernel, initrd and DTB.
+      # Never pair an older system with the currently running boot payloads.
+      System.run("sync")
+      System.exec("reboot", "-f")
+      raise "Reboot after generation selection returned"
+    end
   end
 
   def selected_generation()
     return @selected_generation if @selected_generation
 
-    if Hal::Recovery.wants_recovery?
+    prepare_generation_menu()
+    if @generation_menu && (!@generation_menu["skipMenu"] || Hal::Recovery.wants_recovery?)
+      Tasks::Splash.instance.quit("Continuing to generation menu")
+      @selected_generation = choose_generation()
+    elsif Hal::Recovery.wants_recovery?
       Tasks::Splash.instance.quit("Continuing to recovery menu")
       @selected_generation = choose_generation()
     else
