@@ -293,19 +293,19 @@ class Tasks::SwitchRoot < SingletonTask
     cfg = Configuration["generationSelection"]
     # Mounts and hostname changes live only in this subprocess's namespaces.
     # The recursive /run bind includes the encrypted root's backing filesystem.
-    script = <<~SH
-      set -eu
-      mount --make-rprivate /
-      hostname "$1"
-      shift
-      for path in proc sys dev run; do
-        target=/mnt/$path
-        test ! -L "$target"
-        mkdir -p "$target"
-        mount --rbind /$path "$target"
-      done
-      exec env -u LD_LIBRARY_PATH NIX_REMOTE=local chroot /mnt "$@"
-    SH
+    script = [
+      "set -eu",
+      "mount --make-rprivate /",
+      'hostname "$1"',
+      "shift",
+      "for path in proc sys dev run; do",
+      '  target=/mnt/$path',
+      '  test ! -L "$target"',
+      '  mkdir -p "$target"',
+      '  mount --rbind /$path "$target"',
+      "done",
+      'exec env -u LD_LIBRARY_PATH NIX_REMOTE=local chroot /mnt "$@"',
+    ].join("\n")
     System.run(
       "unshare", "-m", "-u", "sh", "-ec", script,
       "generation-backend", cfg["hostname"], *cfg["backend"], *arguments
