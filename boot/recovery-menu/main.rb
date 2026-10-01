@@ -15,11 +15,15 @@ module BootGUI
     def initialize()
       super()
 
-      # Keep recovery information together and leave room before the actions.
+      # Balance the space around the recovery information.
+      @container.get_style(LVGL::PAGE_STYLE::SCRL).tap do |style|
+        style.body_padding_top = LVGUI.row_padding
+        style.body_padding_inner = LVGUI.row_padding
+      end
       introduction = LVGL::LVContainer.new(@container)
       introduction.set_style(LVGL::CONT_STYLE::MAIN, LVGL::LVStyle::STYLE_TRANSP.dup.tap do |style|
         style.body_padding_top = 0
-        style.body_padding_bottom = LVGUI.row_padding
+        style.body_padding_bottom = 0
         style.body_padding_left = 0
         style.body_padding_right = 0
         style.body_padding_inner = LVGUI.row_padding
