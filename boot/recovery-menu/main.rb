@@ -26,7 +26,8 @@ module BootGUI
         style.body_padding_bottom = 0
         style.body_padding_left = 0
         style.body_padding_right = 0
-        style.body_padding_inner = LVGUI.row_padding
+        # Give the SSH section its own top padding in addition to the gap.
+        style.body_padding_inner = LVGUI.row_padding * 2
       end)
       introduction.set_width(@container.get_width_fit)
       introduction.set_fit2(LVGL::FIT::NONE, LVGL::FIT::TIGHT)
