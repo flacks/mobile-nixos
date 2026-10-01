@@ -10,6 +10,7 @@ mobile-nixos.mkLVGUIApp {
     "${../lib}/linux/input_event_codes.rb"
     "${../lib}/evdev/__init.rb"
     "countdown.rb"
+    "selection.rb"
     "main.rb"
   ];
 }

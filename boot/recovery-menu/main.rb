@@ -10,15 +10,6 @@ def run(*cmd)
 end
 
 module BootGUI
-  def self.choose(generation)
-    File.write("/run/boot/choice", {
-      generation: generation,
-      use_generation_kernel: false,
-    }.to_json)
-    VTConsole.map_console(1)
-    exit 0
-  end
-
   class BootMenuWindow < LVGUI::BaseWindow
     include LVGUI::BaseUIElements
     include LVGUI::ButtonPalette
