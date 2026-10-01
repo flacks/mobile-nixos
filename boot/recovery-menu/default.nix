@@ -11,6 +11,7 @@ mobile-nixos.mkLVGUIApp {
     "${../lib}/evdev/__init.rb"
     "countdown.rb"
     "selection.rb"
+    "layout.rb"
     "main.rb"
   ];
 }

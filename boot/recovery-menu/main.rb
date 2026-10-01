@@ -13,25 +13,40 @@ module BootGUI
   class BootMenuWindow < LVGUI::BaseWindow
     include LVGUI::BaseUIElements
     include LVGUI::ButtonPalette
+    include SectionLayout
 
     def initialize()
       @menu = JSON.parse(File.read(MANAGED_MENU))
       super()
-      @container.get_style(LVGL::PAGE_STYLE::SCRL).tap do |style|
-        style.body_padding_top = LVGUI.row_padding
-        style.body_padding_inner = LVGUI.row_padding
-      end
-      @status = add_main_text("")
+      balance_section_spacing()
+      introduction = LVGL::LVContainer.new(@container)
+      introduction.set_style(LVGL::CONT_STYLE::MAIN, LVGL::LVStyle::STYLE_TRANSP.dup.tap do |style|
+        style.body_padding_top = 0
+        style.body_padding_bottom = LVGUI.row_padding
+        style.body_padding_left = 0
+        style.body_padding_right = 0
+      end)
+      introduction.set_width(@container.get_width_fit)
+      introduction.set_fit2(LVGL::FIT::NONE, LVGL::FIT::TIGHT)
+      introduction.set_layout(LVGL::LAYOUT::COL_M)
+      @status = LVGL::LVLabel.new(introduction)
+      @status.set_long_mode(LVGL::LABEL_LONG::BREAK)
+      @status.set_align(LVGL::LABEL_ALIGN::CENTER)
+      @status.set_width(introduction.get_width_fit)
       add_main_text(@menu["error"]) if @menu["error"]
       @menu["choices"].each do |choice|
-        prefix = choice["default"] ? "Default" : "Previous - reboot required"
-        button = add_button("#{prefix}\n#{choice["name"]}", style: (choice["default"] ? :primary : nil)) do
-          pause()
-          BootGUI.choose(choice["id"])
+        button = GenerationButton.new(@container, choice)
+        add_to_focus_group(button)
+        button.glue_obj(true)
+        button.event_handler = ->(event) do
+          if event == LVGL::EVENT::CLICKED && button.enabled?
+            pause()
+            BootGUI.choose(choice["id"])
+          end
         end
         pause_on_press(button)
       end
-      add_main_text("Touch or press a button to pause automatic boot.\nSelecting the previous generation changes the boot image.")
+      add_main_text("Choosing Previous restarts the phone.")
       recovery = add_button("Recovery") do
         pause()
         @active = false
@@ -60,6 +75,7 @@ module BootGUI
       @active = true
       @countdown ||= BootCountdown.new(@menu["timeout"], monotonic_time(), automatic: @menu["automatic"])
       tick()
+      align_background_after(@status)
     end
 
     def pause()
@@ -73,9 +89,9 @@ module BootGUI
       end
       now = monotonic_time()
       text = if @countdown.paused?
-        "Automatic boot paused.\nSelect a generation to continue."
+        "Automatic boot paused.\nChoose a generation to continue."
       else
-        "Booting the default generation in #{@countdown.remaining(now)} seconds."
+        "Automatic boot in #{@countdown.remaining(now)} seconds.\nTouch or press a button to pause."
       end
       @status.set_text(text)
       BootGUI.choose(@menu["default"]) if @countdown.expired?(now)
@@ -89,15 +105,12 @@ module BootGUI
 
   class MainWindow < LVGUI::BaseWindow
     include LVGUI::ButtonPalette
+    include SectionLayout
 
     def initialize()
       super()
 
-      # Balance the space around the recovery information.
-      @container.get_style(LVGL::PAGE_STYLE::SCRL).tap do |style|
-        style.body_padding_top = LVGUI.row_padding
-        style.body_padding_inner = LVGUI.row_padding
-      end
+      balance_section_spacing()
       introduction = LVGL::LVContainer.new(@container)
       introduction.set_style(LVGL::CONT_STYLE::MAIN, LVGL::LVStyle::STYLE_TRANSP.dup.tap do |style|
         style.body_padding_top = 0
@@ -160,21 +173,7 @@ module BootGUI
     end
 
     def on_present()
-      return unless @background
-
-      # Keep the color transition between the explanation and SSH details.
-      # The default background position assumes a fixed screen aspect ratio.
-      y = @explanation.get_height + LVGUI.row_padding
-      widget = @explanation
-      until widget.lv_obj_pointer.to_i == @screen.lv_obj_pointer.to_i
-        y += widget.get_y
-        widget = widget.get_parent
-      end
-      height = [LVGUI.pixel_scale(1280), @screen.get_height - y].max
-      path = LVGL::Hacks.get_asset_path("app-background.svg")
-      @background.set_src("#{path}?height=#{height}")
-      @background.set_x((@screen.get_width - @background.get_width) / 2)
-      @background.set_y(y)
+      align_background_after(@explanation)
     end
 
     def on_header_init()
