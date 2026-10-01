@@ -15,8 +15,21 @@ module BootGUI
     def initialize()
       super()
 
+      # Keep recovery information together and leave room before the actions.
+      introduction = LVGL::LVContainer.new(@container)
+      introduction.set_style(LVGL::CONT_STYLE::MAIN, LVGL::LVStyle::STYLE_TRANSP.dup.tap do |style|
+        style.body_padding_top = 0
+        style.body_padding_bottom = LVGUI.row_padding
+        style.body_padding_left = 0
+        style.body_padding_right = 0
+        style.body_padding_inner = LVGUI.row_padding
+      end)
+      introduction.set_width(@container.get_width_fit)
+      introduction.set_fit2(LVGL::FIT::NONE, LVGL::FIT::TIGHT)
+      introduction.set_layout(LVGL::LAYOUT::COL_M)
+
       # An explanatory label
-      LVGL::LVLabel.new(@container).tap do |label|
+      LVGL::LVLabel.new(introduction).tap do |label|
         label.set_long_mode(LVGL::LABEL_LONG::BREAK)
         label.set_text(
           if Configuration["standaloneRecovery"]
@@ -26,7 +39,7 @@ module BootGUI
           end
         )
         label.set_align(LVGL::LABEL_ALIGN::CENTER)
-        label.set_width(@container.get_width_fit)
+        label.set_width(introduction.get_width_fit)
       end
 
       if Configuration["ssh"] && File.exist?("/run/boot/ssh-host-key")
@@ -34,11 +47,11 @@ module BootGUI
         fingerprint = File.read("/run/boot/ssh-host-key").split("\n").find do |line|
           line.start_with?("Fingerprint:")
         end
-        LVGL::LVLabel.new(@container).tap do |label|
+        LVGL::LVLabel.new(introduction).tap do |label|
           label.set_long_mode(LVGL::LABEL_LONG::BREAK)
           label.set_text("SSH: #{ssh["listenAddress"]}:#{ssh["port"]}\n#{fingerprint}")
           label.set_align(LVGL::LABEL_ALIGN::CENTER)
-          label.set_width(@container.get_width_fit)
+          label.set_width(introduction.get_width_fit)
         end
       end
 
