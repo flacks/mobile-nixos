@@ -34,7 +34,7 @@ module BootGUI
       introduction.set_layout(LVGL::LAYOUT::COL_M)
 
       # An explanatory label
-      LVGL::LVLabel.new(introduction).tap do |label|
+      @explanation = LVGL::LVLabel.new(introduction).tap do |label|
         label.set_long_mode(LVGL::LABEL_LONG::BREAK)
         label.set_text(
           if Configuration["standaloneRecovery"]
@@ -76,6 +76,24 @@ module BootGUI
 
     def on_initialization_finished()
       @header_bar.refresh_sizes()
+    end
+
+    def on_present()
+      return unless @background
+
+      # Keep the color transition between the explanation and SSH details.
+      # The default background position assumes a fixed screen aspect ratio.
+      y = @explanation.get_height + LVGUI.row_padding
+      widget = @explanation
+      until widget.lv_obj_pointer.to_i == @screen.lv_obj_pointer.to_i
+        y += widget.get_y
+        widget = widget.get_parent
+      end
+      height = [LVGUI.pixel_scale(1280), @screen.get_height - y].max
+      path = LVGL::Hacks.get_asset_path("app-background.svg")
+      @background.set_src("#{path}?height=#{height}")
+      @background.set_x((@screen.get_width - @background.get_width) / 2)
+      @background.set_y(y)
     end
 
     def on_header_init()
