@@ -337,6 +337,24 @@ class Tasks::SwitchRoot < SingletonTask
     File.write(path, @generation_menu.to_json)
   end
 
+  def record_boot_attempt()
+    cfg = Configuration["generationSelection"]
+    return unless cfg && cfg["maximumBootAttempts"] && cfg["maximumBootAttempts"] > 0
+
+    output = "/run/boot/generation-attempt.json"
+    generation_backend("begin-boot", selected_generation.path, output)
+    result = JSON.parse(File.read(output))
+    raise "Unsupported boot attempt protocol" unless result["version"] == 1
+    raise "Invalid boot attempt result" unless result["reboot"] == true || result["reboot"] == false
+
+    if result["reboot"]
+      log("Restored confirmed generation after unacknowledged startup attempts")
+      System.run("sync")
+      System.exec("reboot", "-f")
+      raise "Reboot after automatic recovery returned"
+    end
+  end
+
   #
   # Pick the default generation.
   #
@@ -499,6 +517,7 @@ class Tasks::SwitchRoot < SingletonTask
     log("***")
     log("")
 
+    record_boot_attempt()
     kexec_in_generation(selected_generation) if will_kexec?
 
     Tasks::UDev.instance.teardown()

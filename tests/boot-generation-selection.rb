@@ -90,6 +90,45 @@ Dir.mktmpdir("mobile-generation-selection-", "/dev/shm") do |directory|
   end
   check(System.commands.size == 1, "Unretained generation reached the boot backend")
 
+  # Counting occurs after menu selection, while the mounted root and /run are
+  # still available. An image restored by the backend must reboot through OEM
+  # firmware, rather than handing old userspace the failed generation's kernel.
+  attempt_task = Tasks::SwitchRoot.allocate
+  attempt_task.define_singleton_method(:selected_generation) { Tasks::SwitchRoot::NixOSGeneration.new(current) }
+  result = {"version" => 1, "reboot" => false}
+  attempt_task.define_singleton_method(:generation_backend) do |*arguments|
+    System.commands << arguments
+    File.write(arguments.last, result.to_json)
+  end
+  System.commands = []
+  attempt_task.record_boot_attempt
+  check(System.commands.empty?, "Disabled recovery invoked the backend")
+
+  Configuration["generationSelection"]["maximumBootAttempts"] = 2
+  attempt_task.record_boot_attempt
+  check(System.commands == [["begin-boot", current, "/run/boot/generation-attempt.json"]], "Attempt used a different generation")
+
+  result = {"version" => 1, "reboot" => true, "generation" => previous}
+  System.commands = []
+  begin
+    attempt_task.record_boot_attempt
+    raise "Restored generation handed off using the failed kernel"
+  rescue System::Reboot
+  end
+  check(System.commands.last(2) == [["sync"], ["reboot", "-f"]], "Fallback bypassed the OEM reboot")
+
+  [ {"version" => 2, "reboot" => false}, {"version" => 1, "reboot" => "false"} ].each do |invalid|
+    result = invalid
+    System.commands = []
+    begin
+      attempt_task.record_boot_attempt
+      raise "Invalid attempt protocol allowed handoff"
+    rescue RuntimeError => error
+      raise unless ["Unsupported boot attempt protocol", "Invalid boot attempt result"].include?(error.message)
+    end
+    check(!System.commands.any? { |command| command.first == "reboot" }, "Invalid attempt result rebooted")
+  end
+
   task.define_singleton_method(:generation_backend) { |*_| raise "Injected writer refusal" }
   System.commands = []
   System.choices = [previous, current]
