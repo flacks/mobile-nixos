@@ -25,7 +25,7 @@ in
     };
     resumeCapacity = lib.mkOption {
       type = lib.types.ints.between 2 100;
-      description = "Higher percentage required after a low or unknown battery reading.";
+      description = "Percentage required after a low or unknown reading; may equal initial boot capacity.";
     };
     minimumVoltage = lib.mkOption {
       type = lib.types.ints.positive;
@@ -85,8 +85,8 @@ in
         message = "The stage-1 battery gate requires explicit charger attachment supplies.";
       }
       {
-        assertion = cfg.resumeCapacity > cfg.minimumCapacity;
-        message = "The stage-1 battery recovery capacity must exceed initial boot capacity.";
+        assertion = cfg.resumeCapacity >= cfg.minimumCapacity;
+        message = "The stage-1 battery recovery capacity must not be below initial boot capacity.";
       }
       {
         assertion = lib.all (

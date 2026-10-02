@@ -38,6 +38,15 @@ p.step(sample.call(10, 3_700_000), 20)
 check.call("invalid sample resets stability", p.step(sample.call(10, 3_700_000), 29), :wait)
 check.call("new stable interval completes", p.step(sample.call(10, 3_700_000), 30), :boot)
 
+equal_config = config.merge("resumeCapacity" => 5)
+p = Hal::BootBattery::Policy.new(equal_config)
+check.call("equal threshold still holds a depleted battery", p.step(sample.call(4, 3_700_000), 0), :wait)
+check.call("five percent starts the recovery interval", p.step(sample.call(5, 3_600_000), 5), :wait)
+check.call("five percent cannot bypass voltage protection", p.step(sample.call(5, 3_599_999), 14), :wait)
+check.call("restored voltage starts a fresh interval", p.step(sample.call(5, 3_600_000), 15), :wait)
+check.call("equal threshold retains the full stable interval", p.step(sample.call(5, 3_600_000), 24), :wait)
+check.call("stable five percent admits startup", p.step(sample.call(5, 3_600_000), 25), :boot)
+
 p = new_policy.call
 check.call("unplug allows cable change", p.step(sample.call(2, 3_500_000, false), 0), :wait)
 check.call("no early shutdown", p.step(sample.call(2, 3_500_000, false), 9), :wait)

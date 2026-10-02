@@ -58,7 +58,9 @@
       "tcpm-source-psy-c440000.spmi:pmic@2:typec@1500"
     ];
     minimumCapacity = lib.mkDefault 5;
-    resumeCapacity = lib.mkDefault 10;
+    # Voltage and continuous stable readings provide startup headroom without
+    # requiring a depleted phone to charge another five percentage points.
+    resumeCapacity = lib.mkDefault 5;
     minimumVoltage = lib.mkDefault 3600000;
     backlights = [ "ae94000.dsi.0" ];
   };

@@ -20,6 +20,22 @@ check.call(reader.read[:online] == false, "All supplies offline must permit unpl
 write.call("typec", "POWER_SUPPLY_TYPE=USB\nPOWER_SUPPLY_ONLINE=bad\n")
 check.call(reader.read[:online].nil?, "Invalid source must be unknown")
 
+policy = Hal::BootBattery::Policy.new({
+  "minimumCapacity" => 5, "resumeCapacity" => 5,
+  "minimumVoltage" => 3_600_000, "stableSeconds" => 10,
+  "unplugGraceSeconds" => 10,
+})
+sample = {capacity: 4, voltage: 3_700_000, online: true}
+check.call(policy.step(sample, 0) == :wait, "Four percent must hold startup")
+sample[:capacity] = 5
+check.call(policy.step(sample, 5) == :wait, "Five percent must start stability timing")
+sample[:voltage] = 3_599_999
+check.call(policy.step(sample, 14) == :wait, "Low voltage must reset stability")
+sample[:voltage] = 3_600_000
+check.call(policy.step(sample, 15) == :wait, "Restored voltage must restart timing")
+check.call(policy.step(sample, 24) == :wait, "Nine stable seconds must not release")
+check.call(policy.step(sample, 25) == :boot, "Ten stable seconds at five percent must release")
+
 path = File.join(root, "display", "brightness")
 File.write(File.join(root, "display", "max_brightness"), "1023\n")
 File.write(path, "400\n")
