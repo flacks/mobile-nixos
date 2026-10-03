@@ -1,0 +1,271 @@
+From b2a1cf8d3903289460ba825b45270686ea092841 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sat, 3 Oct 2026 17:01:35 -0400
+Subject: [PATCH] ASoC: qdsp6: bind optional calibration to voice path lifetime
+
+Prepare stream calibration against the actual MVM and CVS sessions before
+enabling the processor. Keep provider ownership until acknowledged cleanup,
+and quarantine paths with ambiguous preparation or teardown instead of
+reusing DSP-visible memory. Leave paths without a provider unchanged.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6voice.c | 138 +++++++++++++++++++++++++++++++--
+ sound/soc/qcom/qdsp6/q6voice.h |  21 +++++
+ 2 files changed, 153 insertions(+), 6 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index 110b990..b4ccceb 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -20,6 +20,9 @@ struct q6voice_path_runtime {
+ 	struct q6voice_session *sessions[Q6VOICE_SERVICE_COUNT];
+ 	unsigned int started;
+ 	bool active;
++	bool quarantined;
++	const struct q6voice_calibration_ops *calibration;
++	void *calibration_cookie;
+ };
+ 
+ struct q6voice_path {
+@@ -39,6 +42,102 @@ struct q6voice {
+ 	struct q6voice_path paths[Q6VOICE_PATH_COUNT];
+ };
+ 
++static DEFINE_MUTEX(calibration_lock);
++static struct {
++	const struct q6voice_calibration_ops *ops;
++	unsigned int users;
++} calibrations[Q6VOICE_PATH_COUNT];
++
++int q6voice_calibration_register(enum q6voice_path_type path,
++				 const struct q6voice_calibration_ops *ops)
++{
++	int ret = 0;
++
++	if ((unsigned int)path >= Q6VOICE_PATH_COUNT || !ops || !ops->owner ||
++	    !ops->prepare || !ops->release)
++		return -EINVAL;
++	mutex_lock(&calibration_lock);
++	if (calibrations[path].ops)
++		ret = -EBUSY;
++	else
++		calibrations[path].ops = ops;
++	mutex_unlock(&calibration_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_calibration_register);
++
++int q6voice_calibration_unregister(enum q6voice_path_type path,
++				   const struct q6voice_calibration_ops *ops)
++{
++	int ret = 0;
++
++	if ((unsigned int)path >= Q6VOICE_PATH_COUNT || !ops)
++		return -EINVAL;
++	mutex_lock(&calibration_lock);
++	if (calibrations[path].ops != ops)
++		ret = -ENOENT;
++	else if (calibrations[path].users)
++		ret = -EBUSY;
++	else
++		calibrations[path].ops = NULL;
++	mutex_unlock(&calibration_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_calibration_unregister);
++
++static void q6voice_calibration_put(struct q6voice_path *p)
++{
++	const struct q6voice_calibration_ops *ops = p->runtime->calibration;
++
++	p->runtime->calibration = NULL;
++	p->runtime->calibration_cookie = NULL;
++	mutex_lock(&calibration_lock);
++	calibrations[p->type].users--;
++	mutex_unlock(&calibration_lock);
++	module_put(ops->owner);
++}
++
++static int q6voice_calibration_prepare(struct q6voice_path *p)
++{
++	struct q6voice_path_runtime *r = p->runtime;
++	const struct q6voice_calibration_ops *ops;
++	int ret = 0;
++
++	if (r->calibration)
++		return 0;
++	mutex_lock(&calibration_lock);
++	ops = calibrations[p->type].ops;
++	if (ops) {
++		if (!try_module_get(ops->owner)) {
++			ret = -ENODEV;
++		} else {
++			r->calibration = ops;
++			calibrations[p->type].users++;
++		}
++	}
++	mutex_unlock(&calibration_lock);
++	if (ret || !ops)
++		return ret;
++
++	ret = ops->prepare(r->sessions[Q6VOICE_SERVICE_MVM],
++			   r->sessions[Q6VOICE_SERVICE_CVS],
++			   &r->calibration_cookie);
++	if (ret) {
++		if (r->calibration_cookie)
++			r->quarantined = true;
++		else
++			q6voice_calibration_put(p);
++	}
++	return ret;
++}
++
++/* A missing stop acknowledgment must not release DSP-accessible memory. */
++static void q6voice_calibration_quarantine(struct q6voice_path *p, int error)
++{
++	if (error && p->runtime->calibration)
++		p->runtime->quarantined = true;
++}
++
+ static inline struct q6voice_session *session_create(enum q6voice_path_type type,
+ 						     int tx_port, int rx_port,
+ 						     u32 tx_topo, u32 rx_topo)
+@@ -107,6 +206,10 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 		p->runtime->sessions[Q6VOICE_SERVICE_CVS] = cvs;
+ 	}
+ 
++	ret = q6voice_calibration_prepare(p);
++	if (ret)
++		return ret;
++
+ 	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
+ 	if (!cvp) {
+ 		if (p->v->cvd_v2_3)
+@@ -147,11 +250,11 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 	return 0;
+ 
+ start_err:
+-	q6mvm_start(mvm, false);
++	q6voice_calibration_quarantine(p, q6mvm_start(mvm, false));
+ attach_err:
+-	q6mvm_attach(mvm, cvp, false);
++	q6voice_calibration_quarantine(p, q6mvm_attach(mvm, cvp, false));
+ cvp_err:
+-	q6cvp_enable(cvp, false);
++	q6voice_calibration_quarantine(p, q6cvp_enable(cvp, false));
+ 	return ret;
+ }
+ 
+@@ -169,6 +272,11 @@ int q6voice_start(struct q6voice *v, enum q6voice_path_type path, bool capture)
+ 		}
+ 	}
+ 
++	if (p->runtime->quarantined) {
++		ret = -EIO;
++		goto out;
++	}
++
+ 	if (p->runtime->started & BIT(capture)) {
+ 		ret = -EALREADY;
+ 		goto out;
+@@ -203,22 +311,37 @@ static void q6voice_path_stop(struct q6voice_path *p)
+ 	dev_dbg(dev, "stop path %d\n", p->type);
+ 
+ 	ret = q6mvm_start(mvm, false);
++	q6voice_calibration_quarantine(p, ret);
+ 	if (ret)
+ 		dev_err(dev, "failed to stop voice: %d\n", ret);
+ 
+ 	ret = q6mvm_attach(mvm, cvp, false);
++	q6voice_calibration_quarantine(p, ret);
+ 	if (ret)
+ 		dev_err(dev, "failed to detach cvp from mvm: %d\n", ret);
+ 
+ 	ret = q6cvp_enable(cvp, false);
++	q6voice_calibration_quarantine(p, ret);
+ 	if (ret)
+ 		dev_err(dev, "failed to disable cvp: %d\n", ret);
+ }
+ 
+-static void q6voice_path_destroy(struct q6voice_path *p)
++static int q6voice_path_destroy(struct q6voice_path *p)
+ {
+ 	struct q6voice_path_runtime *runtime = p->runtime;
+ 	enum q6voice_service_type svc;
++	int ret;
++
++	if (runtime->quarantined)
++		return -EIO;
++	if (runtime->calibration) {
++		ret = runtime->calibration->release(runtime->calibration_cookie);
++		if (ret) {
++			runtime->quarantined = true;
++			return ret;
++		}
++		q6voice_calibration_put(p);
++	}
+ 
+ 	for (svc = 0; svc < Q6VOICE_SERVICE_COUNT; ++svc) {
+ 		if (runtime->sessions[svc])
+@@ -227,6 +350,7 @@ static void q6voice_path_destroy(struct q6voice_path *p)
+ 
+ 	p->runtime = NULL;
+ 	kfree(runtime);
++	return 0;
+ }
+ 
+ int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture)
+@@ -246,7 +370,7 @@ int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture)
+ 	p->runtime->started &= ~BIT(capture);
+ 
+ 	if (p->runtime->started == 0)
+-		q6voice_path_destroy(p);
++		ret = q6voice_path_destroy(p);
+ 
+ out:
+ 	mutex_unlock(&p->lock);
+@@ -270,7 +394,9 @@ static void q6voice_free(void *data)
+ 
+ 			if (p->runtime->active)
+ 				q6voice_path_stop(p);
+-			q6voice_path_destroy(p);
++			if (q6voice_path_destroy(p))
++				dev_err(v->dev, "retain quarantined path %d until recovery\n",
++					path);
+ 		}
+ 		mutex_unlock(&p->lock);
+ 		mutex_destroy(&p->lock);
+diff --git a/sound/soc/qcom/qdsp6/q6voice.h b/sound/soc/qcom/qdsp6/q6voice.h
+index 205b699..bad3509 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.h
++++ b/sound/soc/qcom/qdsp6/q6voice.h
+@@ -30,4 +30,25 @@ u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
+ int q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
+ 			 bool capture, u32 topo);
+ 
++struct module;
++struct q6voice_session;
++
++/*
++ * prepare() runs before enabling the voice processor. A non-NULL cookie on
++ * failure means ownership is ambiguous: retain the provider and sessions.
++ * release() must acknowledge deregistration/unmapping before freeing memory.
++ * Any failure quarantines the path until the platform has been recovered.
++ */
++struct q6voice_calibration_ops {
++	struct module *owner;
++	int (*prepare)(struct q6voice_session *mvm, struct q6voice_session *cvs,
++		       void **cookie);
++	int (*release)(void *cookie);
++};
++
++int q6voice_calibration_register(enum q6voice_path_type path,
++				 const struct q6voice_calibration_ops *ops);
++int q6voice_calibration_unregister(enum q6voice_path_type path,
++				   const struct q6voice_calibration_ops *ops);
++
+ #endif /* _Q6_VOICE_H */
+-- 
+2.55.0
+

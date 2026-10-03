@@ -25,6 +25,13 @@ struct device {
 struct mutex {
   int held;
 };
+struct module { int refs; bool unloading; };
+static bool try_module_get(struct module *m) {
+  if (m->unloading) return false;
+  ++m->refs; return true;
+}
+static void module_put(struct module *m) { assert(m->refs > 0); --m->refs; }
+#define DEFINE_MUTEX(name) struct mutex name
 #define GFP_KERNEL 0
 #define BIT(x) (1U << (x))
 #define ERR_PTR(x) ((void *)(intptr_t)(x))
@@ -125,6 +132,102 @@ static int q6mvm_start(struct q6voice_session *s, bool start) {
 static int q6afe_get_port_id(int id) { return id + 100; }
 """
 main = r"""
+static struct module provider;
+static int prepares, releases, prepare_error, release_error;
+static bool ambiguous;
+static int prepare_calibration(struct q6voice_session *mvm,
+                               struct q6voice_session *cvs, void **cookie) {
+  assert(alive == 2 && mvm->magic == 1234 && cvs->magic == 1234);
+  assert(mvm != cvs && provider.refs == 1 && !calibration_lock.held);
+  ++prepares;
+  if (!prepare_error || ambiguous) *cookie = &provider;
+  return prepare_error;
+}
+static int release_calibration(void *cookie) {
+  assert(cookie == &provider && provider.refs == 1 && !calibration_lock.held);
+  assert(alive >= 2); /* Cleanup precedes session destruction. */
+  ++releases;
+  return release_error;
+}
+static const struct q6voice_calibration_ops ops = {
+  .owner = &provider, .prepare = prepare_calibration, .release = release_calibration
+};
+static void calibration_tests(struct device *dev, int path) {
+  assert(q6voice_calibration_register(-1, &ops) == -EINVAL);
+  assert(q6voice_calibration_register(Q6VOICE_PATH_COUNT, &ops) == -EINVAL);
+  assert(q6voice_calibration_register(path, NULL) == -EINVAL);
+  assert(q6voice_calibration_unregister(path, &ops) == -ENOENT);
+  /* Full cleanup, local rejection, ambiguous prepare, release timeout,
+     each failed stop stage, and provider unload racing with prepare. */
+  for (int mode = 0; mode < 8; ++mode) {
+    struct q6voice *v = q6voice_create(dev, true);
+    struct q6voice_path *p = &v->paths[path];
+    fail_at = operation = stop_calls = prepares = releases = 0;
+    prepare_error = (mode == 1 || mode == 2) ? -EIO : 0;
+    ambiguous = mode == 2;
+    release_error = mode == 3 ? -ETIMEDOUT : 0;
+    provider.unloading = mode == 7;
+    assert(q6voice_calibration_register(path, &ops) == 0);
+    assert(q6voice_calibration_register(path, &ops) == -EBUSY);
+    q6voice_set_port(v, path, true, 120);
+    q6voice_set_port(v, path, false, 20);
+    assert(q6voice_start(v, path, true) == 0);
+    int started = q6voice_start(v, path, false);
+    assert(started == (mode == 7 ? -ENODEV : prepare_error));
+    if (mode >= 4 && mode <= 6) fail_at = operation + mode - 3;
+    if (mode != 1 && mode != 7)
+      assert(q6voice_calibration_unregister(path, &ops) == -EBUSY);
+    q6voice_stop(v, path, true);
+    int stopped = q6voice_stop(v, path, false);
+    if (mode >= 2 && mode <= 6) {
+      assert(p->runtime && p->runtime->quarantined && provider.refs == 1);
+      assert(alive >= 2 && (mode == 2 || stopped < 0));
+      int before = operation;
+      assert(q6voice_start(v, path, true) == -EIO);
+      assert(q6voice_start(v, path, false) == -EIO);
+      assert(q6voice_stop(v, path, false) == 0);
+      assert(before == operation && releases == (mode == 3));
+      q6voice_free(v); /* Removal also retains the unsafe DMA owner. */
+      assert(p->runtime && provider.refs == 1 && releases == (mode == 3));
+      assert(q6voice_calibration_unregister(path, &ops) == -EBUSY);
+      /* Simulated reboot: reclaim retained state only in the fixture. */
+      for (int i = 0; i < Q6VOICE_SERVICE_COUNT; ++i)
+        if (p->runtime->sessions[i]) q6voice_session_release(p->runtime->sessions[i]);
+      free(p->runtime); p->runtime = NULL;
+      provider.refs = 0; calibrations[path].users = 0;
+    } else {
+      assert(!p->runtime && !provider.refs && !alive);
+      assert(releases == (mode == 0));
+      q6voice_free(v);
+    }
+    assert(q6voice_calibration_unregister(path, &ops) == 0);
+    assert(!alive && !provider.refs);
+    free(v);
+  }
+  provider.unloading = false;
+  prepare_error = release_error = fail_at = 0;
+  /* An active provider is reused after a pre-enable failure, then released
+     exactly once; repeat to cover balanced module references. */
+  for (int i = 0; i < 20; ++i) {
+    struct q6voice *v = q6voice_create(dev, true);
+    prepares = releases = operation = 0;
+    assert(q6voice_calibration_register(path, &ops) == 0);
+    q6voice_set_port(v, path, true, 120);
+    q6voice_set_port(v, path, false, 20);
+    fail_at = 3; /* CVP creation, after calibration prepared. */
+    assert(!q6voice_start(v, path, true));
+    assert(q6voice_start(v, path, false) == -EIO);
+    assert(prepares == 1 && alive == 2);
+    fail_at = 0;
+    assert(!q6voice_start(v, path, false));
+    assert(prepares == 1 && provider.refs == 1);
+    assert(!q6voice_stop(v, path, false));
+    assert(!q6voice_stop(v, path, true));
+    assert(releases == 1 && !alive && !provider.refs);
+    assert(!q6voice_calibration_unregister(path, &ops));
+    q6voice_free(v); free(v);
+  }
+}
 int main(void) {
   struct device dev = {0};
   const int path = Q6VOICE_PATH_VOICEMMODE1;
@@ -189,7 +292,8 @@ int main(void) {
   q6voice_free(v);
   assert(alive == 0);
   free(v);
-  puts("PASS: eleven initialization failures, 100 call cycles, route ownership "
+  calibration_tests(&dev, path);
+  puts("PASS: calibration ordering, ownership, timeout quarantine; eleven initialization failures, 100 call cycles, route ownership "
        "and missing-route rejection");
 }
 """
@@ -212,7 +316,7 @@ with tempfile.TemporaryDirectory(prefix="q6voice-path-", dir="/dev/shm") as work
         )
     source = (root / "sound/soc/qcom/qdsp6/q6voice.c").read_text()
     header = (root / "sound/soc/qcom/qdsp6/q6voice.h").read_text()
-    source = re.sub(r"^#include.*\n", "", source, flags=re.M)
+    source = re.sub(r"^#include.*\n", "", source, flags=re.MULTILINE)
     test = root / "test.c"
     test.write_text(shim + header + source + main)
     exe = root / "test"
