@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compile the patched driver's actual path logic against fault-injected DSP calls."""
+
 from pathlib import Path
 import os
 import re
@@ -8,9 +9,9 @@ import tempfile
 
 
 kernel = Path(__file__).resolve().parents[1]
-patches = sorted(kernel.joinpath('patches').glob('00*.patch'))
+patches = sorted(kernel.joinpath("patches").glob("00*.patch"))
 patches = [p for p in patches if int(p.name[:4]) >= 69]
-shim = r'''
+shim = r"""
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -74,8 +75,8 @@ static int q6mvm_start(struct q6voice_session *s, bool start) {
     return command(s);
 }
 static int q6afe_get_port_id(int id) { return id + 100; }
-'''
-main = r'''
+"""
+main = r"""
 int main(void) {
     struct device dev = {0};
     const int path = Q6VOICE_PATH_VOICEMMODE1;
@@ -119,21 +120,45 @@ int main(void) {
     q6voice_free(v); assert(alive == 0); free(v);
     puts("PASS: ten initialization failures, 100 call cycles, route ownership and missing-route rejection");
 }
-'''
-with tempfile.TemporaryDirectory(prefix='q6voice-path-', dir='/dev/shm') as work:
+"""
+with tempfile.TemporaryDirectory(prefix="q6voice-path-", dir="/dev/shm") as work:
     root = Path(work)
     # Apply only the actual voice path source and header from the series.
     for patch in patches:
-        subprocess.run(['git', 'apply', '--unsafe-paths',
-                        '--include=sound/soc/qcom/qdsp6/q6voice.c',
-                        '--include=sound/soc/qcom/qdsp6/q6voice.h', str(patch)],
-                       cwd=root, check=True, capture_output=True)
-    source = (root/'sound/soc/qcom/qdsp6/q6voice.c').read_text()
-    header = (root/'sound/soc/qcom/qdsp6/q6voice.h').read_text()
-    source = re.sub(r'^#include.*\n', '', source, flags=re.M)
-    test = root/'test.c'; test.write_text(shim + header + source + main)
-    exe = root/'test'
-    subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra',
-                    '-Werror', '-Wno-unused-parameter', '-Wno-unused-variable',
-                    '-fsanitize=address,undefined', '-g', str(test), '-o', str(exe)], check=True)
+        subprocess.run(
+            [
+                "git",
+                "apply",
+                "--unsafe-paths",
+                "--include=sound/soc/qcom/qdsp6/q6voice.c",
+                "--include=sound/soc/qcom/qdsp6/q6voice.h",
+                str(patch),
+            ],
+            cwd=root,
+            check=True,
+            capture_output=True,
+        )
+    source = (root / "sound/soc/qcom/qdsp6/q6voice.c").read_text()
+    header = (root / "sound/soc/qcom/qdsp6/q6voice.h").read_text()
+    source = re.sub(r"^#include.*\n", "", source, flags=re.M)
+    test = root / "test.c"
+    test.write_text(shim + header + source + main)
+    exe = root / "test"
+    subprocess.run(
+        [
+            os.environ.get("CC", "cc"),
+            "-std=gnu11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wno-unused-parameter",
+            "-Wno-unused-variable",
+            "-fsanitize=address,undefined",
+            "-g",
+            str(test),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+    )
     subprocess.run([str(exe)], check=True)
