@@ -1,0 +1,73 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] ASoC: qdsp6: prepare calibration with the voice processor
+
+Processor device configuration needs the CVP session handle and a
+committed topology. Pass that session to the optional calibration
+provider and prepare calibration after processor configuration, before
+enabling it. This follows the stock voice setup order and preserves
+provider ownership on retries.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6voice.c | 9 +++++----
+ sound/soc/qcom/qdsp6/q6voice.h | 7 ++++---
+ 2 files changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index b4ccceb..6c6fcff 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -121,6 +121,7 @@ static int q6voice_calibration_prepare(struct q6voice_path *p)
+ 
+ 	ret = ops->prepare(r->sessions[Q6VOICE_SERVICE_MVM],
+ 			   r->sessions[Q6VOICE_SERVICE_CVS],
++			   r->sessions[Q6VOICE_SERVICE_CVP],
+ 			   &r->calibration_cookie);
+ 	if (ret) {
+ 		if (r->calibration_cookie)
+@@ -206,10 +207,6 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 		p->runtime->sessions[Q6VOICE_SERVICE_CVS] = cvs;
+ 	}
+ 
+-	ret = q6voice_calibration_prepare(p);
+-	if (ret)
+-		return ret;
+-
+ 	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
+ 	if (!cvp) {
+ 		if (p->v->cvd_v2_3)
+@@ -228,6 +225,10 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 		p->runtime->sessions[Q6VOICE_SERVICE_CVP] = cvp;
+ 	}
+ 
++	ret = q6voice_calibration_prepare(p);
++	if (ret)
++		return ret;
++
+ 	ret = q6cvp_enable(cvp, true);
+ 	if (ret) {
+ 		dev_err(dev, "failed to enable cvp: %d\n", ret);
+diff --git a/sound/soc/qcom/qdsp6/q6voice.h b/sound/soc/qcom/qdsp6/q6voice.h
+index bad3509..6668f60 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.h
++++ b/sound/soc/qcom/qdsp6/q6voice.h
+@@ -34,15 +34,16 @@ struct module;
+ struct q6voice_session;
+ 
+ /*
+- * prepare() runs before enabling the voice processor. A non-NULL cookie on
+- * failure means ownership is ambiguous: retain the provider and sessions.
++ * prepare() receives all three sessions after processor configuration and
++ * topology commit, before enabling the processor. A non-NULL cookie on failure
++ * means ownership is ambiguous: retain the provider and sessions.
+  * release() must acknowledge deregistration/unmapping before freeing memory.
+  * Any failure quarantines the path until the platform has been recovered.
+  */
+ struct q6voice_calibration_ops {
+ 	struct module *owner;
+ 	int (*prepare)(struct q6voice_session *mvm, struct q6voice_session *cvs,
+-		       void **cookie);
++		       struct q6voice_session *cvp, void **cookie);
+ 	int (*release)(void *cookie);
+ };
+ 

@@ -136,16 +136,19 @@ static struct module provider;
 static int prepares, releases, prepare_error, release_error;
 static bool ambiguous;
 static int prepare_calibration(struct q6voice_session *mvm,
-                               struct q6voice_session *cvs, void **cookie) {
-  assert(alive == 2 && mvm->magic == 1234 && cvs->magic == 1234);
+                               struct q6voice_session *cvs,
+                               struct q6voice_session *cvp, void **cookie) {
+  assert(alive == 3 && mvm->magic == 1234 && cvs->magic == 1234);
+  assert(cvp->magic == 1234 && cvp != mvm && cvp != cvs);
   assert(mvm != cvs && provider.refs == 1 && !calibration_lock.held);
+  assert(operation >= 8); /* Channel/media configuration and topology committed. */
   ++prepares;
   if (!prepare_error || ambiguous) *cookie = &provider;
   return prepare_error;
 }
 static int release_calibration(void *cookie) {
   assert(cookie == &provider && provider.refs == 1 && !calibration_lock.held);
-  assert(alive >= 2); /* Cleanup precedes session destruction. */
+  assert(alive == 3); /* Cleanup precedes session destruction. */
   ++releases;
   return release_error;
 }
@@ -206,18 +209,18 @@ static void calibration_tests(struct device *dev, int path) {
   }
   provider.unloading = false;
   prepare_error = release_error = fail_at = 0;
-  /* An active provider is reused after a pre-enable failure, then released
-     exactly once; repeat to cover balanced module references. */
-  for (int i = 0; i < 20; ++i) {
+  /* Failed CVP setup never publishes calibration. An enable failure keeps
+     the prepared provider for retry and releases it exactly once. */
+  for (int i = 0; i < 40; ++i) {
     struct q6voice *v = q6voice_create(dev, true);
     prepares = releases = operation = 0;
     assert(q6voice_calibration_register(path, &ops) == 0);
     q6voice_set_port(v, path, true, 120);
     q6voice_set_port(v, path, false, 20);
-    fail_at = 3; /* CVP creation, after calibration prepared. */
+    fail_at = i % 2 ? 9 : 3; /* CVP enable or creation. */
     assert(!q6voice_start(v, path, true));
     assert(q6voice_start(v, path, false) == -EIO);
-    assert(prepares == 1 && alive == 2);
+    assert(prepares == i % 2 && alive == (i % 2 ? 3 : 2));
     fail_at = 0;
     assert(!q6voice_start(v, path, false));
     assert(prepares == 1 && provider.refs == 1);
