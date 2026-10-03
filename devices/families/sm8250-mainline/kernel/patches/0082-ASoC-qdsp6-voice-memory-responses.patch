@@ -1,4 +1,4 @@
-From 06f076fd5f07d2e6ef30faee1a8bd8b5094c87fb Mon Sep 17 00:00:00 2001
+From 68e6143c3cfff29425e71b6542de9b4854c6d5a0 Mon Sep 17 00:00:00 2001
 From: Jean Lucas <jean@4ray.co>
 Date: Sat, 3 Oct 2026 15:53:35 -0400
 Subject: [PATCH] ASoC: qdsp6: wait for voice memory mapping responses
@@ -17,15 +17,15 @@ identity.
 
 Signed-off-by: Jean Lucas <jean@4ray.co>
 ---
- sound/soc/qcom/qdsp6/q6voice-common.c | 86 ++++++++++++++++++++-------
+ sound/soc/qcom/qdsp6/q6voice-common.c | 87 ++++++++++++++++++++-------
  sound/soc/qcom/qdsp6/q6voice-common.h |  5 ++
- 2 files changed, 69 insertions(+), 22 deletions(-)
+ 2 files changed, 70 insertions(+), 22 deletions(-)
 
 diff --git a/sound/soc/qcom/qdsp6/q6voice-common.c b/sound/soc/qcom/qdsp6/q6voice-common.c
-index 2546417..8c4ac0a 100644
+index 2546417..0eda0a0 100644
 --- a/sound/soc/qcom/qdsp6/q6voice-common.c
 +++ b/sound/soc/qcom/qdsp6/q6voice-common.c
-@@ -237,44 +237,57 @@ static void q6voice_session_callback(struct q6voice_session *s,
+@@ -237,44 +237,58 @@ static void q6voice_session_callback(struct q6voice_session *s,
  {
  	struct aprv2_ibasic_rsp_result_t *result = data->payload;
  	unsigned long flags;
@@ -58,7 +58,8 @@ index 2546417..8c4ac0a 100644
 +		dev_dbg(s->dev, "basic result: opcode %#x, status: %#x\n",
 +			result->opcode, status);
 +	} else {
-+		if (data->hdr.opcode != s->expected_response)
++		if (!s->expected_response ||
++		    data->hdr.opcode != s->expected_response)
 +			goto unlock;
 +		memcpy(&value, data->payload, sizeof(value));
 +		status = 0;
@@ -104,7 +105,7 @@ index 2546417..8c4ac0a 100644
  }
  
  int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *data)
-@@ -322,7 +335,8 @@ int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *
+@@ -322,7 +336,8 @@ int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *
  }
  EXPORT_SYMBOL_GPL(q6voice_common_callback);
  
@@ -114,7 +115,7 @@ index 2546417..8c4ac0a 100644
  {
  	struct q6voice_service *svc = s->svc;
  	unsigned long flags;
-@@ -333,6 +347,10 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+@@ -333,6 +348,10 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
  		ret = -ENODEV;
  		goto out;
  	}
@@ -125,7 +126,7 @@ index 2546417..8c4ac0a 100644
  
  	hdr->hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
  				       APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
-@@ -343,6 +361,9 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+@@ -343,6 +362,9 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
  	spin_lock_irqsave(&s->lock, flags);
  	s->expected_opcode = hdr->opcode;
  	s->expected_token = hdr->token;
@@ -135,7 +136,7 @@ index 2546417..8c4ac0a 100644
  	s->result = 0;
  	spin_unlock_irqrestore(&s->lock, flags);
  
-@@ -363,19 +384,40 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+@@ -363,19 +385,40 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
  		ret = -EIO;
  	} else {
  		ret = 0;

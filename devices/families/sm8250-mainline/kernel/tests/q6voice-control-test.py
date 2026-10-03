@@ -204,6 +204,13 @@ static int apr_send_pkt(struct apr_device *adev, struct apr_pkt *packet) {
         .payload = &last_result,
         .payload_size = sizeof(last_result),
     };
+    if (!map_mode && hdr->src_port == Q6VOICE_CONTROL_PORT) {
+        struct apr_resp_pkt unsolicited = last_reply;
+        struct q6voice_service *v = dev_get_drvdata(&adev->dev);
+        unsolicited.hdr.opcode = 0;
+        q6voice_common_callback(adev, &unsolicited);
+        assert(v->control && v->control->expected_opcode == hdr->opcode);
+    }
     if (mode == SEND_ERROR)
         return -ENETDOWN;
     if (mode == NO_REPLY)
