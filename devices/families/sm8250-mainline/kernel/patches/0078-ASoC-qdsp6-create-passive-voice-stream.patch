@@ -1,0 +1,180 @@
+From 15d02e4160b456677ed190fbdc59e121cf053560 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sat, 3 Oct 2026 07:31:41 -0400
+Subject: [PATCH] ASoC: qdsp6: create passive modem voice streams
+
+The imported voice path creates MVM and CVP sessions but never creates a
+CVS stream. Stock SM8250 opens a passive CVS session with the same modem
+session name before enabling the vocproc.
+
+Share the existing session names and retain a CVS session in each path
+runtime, using its existing error and close cleanup. Reject host VoIP,
+which requires full control and packet exchange instead of a passive
+modem stream. Firmware acceptance and calls still need qualification.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6cvs.c          | 28 +++++++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6cvs.h          |  2 ++
+ sound/soc/qcom/qdsp6/q6mvm.c          | 26 +------------------------
+ sound/soc/qcom/qdsp6/q6voice-common.h | 24 +++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6voice.c        | 10 +++++++++-
+ 5 files changed, 64 insertions(+), 26 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6cvs.c b/sound/soc/qcom/qdsp6/q6cvs.c
+index 1b7531e..0da2679 100644
+--- a/sound/soc/qcom/qdsp6/q6cvs.c
++++ b/sound/soc/qcom/qdsp6/q6cvs.c
+@@ -8,6 +8,34 @@
+ #include "q6cvs.h"
+ #include "q6voice-common.h"
+ 
++#define VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x00011140
++
++struct vss_istream_cmd_create_control_session_cmd {
++	struct apr_hdr hdr;
++	char name[20];
++} __packed;
++
++struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path)
++{
++	struct vss_istream_cmd_create_control_session_cmd cmd = {};
++	const char *name;
++
++	/* Host VoIP needs full control and packet exchange, not a modem stream. */
++	if (path == Q6VOICE_PATH_VOIP)
++		return ERR_PTR(-EOPNOTSUPP);
++
++	name = q6voice_session_name(path);
++	if (!name)
++		return ERR_PTR(-EINVAL);
++
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION;
++	strscpy(cmd.name, name, sizeof(cmd.name));
++
++	return q6voice_session_create(Q6VOICE_SERVICE_CVS, path, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_session_create);
++
+ static int q6cvs_probe(struct apr_device *adev)
+ {
+ 	return q6voice_common_probe(adev, Q6VOICE_SERVICE_CVS);
+diff --git a/sound/soc/qcom/qdsp6/q6cvs.h b/sound/soc/qcom/qdsp6/q6cvs.h
+index 1b30eea..ba2ea41 100644
+--- a/sound/soc/qcom/qdsp6/q6cvs.h
++++ b/sound/soc/qcom/qdsp6/q6cvs.h
+@@ -6,4 +6,6 @@
+ 
+ struct q6voice_session;
+ 
++struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path);
++
+ #endif /* _Q6_CVS_H */
+diff --git a/sound/soc/qcom/qdsp6/q6mvm.c b/sound/soc/qcom/qdsp6/q6mvm.c
+index 857875b..611a13b 100644
+--- a/sound/soc/qcom/qdsp6/q6mvm.c
++++ b/sound/soc/qcom/qdsp6/q6mvm.c
+@@ -46,30 +46,6 @@ struct vss_imvm_cmd_attach_vocproc_cmd {
+ #define VSS_IMVM_CMD_START_VOICE			0x00011190
+ #define VSS_IMVM_CMD_STOP_VOICE				0x00011192
+ 
+-static inline const char *q6mvm_session_name(enum q6voice_path_type path)
+-{
+-	switch (path) {
+-	case Q6VOICE_PATH_VOICE:
+-		return "default modem voice";
+-	case Q6VOICE_PATH_VOIP:
+-		return "10004000";
+-	case Q6VOICE_PATH_VOLTE:
+-		return "10C02000";
+-	case Q6VOICE_PATH_VOICE2:
+-		return "10DC1000";
+-	case Q6VOICE_PATH_QCHAT:
+-		return "10803000";
+-	case Q6VOICE_PATH_VOWLAN:
+-		return "10002000";
+-	case Q6VOICE_PATH_VOICEMMODE1:
+-		return "11C05000";
+-	case Q6VOICE_PATH_VOICEMMODE2:
+-		return "11DC5000";
+-	default:
+-		return NULL;
+-	}
+-}
+-
+ static int q6mvm_set_dual_control(struct q6voice_session *mvm)
+ {
+ 	struct vss_imvm_cmd_set_policy_dual_control_cmd cmd = {};
+@@ -92,7 +68,7 @@ struct q6voice_session *q6mvm_session_create(enum q6voice_path_type path)
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_IMVM_CMD_CREATE_PASSIVE_CONTROL_SESSION;
+ 
+-	session_name = q6mvm_session_name(path);
++	session_name = q6voice_session_name(path);
+ 	if (!session_name)
+ 		return ERR_PTR(-EINVAL);
+ 	strscpy(cmd.name, session_name, sizeof(cmd.name));
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.h b/sound/soc/qcom/qdsp6/q6voice-common.h
+index da3ea1f..eb11e74 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-common.h
++++ b/sound/soc/qcom/qdsp6/q6voice-common.h
+@@ -43,4 +43,28 @@ struct q6voice_session *q6voice_session_create(enum q6voice_service_type type,
+ 					       struct apr_hdr *hdr);
+ void q6voice_session_release(struct q6voice_session *s);
+ 
++static inline const char *q6voice_session_name(enum q6voice_path_type path)
++{
++	switch (path) {
++	case Q6VOICE_PATH_VOICE:
++		return "default modem voice";
++	case Q6VOICE_PATH_VOIP:
++		return "10004000";
++	case Q6VOICE_PATH_VOLTE:
++		return "10C02000";
++	case Q6VOICE_PATH_VOICE2:
++		return "10DC1000";
++	case Q6VOICE_PATH_QCHAT:
++		return "10803000";
++	case Q6VOICE_PATH_VOWLAN:
++		return "10002000";
++	case Q6VOICE_PATH_VOICEMMODE1:
++		return "11C05000";
++	case Q6VOICE_PATH_VOICEMMODE2:
++		return "11DC5000";
++	default:
++		return NULL;
++	}
++}
++
+ #endif /* _Q6_VOICE_COMMON_H */
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index bda9f99..110b990 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -83,7 +83,7 @@ err_release:
+ static int q6voice_path_start(struct q6voice_path *p)
+ {
+ 	struct device *dev = p->v->dev;
+-	struct q6voice_session *mvm, *cvp;
++	struct q6voice_session *mvm, *cvs, *cvp;
+ 	int ret;
+ 
+ 	if (p->tx_port < 0 || p->rx_port < 0)
+@@ -99,6 +99,14 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 		p->runtime->sessions[Q6VOICE_SERVICE_MVM] = mvm;
+ 	}
+ 
++	cvs = p->runtime->sessions[Q6VOICE_SERVICE_CVS];
++	if (!cvs) {
++		cvs = q6cvs_session_create(p->type);
++		if (IS_ERR(cvs))
++			return PTR_ERR(cvs);
++		p->runtime->sessions[Q6VOICE_SERVICE_CVS] = cvs;
++	}
++
+ 	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
+ 	if (!cvp) {
+ 		if (p->v->cvd_v2_3)
+-- 
+2.55.0
