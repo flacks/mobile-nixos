@@ -1,12 +1,14 @@
-From 7a3e3d10c048e282a5ad045f88a32fc5c2c34bde Mon Sep 17 00:00:00 2001
+From 06f076fd5f07d2e6ef30faee1a8bd8b5094c87fb Mon Sep 17 00:00:00 2001
 From: Jean Lucas <jean@4ray.co>
 Date: Sat, 3 Oct 2026 15:53:35 -0400
 Subject: [PATCH] ASoC: qdsp6: wait for voice memory mapping responses
 
 CVD memory mapping returns its handle in a dedicated response. A basic
 success acknowledgment is insufficient to prove that the handle is
-available. Match the response opcode, token and session, retain DSP error
-propagation, and keep stale responses from completing later commands.
+available. Match the response opcode, token and expected source port,
+retain DSP error propagation, and keep stale responses from completing
+later commands. Memory-map responses use the global MVM source port even
+when sent to a session, so specify that port independently of its handle.
 
 Expose a serialized single-word response helper for the bounded
 calibration diagnostic. Do not introduce implicit memory mapping or
@@ -15,15 +17,15 @@ identity.
 
 Signed-off-by: Jean Lucas <jean@4ray.co>
 ---
- sound/soc/qcom/qdsp6/q6voice-common.c | 79 ++++++++++++++++++++-------
- sound/soc/qcom/qdsp6/q6voice-common.h |  4 ++
- 2 files changed, 62 insertions(+), 21 deletions(-)
+ sound/soc/qcom/qdsp6/q6voice-common.c | 86 ++++++++++++++++++++-------
+ sound/soc/qcom/qdsp6/q6voice-common.h |  5 ++
+ 2 files changed, 69 insertions(+), 22 deletions(-)
 
 diff --git a/sound/soc/qcom/qdsp6/q6voice-common.c b/sound/soc/qcom/qdsp6/q6voice-common.c
-index 2546417..6322937 100644
+index 2546417..8c4ac0a 100644
 --- a/sound/soc/qcom/qdsp6/q6voice-common.c
 +++ b/sound/soc/qcom/qdsp6/q6voice-common.c
-@@ -237,44 +237,53 @@ static void q6voice_session_callback(struct q6voice_session *s,
+@@ -237,44 +237,57 @@ static void q6voice_session_callback(struct q6voice_session *s,
  {
  	struct aprv2_ibasic_rsp_result_t *result = data->payload;
  	unsigned long flags;
@@ -62,12 +64,17 @@ index 2546417..6322937 100644
 +		status = 0;
 +	}
  
- 	if (s->port == Q6VOICE_CONTROL_PORT) {
+-	if (s->port == Q6VOICE_CONTROL_PORT) {
 -		if (data->hdr.src_port) {
 -			spin_unlock_irqrestore(&s->lock, flags);
 -			return;
 -		}
 -	} else if (!s->handle && !result->status) {
++	if (!basic) {
++		/* Memory-map replies originate at the global MVM endpoint. */
++		if (data->hdr.src_port != s->response_port)
++			goto unlock;
++	} else if (s->port == Q6VOICE_CONTROL_PORT) {
 +		if (data->hdr.src_port)
 +			goto unlock;
 +	} else if (!s->handle && basic && !status) {
@@ -97,17 +104,17 @@ index 2546417..6322937 100644
  }
  
  int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *data)
-@@ -322,7 +331,8 @@ int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *
+@@ -322,7 +335,8 @@ int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *
  }
  EXPORT_SYMBOL_GPL(q6voice_common_callback);
  
 -int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
 +static int q6voice_send(struct q6voice_session *s, struct apr_hdr *hdr,
-+			u32 response_opcode, u32 *response)
++			u32 response_opcode, u16 response_port, u32 *response)
  {
  	struct q6voice_service *svc = s->svc;
  	unsigned long flags;
-@@ -333,6 +343,10 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+@@ -333,6 +347,10 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
  		ret = -ENODEV;
  		goto out;
  	}
@@ -118,16 +125,17 @@ index 2546417..6322937 100644
  
  	hdr->hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
  				       APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
-@@ -343,6 +357,8 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+@@ -343,6 +361,9 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
  	spin_lock_irqsave(&s->lock, flags);
  	s->expected_opcode = hdr->opcode;
  	s->expected_token = hdr->token;
 +	s->expected_response = response_opcode;
++	s->response_port = response_port;
 +	s->response = 0;
  	s->result = 0;
  	spin_unlock_irqrestore(&s->lock, flags);
  
-@@ -363,19 +379,40 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+@@ -363,19 +384,40 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
  		ret = -EIO;
  	} else {
  		ret = 0;
@@ -147,13 +155,13 @@ index 2546417..6322937 100644
  
 +int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
 +{
-+	return q6voice_send(s, hdr, 0, NULL);
++	return q6voice_send(s, hdr, 0, 0, NULL);
 +}
  EXPORT_SYMBOL_GPL(q6voice_common_send);
  
 +/* The caller retains ownership of any published memory after a timeout. */
 +int q6voice_common_send_response(struct q6voice_session *s, struct apr_hdr *hdr,
-+				 u32 opcode, u32 *response)
++				 u32 opcode, u16 port, u32 *response)
 +{
 +	if (!response || !opcode || opcode == APR_BASIC_RSP_RESULT)
 +		return -EINVAL;
@@ -161,7 +169,7 @@ index 2546417..6322937 100644
 +	if (!s->handle)
 +		return -EINVAL;
 +
-+	return q6voice_send(s, hdr, opcode, response);
++	return q6voice_send(s, hdr, opcode, port, response);
 +}
 +EXPORT_SYMBOL_GPL(q6voice_common_send_response);
 +
@@ -169,24 +177,25 @@ index 2546417..6322937 100644
  MODULE_DESCRIPTION("Q6Voice common session management");
  MODULE_LICENSE("GPL");
 diff --git a/sound/soc/qcom/qdsp6/q6voice-common.h b/sound/soc/qcom/qdsp6/q6voice-common.h
-index eb11e74..d0de9ce 100644
+index eb11e74..2f8d97b 100644
 --- a/sound/soc/qcom/qdsp6/q6voice-common.h
 +++ b/sound/soc/qcom/qdsp6/q6voice-common.h
-@@ -28,6 +28,8 @@ struct q6voice_session {
+@@ -28,6 +28,9 @@ struct q6voice_session {
  	spinlock_t lock;
  	u32 expected_opcode;
  	u32 expected_token;
 +	u32 expected_response;
++	u16 response_port;
 +	u32 response;
  	u32 result;
  };
  
-@@ -36,6 +38,8 @@ void q6voice_common_remove(struct apr_device *adev);
+@@ -36,6 +39,8 @@ void q6voice_common_remove(struct apr_device *adev);
  
  int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *data);
  int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr);
 +int q6voice_common_send_response(struct q6voice_session *s, struct apr_hdr *hdr,
-+				 u32 opcode, u32 *response);
++				 u32 opcode, u16 port, u32 *response);
  int q6voice_service_command(enum q6voice_service_type type, struct apr_hdr *hdr);
  
  struct q6voice_session *q6voice_session_create(enum q6voice_service_type type,

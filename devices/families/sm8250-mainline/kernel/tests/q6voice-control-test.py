@@ -220,13 +220,16 @@ static int apr_send_pkt(struct apr_device *adev, struct apr_pkt *packet) {
         struct apr_hdr nested = {.pkt_size = APR_HDR_SIZE, .opcode = 0x1333b};
         assert(q6voice_service_command(Q6VOICE_SERVICE_MVM, &nested) == -EBUSY);
     }
-    q6voice_common_callback(adev, &last_reply);
+    if (map_mode != 7)
+        q6voice_common_callback(adev, &last_reply);
     if (map_mode) {
         struct q6voice_session *s = dev_get_drvdata(&adev->dev)
             ? ((struct q6voice_service *)dev_get_drvdata(&adev->dev))
                   ->sessions[hdr->src_port] : NULL;
         assert(s && s->expected_opcode); /* Basic success is not a map handle. */
+        if (map_mode == 6) return 0; /* Basic ACK alone is insufficient. */
         struct apr_resp_pkt reply = last_reply;
+        reply.hdr.src_port = 0; /* CVD map replies use the global MVM endpoint. */
         reply.hdr.opcode = 0x11336;
         reply.payload = &map_handle;
         reply.payload_size = sizeof(map_handle);
@@ -281,19 +284,19 @@ int main(void) {
     assert(!IS_ERR(s));
     struct apr_hdr map = {.pkt_size = APR_HDR_SIZE, .opcode = 0x11334};
     u32 handle;
-    for (map_mode = 1; map_mode <= 5; ++map_mode) {
+    for (map_mode = 1; map_mode <= 7; ++map_mode) {
         handle = 0xbad;
-        int rc = q6voice_common_send_response(s, &map, 0x11336, &handle);
-        assert(rc == (map_mode == 1 ? 0 : -ETIMEDOUT));
-        assert(handle == (map_mode == 1 ? map_handle : 0));
+        int rc = q6voice_common_send_response(s, &map, 0x11336, 0, &handle);
+        assert(rc == ((map_mode == 1 || map_mode == 7) ? 0 : -ETIMEDOUT));
+        assert(handle == ((map_mode == 1 || map_mode == 7) ? map_handle : 0));
     }
     map_mode = 0;
     mode = NACK;
-    assert(q6voice_common_send_response(s, &map, 0x11336, &handle) == -EIO);
+    assert(q6voice_common_send_response(s, &map, 0x11336, 0, &handle) == -EIO);
     assert(handle == 0);
     mode = OK;
-    assert(q6voice_common_send_response(s, &map, APR_BASIC_RSP_RESULT, &handle) == -EINVAL);
-    assert(q6voice_common_send_response(s, &map, 0x11336, NULL) == -EINVAL);
+    assert(q6voice_common_send_response(s, &map, APR_BASIC_RSP_RESULT, 0, &handle) == -EINVAL);
+    assert(q6voice_common_send_response(s, &map, 0x11336, 0, NULL) == -EINVAL);
     q6voice_session_release(s);
     unsigned before = sent;
     svc->next_token = U32_MAX;
