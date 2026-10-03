@@ -124,6 +124,7 @@ kernelBuilder (
       ./patches/0071-ASoC-qdsp6-route-codec-dma-voice.patch
       ./patches/0072-arm64-dts-qcom-instantnoodle-voice.patch
       ./patches/0073-ASoC-qdsp6-omit-downstream-internal-mi2s.patch
+      ./patches/0074-ASoC-qdsp6-pin-voice-callback-service.patch
     ];
 
     isCompressed = "gz";
