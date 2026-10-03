@@ -3,7 +3,11 @@ From: Jean Lucas <jean@4ray.co>
 Date: Fri, 2 Oct 2026 23:39:12 -0400
 Subject: [PATCH] ASoC: qdsp6: pin voice services while dispatching replies
 
-APR dispatches callbacks outside its service lookup lock. A late reply can therefore overlap service removal even when no PCM session remains. Publish and clear driver data under the voice registry lock, and retain the service throughout callback processing. Drop replies after unpublication.
+APR dispatches callbacks outside its service lookup lock. A late reply
+can therefore overlap service removal even when no PCM session remains.
+Publish and clear driver data under the voice registry lock, and retain
+the service throughout callback processing. Drop replies after
+unpublication.
 
 Signed-off-by: Jean Lucas <jean@4ray.co>
 ---
