@@ -1,0 +1,190 @@
+From 6f0cbf0387a2dbe2be7fe7642e97c35d3199f1f8 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sat, 3 Oct 2026 13:44:36 -0400
+Subject: [PATCH] ASoC: qdsp6: q6core: serialize service access and removal
+
+Keep the global service alive throughout synchronous commands. Serialize
+callback access to driver data with publication and removal so a queued
+APR reply cannot dereference a freed core. Reject short basic responses
+before reading their command or status.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6core.c | 93 +++++++++++++++++++++++++----------
+ 1 file changed, 68 insertions(+), 25 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
+index 4882575..b5b5e74 100644
+--- a/sound/soc/qcom/qdsp6/q6core.c
++++ b/sound/soc/qcom/qdsp6/q6core.c
+@@ -54,7 +54,6 @@ struct q6core {
+ 	struct apr_device *adev;
+ 	wait_queue_head_t wait;
+ 	uint32_t avcs_state;
+-	struct mutex lock;
+ 	bool resp_received;
+ 	uint32_t num_services;
+ 	struct avcs_cmdrsp_get_fwk_version *fwk_version;
+@@ -65,17 +64,26 @@ struct q6core {
+ 	bool is_version_requested;
+ };
+ 
++/* Commands and removal serialize here; callbacks must not take this mutex. */
++static DEFINE_MUTEX(q6core_lock);
++static DEFINE_SPINLOCK(q6core_callback_lock);
+ static struct q6core *g_core;
+ 
+-static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *data)
++static int q6core_callback_locked(struct apr_device *adev,
++				  const struct apr_resp_pkt *data)
+ {
+ 	struct q6core *core = dev_get_drvdata(&adev->dev);
+ 	const struct aprv2_ibasic_rsp_result_t *result;
+ 	const struct apr_hdr *hdr = &data->hdr;
+ 
++	if (!core)
++		return 0;
++
+ 	result = data->payload;
+ 	switch (hdr->opcode) {
+ 	case APR_BASIC_RSP_RESULT:{
++		if (data->payload_size < sizeof(*result))
++			return -EINVAL;
+ 		result = data->payload;
+ 		switch (result->opcode) {
+ 		case AVCS_GET_VERSIONS:
+@@ -178,6 +186,19 @@ static int q6core_get_fwk_versions(struct q6core *core)
+ 	return rc;
+ }
+ 
++static int q6core_callback(struct apr_device *adev, const struct apr_resp_pkt *data)
++{
++	unsigned long flags;
++	int ret;
++
++	/* A queued APR callback can overlap service removal. */
++	spin_lock_irqsave(&q6core_callback_lock, flags);
++	ret = q6core_callback_locked(adev, data);
++	spin_unlock_irqrestore(&q6core_callback_lock, flags);
++
++	return ret;
++}
++
+ static int q6core_get_svc_versions(struct q6core *core)
+ {
+ 	struct apr_device *adev = core->adev;
+@@ -249,10 +270,11 @@ int q6core_get_svc_api_info(int svc_id, struct q6core_svc_api_info *ainfo)
+ 	int i;
+ 	int ret = -ENOTSUPP;
+ 
+-	if (!g_core || !ainfo)
+-		return 0;
+-
+-	mutex_lock(&g_core->lock);
++	mutex_lock(&q6core_lock);
++	if (!g_core || !ainfo) {
++		ret = 0;
++		goto unlock;
++	}
+ 	if (!g_core->is_version_requested) {
+ 		if (q6core_get_fwk_versions(g_core) == -ENOTSUPP)
+ 			q6core_get_svc_versions(g_core);
+@@ -287,7 +309,8 @@ int q6core_get_svc_api_info(int svc_id, struct q6core_svc_api_info *ainfo)
+ 		}
+ 	}
+ 
+-	mutex_unlock(&g_core->lock);
++unlock:
++	mutex_unlock(&q6core_lock);
+ 
+ 	return ret;
+ }
+@@ -303,10 +326,9 @@ bool q6core_is_adsp_ready(void)
+ 	unsigned long  timeout;
+ 	bool ret = false;
+ 
++	mutex_lock(&q6core_lock);
+ 	if (!g_core)
+-		return false;
+-
+-	mutex_lock(&g_core->lock);
++		goto unlock;
+ 	timeout = jiffies + msecs_to_jiffies(ADSP_STATE_READY_TIMEOUT_MS);
+ 	for (;;) {
+ 		if (__q6core_is_adsp_ready(g_core)) {
+@@ -320,36 +342,57 @@ bool q6core_is_adsp_ready(void)
+ 		}
+ 	}
+ 
+-	mutex_unlock(&g_core->lock);
++unlock:
++	mutex_unlock(&q6core_lock);
+ 	return ret;
+ }
+ EXPORT_SYMBOL_GPL(q6core_is_adsp_ready);
+ 
+ static int q6core_probe(struct apr_device *adev)
+ {
+-	g_core = kzalloc_obj(*g_core);
+-	if (!g_core)
++	struct q6core *core;
++	unsigned long flags;
++	int ret = 0;
++
++	core = kzalloc_obj(*core);
++	if (!core)
+ 		return -ENOMEM;
+ 
+-	dev_set_drvdata(&adev->dev, g_core);
++	core->adev = adev;
++	init_waitqueue_head(&core->wait);
++
++	mutex_lock(&q6core_lock);
++	if (g_core) {
++		ret = -EBUSY;
++		kfree(core);
++	} else {
++		spin_lock_irqsave(&q6core_callback_lock, flags);
++		g_core = core;
++		dev_set_drvdata(&adev->dev, core);
++		spin_unlock_irqrestore(&q6core_callback_lock, flags);
++	}
++	mutex_unlock(&q6core_lock);
+ 
+-	mutex_init(&g_core->lock);
+-	g_core->adev = adev;
+-	init_waitqueue_head(&g_core->wait);
+-	return 0;
++	return ret;
+ }
+ 
+ static void q6core_exit(struct apr_device *adev)
+ {
+-	struct q6core *core = dev_get_drvdata(&adev->dev);
+-
+-	if (core->fwk_version_supported)
+-		kfree(core->fwk_version);
+-	if (core->get_version_supported)
+-		kfree(core->svc_version);
+-
++	struct q6core *core;
++	unsigned long flags;
++
++	/* Wait for bounded commands, then stop late callbacks before freeing. */
++	mutex_lock(&q6core_lock);
++	spin_lock_irqsave(&q6core_callback_lock, flags);
++	core = dev_get_drvdata(&adev->dev);
++	dev_set_drvdata(&adev->dev, NULL);
+ 	g_core = NULL;
++	spin_unlock_irqrestore(&q6core_callback_lock, flags);
++
++	kfree(core->fwk_version);
++	kfree(core->svc_version);
+ 	kfree(core);
++	mutex_unlock(&q6core_lock);
+ }
+ 
+ #ifdef CONFIG_OF
+-- 
+2.55.0
+

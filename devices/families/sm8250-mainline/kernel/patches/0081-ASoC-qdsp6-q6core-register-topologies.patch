@@ -1,0 +1,236 @@
+From c0180909053f0fdeb369ced3f8bccac1a102307f Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sat, 3 Oct 2026 13:46:15 -0400
+Subject: [PATCH] ASoC: qdsp6: q6core: acknowledge in-band topology
+ registration
+
+Some firmware ships voice processing definitions in a separate ACDB.
+Allow a caller to register bounded version 0 definitions before creating
+a voice stream. Validate the complete payload, match command and token,
+and propagate DSP rejection or timeout instead of treating send as success.
+
+Keep the operation serialized with removal and other core commands. Do
+not retry, deregister existing definitions, or implicitly load calibration.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6core.c | 141 ++++++++++++++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6core.h |   1 +
+ 2 files changed, 142 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6core.c b/sound/soc/qcom/qdsp6/q6core.c
+index b5b5e74..81fe485 100644
+--- a/sound/soc/qcom/qdsp6/q6core.c
++++ b/sound/soc/qcom/qdsp6/q6core.c
+@@ -2,7 +2,9 @@
+ // Copyright (c) 2011-2017, The Linux Foundation. All rights reserved.
+ // Copyright (c) 2018, Linaro Limited
+ 
++#include <linux/completion.h>
+ #include <linux/slab.h>
++#include <linux/unaligned.h>
+ #include <linux/wait.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+@@ -20,6 +22,8 @@
+ #define AVCS_CMDRSP_ADSP_EVENT_GET_STATE	0x0001290D
+ #define AVCS_GET_VERSIONS       0x00012905
+ #define AVCS_GET_VERSIONS_RSP   0x00012906
++#define AVCS_CMD_REGISTER_TOPOLOGIES	0x00012923
++#define Q6_TOPOLOGY_TIMEOUT_MS		1000
+ #define AVCS_CMD_GET_FWK_VERSION	0x001292c
+ #define AVCS_CMDRSP_GET_FWK_VERSION	0x001292d
+ 
+@@ -50,6 +54,15 @@ struct avcs_cmdrsp_get_fwk_version {
+ 	struct avcs_svc_api_info svc_api_info[];
+ } __packed;
+ 
++struct avcs_cmd_register_topologies {
++	struct apr_hdr hdr;
++	u32 payload_addr_lsw;
++	u32 payload_addr_msw;
++	u32 mem_map_handle;
++	u32 payload_size;
++	u8 data[];
++} __packed;
++
+ struct q6core {
+ 	struct apr_device *adev;
+ 	wait_queue_head_t wait;
+@@ -62,12 +75,17 @@ struct q6core {
+ 	bool get_state_supported;
+ 	bool get_version_supported;
+ 	bool is_version_requested;
++	struct completion topology_done;
++	u32 topology_token;
++	u32 topology_status;
+ };
+ 
+ /* Commands and removal serialize here; callbacks must not take this mutex. */
+ static DEFINE_MUTEX(q6core_lock);
+ static DEFINE_SPINLOCK(q6core_callback_lock);
+ static struct q6core *g_core;
++/* Do not reuse tokens after a timeout or a service reprobe. */
++static u32 q6core_topology_token;
+ 
+ static int q6core_callback_locked(struct apr_device *adev,
+ 				  const struct apr_resp_pkt *data)
+@@ -86,6 +104,14 @@ static int q6core_callback_locked(struct apr_device *adev,
+ 			return -EINVAL;
+ 		result = data->payload;
+ 		switch (result->opcode) {
++		case AVCS_CMD_REGISTER_TOPOLOGIES:
++			if (core->topology_token &&
++			    hdr->token == core->topology_token) {
++				core->topology_token = 0;
++				core->topology_status = result->status;
++				complete(&core->topology_done);
++			}
++			return 0;
+ 		case AVCS_GET_VERSIONS:
+ 			if (result->status == ADSP_EUNSUPPORTED)
+ 				core->get_version_supported = false;
+@@ -348,6 +374,120 @@ unlock:
+ }
+ EXPORT_SYMBOL_GPL(q6core_is_adsp_ready);
+ 
++/* Version 0 definitions contain four header words and one word per module. */
++static int q6core_validate_topologies(const void *data, size_t size)
++{
++	const u8 *p = data;
++	u32 count, modules;
++
++	if (!data || size < sizeof(u32) || size % sizeof(u32))
++		return -EINVAL;
++	if (size > U16_MAX - sizeof(struct avcs_cmd_register_topologies))
++		return -E2BIG;
++
++	count = get_unaligned_le32(p);
++	p += sizeof(u32);
++	size -= sizeof(u32);
++	if (!count || count > size / (4 * sizeof(u32)))
++		return -EINVAL;
++
++	while (count--) {
++		if (size < 4 * sizeof(u32))
++			return -EINVAL;
++		if (get_unaligned_le32(p))
++			return -EOPNOTSUPP;
++		modules = get_unaligned_le32(p + 3 * sizeof(u32));
++		p += 4 * sizeof(u32);
++		size -= 4 * sizeof(u32);
++		if (modules > size / sizeof(u32))
++			return -EINVAL;
++		p += modules * sizeof(u32);
++		size -= modules * sizeof(u32);
++	}
++
++	return size ? -EINVAL : 0;
++}
++
++/**
++ * q6core_register_topologies() - Register version 0 DSP processing topologies
++ * @data: Little-endian topology count, definitions and module lists
++ * @size: Size of the complete in-band payload
++ *
++ * Registration lasts until the DSP restarts. The caller must register its
++ * definitions before creating streams that use them. No calibration data is
++ * loaded and no existing topology is removed by this operation.
++ *
++ * Context: Process context. May sleep.
++ * Return: Zero after DSP acknowledgment, or a negative error code. A timeout
++ * does not establish whether the DSP applied the command; callers must not
++ * blindly retry it.
++ */
++int q6core_register_topologies(const void *data, size_t size)
++{
++	struct avcs_cmd_register_topologies *cmd;
++	struct q6core *core;
++	unsigned long flags, completed;
++	int ret;
++
++	ret = q6core_validate_topologies(data, size);
++	if (ret)
++		return ret;
++
++	cmd = kzalloc(sizeof(*cmd) + size, GFP_KERNEL);
++	if (!cmd)
++		return -ENOMEM;
++
++	cmd->hdr.hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++					   APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
++	cmd->hdr.pkt_size = sizeof(*cmd) + size;
++	cmd->hdr.opcode = AVCS_CMD_REGISTER_TOPOLOGIES;
++	cmd->payload_size = size;
++	memcpy(cmd->data, data, size);
++
++	mutex_lock(&q6core_lock);
++	core = g_core;
++	if (!core) {
++		ret = -ENODEV;
++		goto unlock;
++	}
++	if (q6core_topology_token == U32_MAX) {
++		ret = -EOVERFLOW;
++		goto unlock;
++	}
++
++	cmd->hdr.token = ++q6core_topology_token;
++	spin_lock_irqsave(&q6core_callback_lock, flags);
++	reinit_completion(&core->topology_done);
++	core->topology_token = cmd->hdr.token;
++	spin_unlock_irqrestore(&q6core_callback_lock, flags);
++
++	ret = apr_send_pkt(core->adev, (struct apr_pkt *)cmd);
++	if (ret < 0)
++		goto clear;
++
++	completed = wait_for_completion_timeout(&core->topology_done,
++						msecs_to_jiffies(Q6_TOPOLOGY_TIMEOUT_MS));
++	if (!completed) {
++		ret = -ETIMEDOUT;
++	} else if (core->topology_status) {
++		dev_err(&core->adev->dev, "Topology registration failed: %#x\n",
++			core->topology_status);
++		ret = core->topology_status == ADSP_EUNSUPPORTED ? -EOPNOTSUPP : -EIO;
++	} else {
++		ret = 0;
++	}
++clear:
++	spin_lock_irqsave(&q6core_callback_lock, flags);
++	core->topology_token = 0;
++	spin_unlock_irqrestore(&q6core_callback_lock, flags);
++unlock:
++	mutex_unlock(&q6core_lock);
++	kfree(cmd);
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6core_register_topologies);
++
+ static int q6core_probe(struct apr_device *adev)
+ {
+ 	struct q6core *core;
+@@ -360,6 +500,7 @@ static int q6core_probe(struct apr_device *adev)
+ 
+ 	core->adev = adev;
+ 	init_waitqueue_head(&core->wait);
++	init_completion(&core->topology_done);
+ 
+ 	mutex_lock(&q6core_lock);
+ 	if (g_core) {
+diff --git a/sound/soc/qcom/qdsp6/q6core.h b/sound/soc/qcom/qdsp6/q6core.h
+index 4105b1d..a30de5b 100644
+--- a/sound/soc/qcom/qdsp6/q6core.h
++++ b/sound/soc/qcom/qdsp6/q6core.h
+@@ -9,6 +9,7 @@ struct q6core_svc_api_info {
+ 	uint32_t api_branch_version;
+ };
+ 
++int q6core_register_topologies(const void *data, size_t size);
+ bool q6core_is_adsp_ready(void);
+ int q6core_get_svc_api_info(int svc_id, struct q6core_svc_api_info *ainfo);
+ 
+-- 
+2.55.0
+

@@ -130,6 +130,8 @@ kernelBuilder (
       ./patches/0077-bus-mhi-embedded-sdx55-voice-channel.patch
       ./patches/0078-ASoC-qdsp6-create-passive-voice-stream.patch
       ./patches/0079-arm64-dts-qcom-sm8250-audiopd-memory.patch
+      ./patches/0080-ASoC-qdsp6-q6core-serialize-service-removal.patch
+      ./patches/0081-ASoC-qdsp6-q6core-register-topologies.patch
     ];
 
     isCompressed = "gz";
@@ -146,6 +148,7 @@ kernelBuilder (
         drivers/bus/mhi/host/init.o \
         drivers/bus/mhi/host/main.o \
         drivers/bus/mhi/host/pci_generic.o \
+        sound/soc/qcom/qdsp6/q6core.o \
         sound/soc/qcom/qdsp6/q6voice-dai.o \
         sound/soc/qcom/qdsp6/q6voice.o \
         sound/soc/qcom/qdsp6/q6voice-common.o \
