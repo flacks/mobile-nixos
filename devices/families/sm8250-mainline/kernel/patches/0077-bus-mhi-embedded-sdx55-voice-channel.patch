@@ -1,0 +1,40 @@
+From 1590732903de8fe3c0243b1d801d9c96d4b04047 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sat, 3 Oct 2026 06:25:39 -0400
+Subject: [PATCH] bus: mhi: pci_generic: expose the embedded SDX55 voice
+ offload
+
+The SDX55 paired with SM8250 uses channel 80 as a lifecycle endpoint for
+the ADSP voice mailbox. Match the stock AMSS-only bidirectional offload
+configuration without allocating or starting a host transfer ring.
+
+Limit this channel to the embedded SDX55 table; other PCI modem
+configurations are unchanged.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ drivers/bus/mhi/host/pci_generic.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
+index df2f7a2..dad3556 100644
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -379,6 +379,14 @@ static const struct mhi_channel_config modem_embedded_sdx55_channels[] = {
+ 	MHI_CHANNEL_CONFIG_DL_FP(35, "FIREHOSE", 32, 0),
+ 	MHI_CHANNEL_CONFIG_UL(46, "IP_SW0", 64, 2),
+ 	MHI_CHANNEL_CONFIG_DL(47, "IP_SW0", 64, 3),
++	{
++		.num = 80,
++		.name = "AUDIO_VOICE_0",
++		.event_ring = 0,
++		.dir = DMA_BIDIRECTIONAL,
++		.ee_mask = BIT(MHI_EE_AMSS),
++		.offload_channel = true,
++	},
+ 	MHI_CHANNEL_CONFIG_HW_UL(100, "IP_HW0", 128, 4),
+ 	MHI_CHANNEL_CONFIG_HW_DL(101, "IP_HW0", 128, 5),
+ };
+-- 
+2.55.0
+

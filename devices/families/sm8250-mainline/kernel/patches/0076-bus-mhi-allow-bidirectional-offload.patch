@@ -1,0 +1,49 @@
+From 6e1d806b759446097a09005abd9afff064e3f954 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sat, 3 Oct 2026 06:22:28 -0400
+Subject: [PATCH] bus: mhi: host: create bidirectional offload devices
+
+Channel parsing permits bidirectional and directionless offload
+channels, but device creation rejects both directions and abandons all
+later channels. Offloaded channels also do not need host transfer rings,
+which the context initializer already skips.
+
+Store these offloads in dl_chan, as other offloads are, and allow their
+host ring size to be zero. Keep the existing ring and direction checks
+for ordinary channels.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ drivers/bus/mhi/host/init.c | 2 +-
+ drivers/bus/mhi/host/main.c | 2 ++
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
+index 214d6cd..3b1ec28 100644
+--- a/drivers/bus/mhi/host/init.c
++++ b/drivers/bus/mhi/host/init.c
+@@ -813,7 +813,7 @@ static int parse_ch_cfg(struct mhi_controller *mhi_cntrl,
+ 		mhi_chan->chan = chan;
+ 
+ 		mhi_chan->tre_ring.elements = ch_cfg->num_elements;
+-		if (!mhi_chan->tre_ring.elements)
++		if (!mhi_chan->tre_ring.elements && !ch_cfg->offload_channel)
+ 			goto error_chan_cfg;
+ 
+ 		/*
+diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
+index ff3d4d8..663bb6e 100644
+--- a/drivers/bus/mhi/host/main.c
++++ b/drivers/bus/mhi/host/main.c
+@@ -383,6 +383,8 @@ void mhi_create_devices(struct mhi_controller *mhi_cntrl)
+ 			mhi_dev->ul_chan_id = mhi_chan->chan;
+ 			break;
+ 		case DMA_FROM_DEVICE:
++		case DMA_BIDIRECTIONAL:
++		case DMA_NONE:
+ 			/* We use dl_chan as offload channels */
+ 			mhi_dev->dl_chan = mhi_chan;
+ 			mhi_dev->dl_chan_id = mhi_chan->chan;
+-- 
+2.55.0
+

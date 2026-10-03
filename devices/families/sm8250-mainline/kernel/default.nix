@@ -125,6 +125,9 @@ kernelBuilder (
       ./patches/0072-arm64-dts-qcom-instantnoodle-voice.patch
       ./patches/0073-ASoC-qdsp6-omit-downstream-internal-mi2s.patch
       ./patches/0074-ASoC-qdsp6-pin-voice-callback-service.patch
+      ./patches/0075-ASoC-qdsp6-global-voice-command.patch
+      ./patches/0076-bus-mhi-allow-bidirectional-offload.patch
+      ./patches/0077-bus-mhi-embedded-sdx55-voice-channel.patch
     ];
 
     isCompressed = "gz";
@@ -138,6 +141,9 @@ kernelBuilder (
     # API drift in the experimental port fails promptly on the native builder.
     preBuild = ''
       make $makeFlags "''${makeFlagsArray[@]}" -j"$NIX_BUILD_CORES" KCFLAGS=-Werror \
+        drivers/bus/mhi/host/init.o \
+        drivers/bus/mhi/host/main.o \
+        drivers/bus/mhi/host/pci_generic.o \
         sound/soc/qcom/qdsp6/q6voice-dai.o \
         sound/soc/qcom/qdsp6/q6voice.o \
         sound/soc/qcom/qdsp6/q6voice-common.o \
