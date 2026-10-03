@@ -7,13 +7,26 @@
   lib,
   mhiResumeTracing ? false,
   useCcache ? false,
+  voiceAudio ? false,
   ...
 }:
 
 kernelBuilder (
   {
     version = "7.1.9";
-    configfile = ./config.aarch64;
+    configfile =
+      if voiceAudio then
+        builtins.path {
+          name = "config.aarch64";
+          path = builtins.toFile "config.aarch64" (
+            builtins.replaceStrings
+              [ "CONFIG_SND_SOC_QDSP6=m\n" ]
+              [ "CONFIG_SND_SOC_QDSP6=m\nCONFIG_SND_SOC_QDSP6_Q6VOICE_DAI=m\nCONFIG_SND_SOC_QDSP6_Q6VOICE=m\n" ]
+              (builtins.readFile ./config.aarch64)
+          );
+        }
+      else
+        ./config.aarch64;
 
     src = fetchFromGitHub {
       owner = "gregkh";
@@ -104,7 +117,7 @@ kernelBuilder (
       ./patches/0067-bus-mhi-preserve-embedded-clients-on-duplicate-mission.patch
     ]
     ++ lib.optional mhiResumeTracing ./patches/0068-bus-mhi-trace-embedded-resume-state.patch
-    ++ [
+    ++ lib.optionals voiceAudio [
       ./patches/0069-01-dt-bindings-sound-qcom-q6voice.patch
       ./patches/0069-ASoC-qdsp6-import-experimental-voice.patch
       ./patches/0070-ASoC-qdsp6-bound-voice-session-lifecycle.patch
@@ -115,6 +128,11 @@ kernelBuilder (
 
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];
+    postInstall = ''
+      ${buildPackages.kmod}/bin/depmod -b "$out" "7.1.9"
+    '';
+  }
+  // lib.optionalAttrs voiceAudio {
     # Compile the new driver objects before the broader image/module build so
     # API drift in the experimental port fails promptly on the native builder.
     preBuild = ''
@@ -125,9 +143,6 @@ kernelBuilder (
         sound/soc/qcom/qdsp6/q6mvm.o \
         sound/soc/qcom/qdsp6/q6cvs.o \
         sound/soc/qcom/qdsp6/q6cvp.o
-    '';
-    postInstall = ''
-      ${buildPackages.kmod}/bin/depmod -b "$out" "7.1.9"
     '';
   }
   // lib.optionalAttrs useCcache {

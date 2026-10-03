@@ -19,6 +19,7 @@ let
       dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
       usbCurrentBudget = config.mobile.hardware.usb.gadgetCurrentBudget;
       mhiResumeTracing = config.mobile.development.mhiResumeTracing;
+      voiceAudio = config.mobile.development.voiceAudio;
       inherit kernelBuilder useCcache;
     }).overrideAttrs
       (old: {
@@ -94,52 +95,55 @@ in
     kernel = {
       package = kernelPackage;
       modular = true;
-      modules = [
-        # Voice services must register before the stage-1 module tree is gone.
-        "q6cvp"
-        "q6cvs"
-        "q6mvm"
-        "q6voice_dai"
-        # CPU frequency policies need the EPSS L3 interconnect provider.
-        # Load it before a battery hold, rather than stage-2 coldplug.
-        "icc_osm_l3"
-        # qcom_pon populates the PMIC power-key/resin children. Stage 2 has no
-        # module tree, so load the parent while the stage-1 closure is mounted.
-        "qcom_pon"
-        "phy_qcom_qmp_pcie"
+      modules =
+        lib.optionals config.mobile.development.voiceAudio [
+          # Voice services must register before the stage-1 module tree is gone.
+          "q6cvp"
+          "q6cvs"
+          "q6mvm"
+          "q6voice_dai"
+        ]
+        ++ [
+          # CPU frequency policies need the EPSS L3 interconnect provider.
+          # Load it before a battery hold, rather than stage-2 coldplug.
+          "icc_osm_l3"
+          # qcom_pon populates the PMIC power-key/resin children. Stage 2 has no
+          # module tree, so load the parent while the stage-1 closure is mounted.
+          "qcom_pon"
+          "phy_qcom_qmp_pcie"
 
-        # QCA6390 shared power sequencing, QRTR-over-MHI transport, PCIe,
-        # Wi-Fi, and Bluetooth must bind in dependency order while the stage-1
-        # closure is still mounted; stage 2 deliberately has no module tree.
-        "pwrseq_qcom_wcn"
-        "pci_pwrctrl_pwrseq"
-        # Register the stock-semantics EFS client before the MHI PCI
-        # controller can enumerate and bind its dedicated channel.
-        "mhi_efs"
-        "qrtr_mhi"
-        "ath11k_pci"
-        "hci_uart"
+          # QCA6390 shared power sequencing, QRTR-over-MHI transport, PCIe,
+          # Wi-Fi, and Bluetooth must bind in dependency order while the stage-1
+          # closure is still mounted; stage 2 deliberately has no module tree.
+          "pwrseq_qcom_wcn"
+          "pci_pwrctrl_pwrseq"
+          # Register the stock-semantics EFS client before the MHI PCI
+          # controller can enumerate and bind its dedicated channel.
+          "mhi_efs"
+          "qrtr_mhi"
+          "ath11k_pci"
+          "hci_uart"
 
-        "fsa4480"
-        "i2c_qcom_geni"
-        "phy_qcom_qmp_combo"
-        "phy_qcom_qmp_ufs"
-        "phy_qcom_snps_femto_v2"
-        "qcom_pmic_tcpm"
-        # SMB5 needs this IIO provider before an initrd battery hold. Waiting
-        # for stage-2 coldplug leaves its input disabled after deferred probe.
-        "qcom_spmi_adc5"
-        "qcom_smbx"
-        "qcom_refgen_regulator"
-        "qcom_usb_vbus_regulator"
-        # Stage 2 intentionally has no kernel module tree. Preload UAS so a
-        # docked USB 3 SSD can bind after switch-root; bulk-only usb-storage is
-        # built in and remains the enclosure fallback.
-        "uas"
-        "s6sy761"
-        "tfa9872"
-        "ufs_qcom"
-      ];
+          "fsa4480"
+          "i2c_qcom_geni"
+          "phy_qcom_qmp_combo"
+          "phy_qcom_qmp_ufs"
+          "phy_qcom_snps_femto_v2"
+          "qcom_pmic_tcpm"
+          # SMB5 needs this IIO provider before an initrd battery hold. Waiting
+          # for stage-2 coldplug leaves its input disabled after deferred probe.
+          "qcom_spmi_adc5"
+          "qcom_smbx"
+          "qcom_refgen_regulator"
+          "qcom_usb_vbus_regulator"
+          # Stage 2 intentionally has no kernel module tree. Preload UAS so a
+          # docked USB 3 SSD can bind after switch-root; bulk-only usb-storage is
+          # built in and remains the enclosure fallback.
+          "uas"
+          "s6sy761"
+          "tfa9872"
+          "ufs_qcom"
+        ];
     };
     bootConfig.storage.internal = "/dev/disk/by-path/platform-1d84000.ufshc";
   };
