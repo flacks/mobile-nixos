@@ -129,6 +129,7 @@ kernelBuilder (
       ./patches/0076-bus-mhi-allow-bidirectional-offload.patch
       ./patches/0077-bus-mhi-embedded-sdx55-voice-channel.patch
       ./patches/0078-ASoC-qdsp6-create-passive-voice-stream.patch
+      ./patches/0079-arm64-dts-qcom-sm8250-audiopd-memory.patch
     ];
 
     isCompressed = "gz";
