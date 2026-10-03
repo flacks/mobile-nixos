@@ -95,6 +95,7 @@ typedef int wait_queue_head_t;
 #define APR_BASIC_RSP_RESULT 0x110e8
 #define APR_MSG_TYPE_SEQ_CMD 0
 #define APR_PKT_VER 0
+#define U32_MAX UINT32_MAX
 #define APR_HDR_LEN(size) ((size) / 4)
 #define APR_HDR_FIELD(type, len, version) (((type) << 8) | ((len) << 4) | (version))
 static int allocations;
@@ -179,6 +180,8 @@ static unsigned sent, destroys;
 static u32 previous_token;
 static struct apr_resp_pkt last_reply;
 static struct aprv2_ibasic_rsp_result_t last_result;
+static int map_mode;
+static u32 map_handle = 0x12345678;
 
 static int apr_send_pkt(struct apr_device *adev, struct apr_pkt *packet) {
     struct apr_hdr *hdr = &packet->hdr;
@@ -218,6 +221,21 @@ static int apr_send_pkt(struct apr_device *adev, struct apr_pkt *packet) {
         assert(q6voice_service_command(Q6VOICE_SERVICE_MVM, &nested) == -EBUSY);
     }
     q6voice_common_callback(adev, &last_reply);
+    if (map_mode) {
+        struct q6voice_session *s = dev_get_drvdata(&adev->dev)
+            ? ((struct q6voice_service *)dev_get_drvdata(&adev->dev))
+                  ->sessions[hdr->src_port] : NULL;
+        assert(s && s->expected_opcode); /* Basic success is not a map handle. */
+        struct apr_resp_pkt reply = last_reply;
+        reply.hdr.opcode = 0x11336;
+        reply.payload = &map_handle;
+        reply.payload_size = sizeof(map_handle);
+        if (map_mode == 2) reply.hdr.token--;
+        if (map_mode == 3) reply.hdr.opcode++;
+        if (map_mode == 4) reply.hdr.src_port++;
+        if (map_mode == 5) reply.payload_size--;
+        q6voice_common_callback(adev, &reply);
+    }
     return 0;
 }
 
@@ -256,12 +274,38 @@ int main(void) {
         q6voice_session_release(session);
         assert(allocations == 1 && svc->sessions[Q6VOICE_PATH_VOICEMMODE1] == NULL);
     }
+    mode = OK;
+    struct apr_hdr create = {.pkt_size = APR_HDR_SIZE, .opcode = 0x110ff};
+    struct q6voice_session *s = q6voice_session_create(
+        Q6VOICE_SERVICE_MVM, Q6VOICE_PATH_VOICEMMODE1, &create);
+    assert(!IS_ERR(s));
+    struct apr_hdr map = {.pkt_size = APR_HDR_SIZE, .opcode = 0x11334};
+    u32 handle;
+    for (map_mode = 1; map_mode <= 5; ++map_mode) {
+        handle = 0xbad;
+        int rc = q6voice_common_send_response(s, &map, 0x11336, &handle);
+        assert(rc == (map_mode == 1 ? 0 : -ETIMEDOUT));
+        assert(handle == (map_mode == 1 ? map_handle : 0));
+    }
+    map_mode = 0;
+    mode = NACK;
+    assert(q6voice_common_send_response(s, &map, 0x11336, &handle) == -EIO);
+    assert(handle == 0);
+    mode = OK;
+    assert(q6voice_common_send_response(s, &map, APR_BASIC_RSP_RESULT, &handle) == -EINVAL);
+    assert(q6voice_common_send_response(s, &map, 0x11336, NULL) == -EINVAL);
+    q6voice_session_release(s);
+    unsigned before = sent;
+    svc->next_token = U32_MAX;
+    assert(q6voice_service_command(Q6VOICE_SERVICE_MVM, &command) == -EOVERFLOW);
+    assert(sent == before);
     q6voice_common_remove(&adev);
     assert(allocations == 0 && adev.dev.references == 1);
     assert(q6voice_service_command(Q6VOICE_SERVICE_MVM, &command) == -ENODEV);
     q6voice_common_callback(&adev, &last_reply);
     puts("PASS: 900 global commands; port-zero success, NACK, stale replies, timeout, "
-         "allocation failure, concurrent slot and normal-session isolation");
+         "allocation failure, concurrent slot and normal-session isolation; "
+         "dedicated response matching and token exhaustion");
 }
 """
 with tempfile.TemporaryDirectory(prefix="oneplus8-voice-control-", dir="/dev/shm") as d:

@@ -132,6 +132,7 @@ kernelBuilder (
       ./patches/0079-arm64-dts-qcom-sm8250-audiopd-memory.patch
       ./patches/0080-ASoC-qdsp6-q6core-serialize-service-removal.patch
       ./patches/0081-ASoC-qdsp6-q6core-register-topologies.patch
+      ./patches/0082-ASoC-qdsp6-voice-memory-responses.patch
     ];
 
     isCompressed = "gz";
