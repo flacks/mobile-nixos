@@ -8,7 +8,7 @@ import tempfile
 
 
 kernel = Path(__file__).resolve().parents[1]
-patches = sorted(kernel.joinpath('patches').glob('00[67][9012]-*.patch'))
+patches = sorted(kernel.joinpath('patches').glob('00*.patch'))
 patches = [p for p in patches if int(p.name[:4]) >= 69]
 shim = r'''
 #include <assert.h>

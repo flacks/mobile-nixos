@@ -110,10 +110,22 @@ kernelBuilder (
       ./patches/0070-ASoC-qdsp6-bound-voice-session-lifecycle.patch
       ./patches/0071-ASoC-qdsp6-route-codec-dma-voice.patch
       ./patches/0072-arm64-dts-qcom-instantnoodle-voice.patch
+      ./patches/0073-ASoC-qdsp6-omit-downstream-internal-mi2s.patch
     ];
 
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];
+    # Compile the new driver objects before the broader image/module build so
+    # API drift in the experimental port fails promptly on the native builder.
+    preBuild = ''
+      make $makeFlags "''${makeFlagsArray[@]}" -j"$NIX_BUILD_CORES" KCFLAGS=-Werror \
+        sound/soc/qcom/qdsp6/q6voice-dai.o \
+        sound/soc/qcom/qdsp6/q6voice.o \
+        sound/soc/qcom/qdsp6/q6voice-common.o \
+        sound/soc/qcom/qdsp6/q6mvm.o \
+        sound/soc/qcom/qdsp6/q6cvs.o \
+        sound/soc/qcom/qdsp6/q6cvp.o
+    '';
     postInstall = ''
       ${buildPackages.kmod}/bin/depmod -b "$out" "7.1.9"
     '';
