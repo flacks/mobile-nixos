@@ -95,6 +95,11 @@ in
       package = kernelPackage;
       modular = true;
       modules = [
+        # Voice services must register before the stage-1 module tree is gone.
+        "q6cvp"
+        "q6cvs"
+        "q6mvm"
+        "q6voice_dai"
         # CPU frequency policies need the EPSS L3 interconnect provider.
         # Load it before a battery hold, rather than stage-2 coldplug.
         "icc_osm_l3"

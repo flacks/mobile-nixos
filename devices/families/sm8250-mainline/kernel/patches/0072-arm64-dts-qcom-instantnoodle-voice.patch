@@ -1,0 +1,73 @@
+From b22aba24a65715a977e0a8969b7ca45947576116 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Fri, 2 Oct 2026 22:55:38 -0400
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: expose the multimode voice
+ path
+
+The stock ADSP advertises MVM API 2, CVS API 1 and CVP API 2. Add their
+APR services and a VoiceMMode1 frontend using the V3 processor setup.
+Leave speaker and microphone routing to userspace policy. This device
+port remains experimental until actual voice call qualification.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ .../dts/qcom/sm8250-oneplus-instantnoodle.dts | 40 +++++++++++++++++++
+ 1 file changed, 40 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+index 7751284..41d8199 100644
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -13,6 +13,7 @@
+ #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+ #include <dt-bindings/sound/qcom,q6afe.h>
+ #include <dt-bindings/sound/qcom,q6asm.h>
++#include <dt-bindings/sound/qcom,q6voice.h>
+ #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
+ #include <dt-bindings/usb/pd.h>
+ #include "sm8250.dtsi"
+@@ -1461,3 +1462,42 @@
+ &usb_1_qmpphy_out {
+ 	remote-endpoint = <&pm8150b_typec_mux_in>;
+ };
++
++&adsp {
++	glink-edge {
++		apr {
++			service@9 {
++				compatible = "qcom,q6mvm";
++				reg = <APR_SVC_ADSP_MVM>;
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++
++				q6voicedai: dais {
++					compatible = "qcom,q6voice-dais";
++					#sound-dai-cells = <1>;
++					qcom,cvd-v2.3;
++				};
++			};
++
++			service@a {
++				compatible = "qcom,q6cvs";
++				reg = <APR_SVC_ADSP_CVS>;
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++			};
++
++			service@b {
++				compatible = "qcom,q6cvp";
++				reg = <APR_SVC_ADSP_CVP>;
++				qcom,protection-domain = "avs/audio", "msm/adsp/audio_pd";
++			};
++		};
++	};
++};
++
++&sound {
++	voice-dai-link {
++		link-name = "VoiceMMode1";
++		cpu {
++			sound-dai = <&q6voicedai VOICEMMODE1>;
++		};
++	};
++};
+-- 
+2.55.0

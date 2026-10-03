@@ -1,0 +1,649 @@
+From f329f1938ac175fa038f3488058b8305f11ec323 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Fri, 2 Oct 2026 22:55:38 -0400
+Subject: [PATCH] ASoC: qdsp6: bound voice commands and unwind initialization
+ errors
+
+Zero all wire packets, validate basic response lengths and match command
+tokens so a delayed response cannot complete a later request. Pin the
+service while sessions exist and serialize removal against bounded sends.
+
+Propagate V3 topology setup failures and release incomplete processors.
+Track successful voice startup separately from PCM opens, reject unset
+ports, and refuse routing changes while either PCM half owns the path.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6cvp.c          | 33 ++--------
+ sound/soc/qcom/qdsp6/q6mvm.c          | 20 ++++--
+ sound/soc/qcom/qdsp6/q6voice-common.c | 93 +++++++++++++++++++++------
+ sound/soc/qcom/qdsp6/q6voice-common.h |  3 +-
+ sound/soc/qcom/qdsp6/q6voice-dai.c    | 14 ++--
+ sound/soc/qcom/qdsp6/q6voice.c        | 74 ++++++++++++++++-----
+ sound/soc/qcom/qdsp6/q6voice.h        |  8 +--
+ 7 files changed, 167 insertions(+), 78 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.c b/sound/soc/qcom/qdsp6/q6cvp.c
+index 907b7f7..fa912d4 100644
+--- a/sound/soc/qcom/qdsp6/q6cvp.c
++++ b/sound/soc/qcom/qdsp6/q6cvp.c
+@@ -136,28 +136,9 @@ struct vss_icommon_param_data {
+ struct vss_icommon_cmd_set_param_v2_cmd {
+ 	struct apr_hdr hdr;
+ 
+-	/*
+-	 * Pointer to the unique identifier for an address. What type of
+-	 * address? DMA? Device-specific memory? Please direct inquiries of
+-	 * this type to the SoC manufacturer.
+-	 *
+-	 * Anyway, the most important information for this parameter is that
+-	 * this field is set to zero if the data is in-band, i.e. in the same
+-	 * packet.
+-	 */
++	/* Zero for in-band parameter data carried in this packet. */
+ 	u32 mem_handle;
+-
+-	/*
+-	 * This field is ignored if you are only paying attention to this
+-	 * documentation of the fields. Otherwise, refer to your own
+-	 * documentation. I did not ask for this, and will not fully document
+-	 * it if its accuracy cannot be measured.
+-	 */
+ 	u64 mem_address;
+-
+-	/*
+-	 * Just set this to the size of the parameter data.
+-	 */
+ 	u32 mem_size;
+ 
+ 	struct vss_icommon_param_data param_data;
+@@ -167,7 +148,7 @@ struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path,
+ 					     u16 tx_port, u16 rx_port,
+ 					     u32 tx_topo, u32 rx_topo)
+ {
+-	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd;
++	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd = {};
+ 
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2;
+@@ -194,7 +175,7 @@ struct q6voice_session *q6cvp_session_create_v3(enum q6voice_path_type path,
+ 	 * According to downstream, the v3 parameters are the exact same, with
+ 	 * the only difference being the opcode.
+ 	 */
+-	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd;
++	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd = {};
+ 
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V3;
+@@ -215,7 +196,7 @@ EXPORT_SYMBOL_GPL(q6cvp_session_create_v3);
+ 
+ int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
+ {
+-	struct vss_icommon_cmd_set_param_v2_cmd cmd;
++	struct vss_icommon_cmd_set_param_v2_cmd cmd = {};
+ 
+ 	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd,
+ 				    param_data.channel_info)
+@@ -258,7 +239,7 @@ EXPORT_SYMBOL_GPL(q6cvp_send_channel_info);
+ 
+ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx)
+ {
+-	struct vss_icommon_cmd_set_param_v2_cmd cmd;
++	struct vss_icommon_cmd_set_param_v2_cmd cmd = {};
+ 
+ 	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd,
+ 				    param_data.media_format_info)
+@@ -304,7 +285,7 @@ EXPORT_SYMBOL_GPL(q6cvp_send_media_format);
+ 
+ int q6cvp_topology_commit(struct q6voice_session *cvp)
+ {
+-	struct apr_pkt cmd;
++	struct apr_pkt cmd = {};
+ 
+ 	cmd.hdr.pkt_size = APR_HDR_SIZE;
+ 	cmd.hdr.opcode = VSS_IVOCPROC_CMD_TOPOLOGY_COMMIT;
+@@ -315,7 +296,7 @@ EXPORT_SYMBOL_GPL(q6cvp_topology_commit);
+ 
+ int q6cvp_enable(struct q6voice_session *cvp, bool state)
+ {
+-	struct apr_pkt cmd;
++	struct apr_pkt cmd = {};
+ 
+ 	cmd.hdr.pkt_size = APR_HDR_SIZE;
+ 	cmd.hdr.opcode = state ? VSS_IVOCPROC_CMD_ENABLE : VSS_IVOCPROC_CMD_DISABLE;
+diff --git a/sound/soc/qcom/qdsp6/q6mvm.c b/sound/soc/qcom/qdsp6/q6mvm.c
+index d56f7b8..857875b 100644
+--- a/sound/soc/qcom/qdsp6/q6mvm.c
++++ b/sound/soc/qcom/qdsp6/q6mvm.c
+@@ -72,7 +72,7 @@ static inline const char *q6mvm_session_name(enum q6voice_path_type path)
+ 
+ static int q6mvm_set_dual_control(struct q6voice_session *mvm)
+ {
+-	struct vss_imvm_cmd_set_policy_dual_control_cmd cmd;
++	struct vss_imvm_cmd_set_policy_dual_control_cmd cmd = {};
+ 
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_IMVM_CMD_SET_POLICY_DUAL_CONTROL;
+@@ -84,7 +84,7 @@ static int q6mvm_set_dual_control(struct q6voice_session *mvm)
+ 
+ struct q6voice_session *q6mvm_session_create(enum q6voice_path_type path)
+ {
+-	struct vss_imvm_cmd_create_control_session_cmd cmd;
++	struct vss_imvm_cmd_create_control_session_cmd cmd = {};
+ 	struct q6voice_session *mvm;
+ 	const char *session_name;
+ 	int ret;
+@@ -93,8 +93,9 @@ struct q6voice_session *q6mvm_session_create(enum q6voice_path_type path)
+ 	cmd.hdr.opcode = VSS_IMVM_CMD_CREATE_PASSIVE_CONTROL_SESSION;
+ 
+ 	session_name = q6mvm_session_name(path);
+-	if (session_name)
+-		strscpy(cmd.name, session_name, sizeof(cmd.name));
++	if (!session_name)
++		return ERR_PTR(-EINVAL);
++	strscpy(cmd.name, session_name, sizeof(cmd.name));
+ 
+ 	mvm = q6voice_session_create(Q6VOICE_SERVICE_MVM, path, &cmd.hdr);
+ 	if (IS_ERR(mvm))
+@@ -114,7 +115,7 @@ EXPORT_SYMBOL_GPL(q6mvm_session_create);
+ int q6mvm_attach(struct q6voice_session *mvm, struct q6voice_session *cvp,
+ 		 bool state)
+ {
+-	struct vss_imvm_cmd_attach_vocproc_cmd cmd;
++	struct vss_imvm_cmd_attach_vocproc_cmd cmd = {};
+ 
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = state ? VSS_IMVM_CMD_ATTACH_VOCPROC : VSS_IMVM_CMD_DETACH_VOCPROC;
+@@ -127,7 +128,7 @@ EXPORT_SYMBOL_GPL(q6mvm_attach);
+ 
+ int q6mvm_start(struct q6voice_session *mvm, bool state)
+ {
+-	struct apr_pkt cmd;
++	struct apr_pkt cmd = {};
+ 
+ 	cmd.hdr.pkt_size = APR_HDR_SIZE;
+ 	cmd.hdr.opcode = state ? VSS_IMVM_CMD_START_VOICE : VSS_IMVM_CMD_STOP_VOICE;
+@@ -144,7 +145,12 @@ static int q6mvm_probe(struct apr_device *adev)
+ 	if (ret)
+ 		return ret;
+ 
+-	return of_platform_populate(adev->dev.of_node, NULL, NULL, &adev->dev);
++	ret = of_platform_populate(adev->dev.of_node, NULL, NULL, &adev->dev);
++	if (ret) {
++		of_platform_depopulate(&adev->dev);
++		q6voice_common_remove(adev);
++	}
++	return ret;
+ }
+ 
+ static void q6mvm_remove(struct apr_device *adev)
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.c b/sound/soc/qcom/qdsp6/q6voice-common.c
+index cec25a4..b07efbb 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-common.c
++++ b/sound/soc/qcom/qdsp6/q6voice-common.c
+@@ -2,6 +2,7 @@
+ // Copyright (c) 2020, Stephan Gerhold
+ 
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
+ #include <linux/soc/qcom/apr.h>
+@@ -13,6 +14,11 @@
+ 
+ struct q6voice_service {
+ 	struct apr_device *adev;
++	struct kref refcount;
++	/* Serialize commands against service removal. */
++	struct mutex command_lock;
++	bool dead;
++	u32 next_token;
+ 	enum q6voice_service_type type;
+ 
+ 	/* Protect sessions array */
+@@ -24,6 +30,15 @@ struct q6voice_service {
+ static DEFINE_SPINLOCK(q6voice_services_lock);
+ static struct q6voice_service *q6voice_services[Q6VOICE_SERVICE_COUNT];
+ 
++static void q6voice_service_free(struct kref *ref)
++{
++	struct q6voice_service *svc = container_of(ref, struct q6voice_service,
++						 refcount);
++
++	put_device(&svc->adev->dev);
++	kfree(svc);
++}
++
+ int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type)
+ {
+ 	struct device *dev = &adev->dev;
+@@ -33,10 +48,13 @@ int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type
+ 	if (type >= Q6VOICE_SERVICE_COUNT)
+ 		return -EINVAL;
+ 
+-	svc = devm_kzalloc(dev, sizeof(*svc), GFP_KERNEL);
++	svc = kzalloc_obj(*svc, GFP_KERNEL);
+ 	if (!svc)
+ 		return -ENOMEM;
+ 
++	get_device(dev);
++	kref_init(&svc->refcount);
++	mutex_init(&svc->command_lock);
+ 	svc->adev = adev;
+ 	svc->type = type;
+ 	spin_lock_init(&svc->lock);
+@@ -49,7 +67,12 @@ int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type
+ 		q6voice_services[type] = svc;
+ 	spin_unlock_irqrestore(&q6voice_services_lock, flags);
+ 
+-	return current_svc ? -EEXIST : 0;
++	if (current_svc) {
++		dev_set_drvdata(dev, NULL);
++		kref_put(&svc->refcount, q6voice_service_free);
++		return -EEXIST;
++	}
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(q6voice_common_probe);
+ 
+@@ -64,7 +87,10 @@ void q6voice_common_remove(struct apr_device *adev)
+ 		q6voice_services[type] = NULL;
+ 	spin_unlock_irqrestore(&q6voice_services_lock, flags);
+ 
+-	/* TODO: Should probably free up sessions here??? */
++	mutex_lock(&svc->command_lock);
++	svc->dead = true;
++	mutex_unlock(&svc->command_lock);
++	kref_put(&svc->refcount, q6voice_service_free);
+ }
+ EXPORT_SYMBOL_GPL(q6voice_common_remove);
+ 
+@@ -73,12 +99,13 @@ static void q6voice_session_free(struct kref *ref)
+ 	struct q6voice_session *s = container_of(ref, struct q6voice_session,
+ 						 refcount);
+ 
++	kref_put(&s->svc->refcount, q6voice_service_free);
+ 	kfree(s);
+ }
+ 
+ static int q6voice_session_destroy(struct q6voice_session *s)
+ {
+-	struct apr_pkt cmd;
++	struct apr_pkt cmd = {};
+ 
+ 	cmd.hdr.pkt_size = APR_HDR_SIZE;
+ 	cmd.hdr.opcode = APRV2_IBASIC_CMD_DESTROY_SESSION;
+@@ -112,15 +139,22 @@ q6voice_session_create(enum q6voice_service_type type,
+ 	unsigned long flags;
+ 	int ret;
+ 
++	if (type >= Q6VOICE_SERVICE_COUNT || path >= Q6VOICE_PATH_COUNT)
++		return ERR_PTR(-EINVAL);
++
+ 	spin_lock_irqsave(&q6voice_services_lock, flags);
+ 	svc = q6voice_services[type];
++	if (svc)
++		kref_get(&svc->refcount);
+ 	spin_unlock_irqrestore(&q6voice_services_lock, flags);
+ 	if (!svc)
+ 		return ERR_PTR(-ENODEV);
+ 
+ 	s = kzalloc_obj(*s, GFP_KERNEL);
+-	if (!s)
++	if (!s) {
++		kref_put(&svc->refcount, q6voice_service_free);
+ 		return ERR_PTR(-ENOMEM);
++	}
+ 
+ 	s->dev = &svc->adev->dev;
+ 	s->svc = svc;
+@@ -133,7 +167,7 @@ q6voice_session_create(enum q6voice_service_type type,
+ 	spin_lock_irqsave(&svc->lock, flags);
+ 	if (svc->sessions[path]) {
+ 		spin_unlock_irqrestore(&svc->lock, flags);
+-		kfree(s);
++		kref_put(&s->refcount, q6voice_session_free);
+ 		return ERR_PTR(-EBUSY);
+ 	}
+ 	svc->sessions[path] = s;
+@@ -170,20 +204,24 @@ static void q6voice_session_callback(struct q6voice_session *s,
+ 	if (data->hdr.opcode != APR_BASIC_RSP_RESULT)
+ 		return; /* Not handled here */
+ 
++	if (data->payload_size < sizeof(*result))
++		return;
++
+ 	dev_dbg(s->dev, "basic result: opcode %#x, status: %#x\n",
+ 		result->opcode, result->status);
+ 
+ 	spin_lock_irqsave(&s->lock, flags);
+-	if (result->opcode != s->expected_opcode) {
++	if (result->opcode != s->expected_opcode ||
++	    data->hdr.token != s->expected_token) {
+ 		spin_unlock_irqrestore(&s->lock, flags);
+ 		dev_warn(s->dev, "unexpected reply for opcode %#x (status: %#x)\n",
+ 			 result->opcode, result->status);
+ 		return;
+ 	}
+ 
+-	if (!s->handle) {
++	if (!s->handle && !result->status) {
+ 		s->handle = data->hdr.src_port;
+-	} else if (s->handle != data->hdr.src_port) {
++	} else if (s->handle && s->handle != data->hdr.src_port) {
+ 		spin_unlock_irqrestore(&s->lock, flags);
+ 		dev_warn(s->dev, "unexpected reply for session %#x (!= %#x)\n",
+ 			 data->hdr.src_port, s->handle);
+@@ -232,39 +270,56 @@ EXPORT_SYMBOL_GPL(q6voice_common_callback);
+ 
+ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+ {
++	struct q6voice_service *svc = s->svc;
+ 	unsigned long flags;
+ 	int ret;
+ 
++	mutex_lock(&svc->command_lock);
++	if (svc->dead) {
++		ret = -ENODEV;
++		goto out;
++	}
++
+ 	hdr->hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+ 				       APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
+ 	hdr->src_port = s->port;
+ 	hdr->dest_port = s->handle;
+-	hdr->token = 0;
++	hdr->token = ++svc->next_token;
+ 
+ 	spin_lock_irqsave(&s->lock, flags);
+ 	s->expected_opcode = hdr->opcode;
++	s->expected_token = hdr->token;
+ 	s->result = 0;
+ 	spin_unlock_irqrestore(&s->lock, flags);
+ 
+-	ret = apr_send_pkt(s->svc->adev, (struct apr_pkt *)hdr);
++	ret = apr_send_pkt(svc->adev, (struct apr_pkt *)hdr);
+ 	if (ret < 0)
+-		return ret;
++		goto clear;
+ 
+-	ret = wait_event_timeout(s->wait, (s->expected_opcode == 0),
++	ret = wait_event_timeout(s->wait, !READ_ONCE(s->expected_opcode),
+ 				 msecs_to_jiffies(TIMEOUT_MS));
+ 	if (!ret) {
+-		s->expected_opcode = 0;
+-		return -ETIMEDOUT;
++		ret = -ETIMEDOUT;
++		goto clear;
+ 	}
+ 
+-	if (s->result > 0) {
+-		dev_err(s->dev, "command %#x failed with error %d\n",
++	if (s->result) {
++		dev_err(s->dev, "command %#x failed with error %u\n",
+ 			hdr->opcode, s->result);
+-		return -EIO;
++		ret = -EIO;
++	} else {
++		ret = 0;
+ 	}
+ 
+-	return 0;
++clear:
++	spin_lock_irqsave(&s->lock, flags);
++	s->expected_opcode = 0;
++	spin_unlock_irqrestore(&s->lock, flags);
++out:
++	mutex_unlock(&svc->command_lock);
++	return ret;
+ }
++
+ EXPORT_SYMBOL_GPL(q6voice_common_send);
+ 
+ MODULE_AUTHOR("Stephan Gerhold <stephan@gerhold.net>");
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.h b/sound/soc/qcom/qdsp6/q6voice-common.h
+index 5b47ce3..c105ae8 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-common.h
++++ b/sound/soc/qcom/qdsp6/q6voice-common.h
+@@ -24,9 +24,10 @@ struct q6voice_session {
+ 
+ 	wait_queue_head_t wait;
+ 
+-	/* Protect expected_opcode and result */
++	/* Protect command identity and result */
+ 	spinlock_t lock;
+ 	u32 expected_opcode;
++	u32 expected_token;
+ 	u32 result;
+ };
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6voice-dai.c b/sound/soc/qcom/qdsp6/q6voice-dai.c
+index 9f99219..7c95128 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-dai.c
++++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
+@@ -154,6 +154,7 @@ static int q6voice_put_mixer(struct snd_kcontrol *kcontrol,
+ 		(struct soc_mixer_control *)kcontrol->private_value;
+ 	struct q6voice *v = snd_soc_component_get_drvdata(c);
+ 	bool val = !!ucontrol->value.integer.value[0];
++	int ret = 0;
+ 	enum q6voice_path_type path = q6voice_get_path(mc->shift);
+ 
+ 	if (path == Q6VOICE_PATH_COUNT) {
+@@ -162,9 +163,12 @@ static int q6voice_put_mixer(struct snd_kcontrol *kcontrol,
+ 	}
+ 
+ 	if (val)
+-		q6voice_set_port(v, path, capture, mc->reg);
++		ret = q6voice_set_port(v, path, capture, mc->reg);
+ 	else if (q6voice_get_port(v, path, capture) == mc->reg)
+-		q6voice_set_port(v, path, capture, 0);
++		ret = q6voice_set_port(v, path, capture, -1);
++
++	if (ret)
++		return ret;
+ 
+ 	snd_soc_dapm_mixer_update_power(dapm, kcontrol, val, NULL);
+ 	return 1;
+@@ -225,15 +229,15 @@ static int q6voice_put_topology_kctrl(struct snd_kcontrol *kcontrol,
+ 	u32 val = ucontrol->value.integer.value[0];
+ 	enum q6voice_path_type path = q6voice_get_path(mc->reg);
+ 	bool capture = !!mc->shift;
++	int ret;
+ 
+ 	if (path >= Q6VOICE_PATH_COUNT) {
+ 		dev_err(c->dev, "Invalid DAI ID %u\n", mc->reg);
+ 		return -EINVAL;
+ 	}
+ 
+-	q6voice_set_topology(v, path, capture, val);
+-
+-	return 1;
++	ret = q6voice_set_topology(v, path, capture, val);
++	return ret ? ret : 1;
+ }
+ 
+ static const struct snd_kcontrol_new q6voice_kcontrols[] = {
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index 4595474..bda9f99 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -19,6 +19,7 @@
+ struct q6voice_path_runtime {
+ 	struct q6voice_session *sessions[Q6VOICE_SERVICE_COUNT];
+ 	unsigned int started;
++	bool active;
+ };
+ 
+ struct q6voice_path {
+@@ -50,20 +51,33 @@ static struct q6voice_session *session_create_v3(enum q6voice_path_type type,
+ 						 u32 tx_topo, u32 rx_topo)
+ {
+ 	struct q6voice_session *cvp;
++	int ret;
+ 
+ 	cvp = q6cvp_session_create_v3(type, tx_port, rx_port, tx_topo, rx_topo);
+-	if (cvp == NULL)
+-		return NULL;
+-
+-	q6cvp_send_channel_info(cvp, false);
+-	q6cvp_send_channel_info(cvp, true);
++	if (IS_ERR(cvp))
++		return cvp;
+ 
+-	q6cvp_send_media_format(cvp, rx_port, false);
+-	q6cvp_send_media_format(cvp, tx_port, true);
+-
+-	q6cvp_topology_commit(cvp);
++	ret = q6cvp_send_channel_info(cvp, false);
++	if (ret)
++		goto err_release;
++	ret = q6cvp_send_channel_info(cvp, true);
++	if (ret)
++		goto err_release;
++	ret = q6cvp_send_media_format(cvp, rx_port, false);
++	if (ret)
++		goto err_release;
++	ret = q6cvp_send_media_format(cvp, tx_port, true);
++	if (ret)
++		goto err_release;
++	ret = q6cvp_topology_commit(cvp);
++	if (ret)
++		goto err_release;
+ 
+ 	return cvp;
++
++err_release:
++	q6voice_session_release(cvp);
++	return ERR_PTR(ret);
+ }
+ 
+ static int q6voice_path_start(struct q6voice_path *p)
+@@ -72,6 +86,9 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 	struct q6voice_session *mvm, *cvp;
+ 	int ret;
+ 
++	if (p->tx_port < 0 || p->rx_port < 0)
++		return -EINVAL;
++
+ 	dev_dbg(dev, "start path %d\n", p->type);
+ 
+ 	mvm = p->runtime->sessions[Q6VOICE_SERVICE_MVM];
+@@ -118,7 +135,8 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 		goto start_err;
+ 	}
+ 
+-	return ret;
++	p->runtime->active = true;
++	return 0;
+ 
+ start_err:
+ 	q6mvm_start(mvm, false);
+@@ -212,8 +230,10 @@ int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture)
+ 	if (!p->runtime || !(p->runtime->started & BIT(capture)))
+ 		goto out;
+ 
+-	if (p->runtime->started == 3)
++	if (p->runtime->active) {
+ 		q6voice_path_stop(p);
++		p->runtime->active = false;
++	}
+ 
+ 	p->runtime->started &= ~BIT(capture);
+ 
+@@ -240,7 +260,7 @@ static void q6voice_free(void *data)
+ 				 "q6voice_remove() called while path %d is active\n",
+ 				 path);
+ 
+-			if (p->runtime->started == 3)
++			if (p->runtime->active)
+ 				q6voice_path_stop(p);
+ 			q6voice_path_destroy(p);
+ 		}
+@@ -267,6 +287,8 @@ struct q6voice *q6voice_create(struct device *dev, bool cvd_v2_3)
+ 
+ 		p->v = v;
+ 		p->type = path;
++		p->tx_port = -1;
++		p->rx_port = -1;
+ 		p->tx_topo = VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS;
+ 		p->rx_topo = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
+ 		mutex_init(&p->lock);
+@@ -292,15 +314,25 @@ int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
+ }
+ EXPORT_SYMBOL_GPL(q6voice_get_port);
+ 
+-void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
+-		      bool capture, int index)
++int q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
++		     bool capture, int index)
+ {
+ 	struct q6voice_path *p = &v->paths[path];
++	int ret = 0;
++
++	mutex_lock(&p->lock);
++	if (p->runtime) {
++		ret = -EBUSY;
++		goto out;
++	}
+ 
+ 	if (capture)
+ 		p->tx_port = index;
+ 	else
+ 		p->rx_port = index;
++out:
++	mutex_unlock(&p->lock);
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(q6voice_set_port);
+ 
+@@ -316,15 +348,25 @@ u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
+ }
+ EXPORT_SYMBOL_GPL(q6voice_get_topology);
+ 
+-void q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
+-			  bool capture, u32 topo)
++int q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
++			 bool capture, u32 topo)
+ {
+ 	struct q6voice_path *p = &v->paths[path];
++	int ret = 0;
++
++	mutex_lock(&p->lock);
++	if (p->runtime) {
++		ret = -EBUSY;
++		goto out;
++	}
+ 
+ 	if (capture)
+ 		p->tx_topo = topo;
+ 	else
+ 		p->rx_topo = topo;
++out:
++	mutex_unlock(&p->lock);
++	return ret;
+ }
+ EXPORT_SYMBOL_GPL(q6voice_set_topology);
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6voice.h b/sound/soc/qcom/qdsp6/q6voice.h
+index d24625c..205b699 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.h
++++ b/sound/soc/qcom/qdsp6/q6voice.h
+@@ -22,12 +22,12 @@ int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture);
+ 
+ int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
+ 		     bool capture);
+-void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
+-		      bool capture, int index);
++int q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
++		     bool capture, int index);
+ 
+ u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
+ 			 bool capture);
+-void q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
+-			  bool capture, u32 topo);
++int q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
++			 bool capture, u32 topo);
+ 
+ #endif /* _Q6_VOICE_H */
+-- 
+2.55.0

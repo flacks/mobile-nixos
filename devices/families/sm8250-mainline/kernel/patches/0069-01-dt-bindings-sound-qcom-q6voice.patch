@@ -1,0 +1,34 @@
+From eb9c41cd1cca81357dd36e0e9fd46cba93f24d7d Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Fri, 2 Oct 2026 22:50:42 -0400
+Subject: [PATCH] dt-bindings: sound: add experimental Q6 voice session drivers
+
+Import the maintained SDM845 voice implementation for APR MVM, CVS and
+CVP services, including VoiceMMode1. Preserve its source copyright and
+license notices. The hostless PCM interface remains experimental and
+requires a codec-to-codec redesign before upstream submission.
+
+Source: sdm845-mainline/linux, 85f1df2a4ec71d7a91dd95a7a49f889d1595ffa8
+Link: https://gitlab.com/sdm845-mainline/linux
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ include/dt-bindings/sound/qcom,q6voice.h | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+ create mode 100644 include/dt-bindings/sound/qcom,q6voice.h
+
+diff --git a/include/dt-bindings/sound/qcom,q6voice.h b/include/dt-bindings/sound/qcom,q6voice.h
+new file mode 100644
+index 0000000..3c6552b
+--- /dev/null
++++ b/include/dt-bindings/sound/qcom,q6voice.h
+@@ -0,0 +1,8 @@
++/* SPDX-License-Identifier: GPL-2.0 OR MIT */
++#ifndef __DT_BINDINGS_Q6_VOICE_H__
++#define __DT_BINDINGS_Q6_VOICE_H__
++
++#define CS_VOICE	0
++#define VOICEMMODE1	1
++
++#endif /* __DT_BINDINGS_Q6_VOICE_H__ */
+-- 
+2.55.0

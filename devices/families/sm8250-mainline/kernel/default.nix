@@ -103,7 +103,14 @@ kernelBuilder (
       ./patches/0066-power-supply-qcom-smbx-defer-independent-usb-sleep-notifications.patch
       ./patches/0067-bus-mhi-preserve-embedded-clients-on-duplicate-mission.patch
     ]
-    ++ lib.optional mhiResumeTracing ./patches/0068-bus-mhi-trace-embedded-resume-state.patch;
+    ++ lib.optional mhiResumeTracing ./patches/0068-bus-mhi-trace-embedded-resume-state.patch
+    ++ [
+      ./patches/0069-01-dt-bindings-sound-qcom-q6voice.patch
+      ./patches/0069-ASoC-qdsp6-import-experimental-voice.patch
+      ./patches/0070-ASoC-qdsp6-bound-voice-session-lifecycle.patch
+      ./patches/0071-ASoC-qdsp6-route-codec-dma-voice.patch
+      ./patches/0072-arm64-dts-qcom-instantnoodle-voice.patch
+    ];
 
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];
