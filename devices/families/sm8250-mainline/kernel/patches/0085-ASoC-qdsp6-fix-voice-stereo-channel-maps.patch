@@ -1,0 +1,58 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] ASoC: qdsp6: fix voice stereo channel maps
+
+The voice processor and its receive endpoint both describe a two-channel
+stream, but map both channels to front left. Describe the second channel
+as front right so the channel map agrees with the stereo AFE layout.
+Use the common DSP channel constants for both packet types.
+
+This corrects the receive map without changing the mono transmit map,
+channel counts, sampling rates or packet layout.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6cvp.c | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.c b/sound/soc/qcom/qdsp6/q6cvp.c
+index fa912d4..9ec7dec 100644
+--- a/sound/soc/qcom/qdsp6/q6cvp.c
++++ b/sound/soc/qcom/qdsp6/q6cvp.c
+@@ -6,6 +6,7 @@
+ #include <linux/of.h>
+ #include <linux/soc/qcom/apr.h>
+ #include "q6cvp.h"
++#include "q6dsp-common.h"
+ #include "q6voice-common.h"
+ 
+ #define VSS_IVOCPROC_DIRECTION_RX	0
+@@ -219,12 +220,12 @@ int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
+ 		cmd.param_data.channel_info.num_channels = 2;
+ 
+ 	cmd.param_data.channel_info.bits_per_sample = 16;
+-	cmd.param_data.channel_info.channel_mapping[0] = 1;
++	cmd.param_data.channel_info.channel_mapping[0] = PCM_CHANNEL_FL;
+ 
+ 	if (is_tx)
+ 		cmd.param_data.channel_info.channel_mapping[1] = 0;
+ 	else
+-		cmd.param_data.channel_info.channel_mapping[1] = 1;
++		cmd.param_data.channel_info.channel_mapping[1] = PCM_CHANNEL_FR;
+ 
+ 	cmd.param_data.channel_info.channel_mapping[2] = 0;
+ 	cmd.param_data.channel_info.channel_mapping[3] = 0;
+@@ -265,12 +266,12 @@ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx
+ 
+ 	cmd.param_data.media_format_info.bits_per_sample = 16;
+ 	cmd.param_data.media_format_info.sample_rate = 48000;
+-	cmd.param_data.media_format_info.channel_mapping[0] = 1;
++	cmd.param_data.media_format_info.channel_mapping[0] = PCM_CHANNEL_FL;
+ 
+ 	if (is_tx)
+ 		cmd.param_data.media_format_info.channel_mapping[1] = 0;
+ 	else
+-		cmd.param_data.media_format_info.channel_mapping[1] = 1;
++		cmd.param_data.media_format_info.channel_mapping[1] = PCM_CHANNEL_FR;
+ 
+ 	cmd.param_data.media_format_info.channel_mapping[2] = 0;
+ 	cmd.param_data.media_format_info.channel_mapping[3] = 0;
