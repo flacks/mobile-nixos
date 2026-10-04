@@ -231,6 +231,80 @@ static void calibration_tests(struct device *dev, int path) {
     q6voice_free(v); free(v);
   }
 }
+
+static struct q6voice_path *volume_path;
+static int volume_calls, volume_error;
+static unsigned int last_volume;
+static int set_rx_volume(void *cookie, unsigned int volume) {
+  assert(cookie == &provider && provider.refs == 1 && alive == 3);
+  assert(volume_path->lock.held && !calibration_lock.held);
+  assert(prepares > releases && volume <= 100);
+  ++volume_calls;
+  if (!volume_error) last_volume = volume;
+  return volume_error;
+}
+static const struct q6voice_calibration_ops volume_ops = {
+  .owner = &provider, .prepare = prepare_calibration,
+  .release = release_calibration, .set_rx_volume = set_rx_volume
+};
+static void volume_tests(struct device *dev, int path) {
+  struct q6voice *v = q6voice_create(dev, true);
+  volume_path = &v->paths[path];
+  fail_at = operation = prepares = releases = volume_calls = 0;
+  assert(!q6voice_calibration_register(path, &volume_ops));
+  assert(q6voice_get_rx_volume(v, path) == 100);
+  assert(q6voice_set_rx_volume(v, -1, 50) == -EINVAL);
+  assert(q6voice_set_rx_volume(v, path, 101) == -EINVAL);
+  assert(q6voice_get_rx_volume(v, Q6VOICE_PATH_COUNT) == -EINVAL);
+  assert(q6voice_set_rx_volume(v, path, 25) == 1);
+  assert(q6voice_set_rx_volume(v, path, 25) == 0 && !volume_calls);
+  q6voice_set_port(v, path, true, 120);
+  q6voice_set_port(v, path, false, 20);
+  assert(!q6voice_start(v, path, true));
+  volume_error = -ETIMEDOUT;
+  assert(q6voice_start(v, path, false) == -ETIMEDOUT);
+  assert(operation == 8); /* Volume must precede processor enable. */
+  assert(!volume_path->runtime->active && volume_calls == 1);
+  assert(prepares == 1 && q6voice_get_rx_volume(v, path) == 25);
+  volume_error = 0;
+  assert(!q6voice_start(v, path, false));
+  assert(volume_calls == 2 && last_volume == 25 && prepares == 1);
+  assert(q6voice_set_rx_volume(v, path, 50) == 1);
+  assert(last_volume == 50 && q6voice_get_rx_volume(v, path) == 50);
+  volume_error = -EINVAL;
+  assert(q6voice_set_rx_volume(v, path, 75) == -EINVAL);
+  assert(last_volume == 50 && q6voice_get_rx_volume(v, path) == 50);
+  volume_error = 0;
+  int before = volume_calls;
+  volume_path->runtime->quarantined = true;
+  assert(q6voice_set_rx_volume(v, path, 75) == -EIO);
+  assert(before == volume_calls);
+  volume_path->runtime->quarantined = false;
+  assert(!q6voice_stop(v, path, true));
+  assert(q6voice_set_rx_volume(v, path, 75) == 1 && volume_calls == before);
+  /* Reopening one direction replays the new value on the retained session. */
+  assert(!q6voice_start(v, path, true));
+  assert(last_volume == 75 && volume_calls == before + 1 && prepares == 1);
+  assert(!q6voice_stop(v, path, false));
+  assert(!q6voice_stop(v, path, true));
+  assert(!alive && !provider.refs && releases == 1);
+  assert(!q6voice_start(v, path, true));
+  assert(!q6voice_start(v, path, false));
+  assert(prepares == 2 && last_volume == 75);
+  assert(!q6voice_stop(v, path, true));
+  assert(!q6voice_stop(v, path, false));
+  assert(releases == 2 && !alive && !provider.refs);
+  assert(!q6voice_calibration_unregister(path, &volume_ops));
+  assert(!q6voice_calibration_register(path, &ops));
+  assert(!q6voice_start(v, path, true));
+  assert(!q6voice_start(v, path, false));
+  assert(q6voice_set_rx_volume(v, path, 50) == -EOPNOTSUPP);
+  assert(q6voice_get_rx_volume(v, path) == 75);
+  assert(!q6voice_stop(v, path, true));
+  assert(!q6voice_stop(v, path, false));
+  assert(!q6voice_calibration_unregister(path, &ops));
+  q6voice_free(v); free(v);
+}
 int main(void) {
   struct device dev = {0};
   const int path = Q6VOICE_PATH_VOICEMMODE1;
@@ -296,8 +370,9 @@ int main(void) {
   assert(alive == 0);
   free(v);
   calibration_tests(&dev, path);
+  volume_tests(&dev, path);
   puts("PASS: calibration ordering, ownership, timeout quarantine; eleven initialization failures, 100 call cycles, route ownership "
-       "and missing-route rejection");
+       "and missing-route rejection; volume ordering, replay, errors and ALSA change semantics");
 }
 """
 with tempfile.TemporaryDirectory(prefix="q6voice-path-", dir="/dev/shm") as work:

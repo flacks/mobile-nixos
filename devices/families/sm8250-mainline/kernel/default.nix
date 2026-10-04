@@ -136,6 +136,7 @@ kernelBuilder (
       ./patches/0083-ASoC-qdsp6-voice-path-calibration.patch
       ./patches/0084-ASoC-qdsp6-prepare-calibration-with-voice-processor.patch
       ./patches/0085-ASoC-qdsp6-fix-voice-stereo-channel-maps.patch
+      ./patches/0086-ASoC-qdsp6-expose-calibrated-voice-volume.patch
     ];
 
     isCompressed = "gz";
