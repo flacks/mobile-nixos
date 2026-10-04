@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Check actual microphone switch callbacks and the stock CVS mute packet."""
+
 import os
 import re
 import subprocess
@@ -123,23 +124,52 @@ with tempfile.TemporaryDirectory(prefix="q6voice-mute-", dir="/dev/shm") as work
         if int(patch.name[:4]) < 69:
             continue
         subprocess.run(
-            ["git", "apply", "--unsafe-paths",
-             "--include=sound/soc/qcom/qdsp6/q6cvs.c",
-             "--include=sound/soc/qcom/qdsp6/q6voice-dai.c", str(patch)],
-            cwd=root, check=True, capture_output=True,
+            [
+                "git",
+                "apply",
+                "--unsafe-paths",
+                "--include=sound/soc/qcom/qdsp6/q6cvs.c",
+                "--include=sound/soc/qcom/qdsp6/q6voice-dai.c",
+                str(patch),
+            ],
+            cwd=root,
+            check=True,
+            capture_output=True,
         )
     cvs = (root / "sound/soc/qcom/qdsp6/q6cvs.c").read_text()
     dai = (root / "sound/soc/qcom/qdsp6/q6voice-dai.c").read_text()
     assert 'SOC_SINGLE_EXT("VoiceMMode1 Capture Switch", VOICEMMODE1, 0, 1, 0,' in dai
     command = re.search(r"^#define VSS_IVOLUME_CMD_MUTE_V2.*$", cvs, re.M).group()
-    structure = re.search(r"struct vss_ivolume_cmd_mute_v2 \{.*?\} __packed;", cvs, re.S).group()
+    structure = re.search(
+        r"struct vss_ivolume_cmd_mute_v2 \{.*?\} __packed;", cvs, re.S
+    ).group()
     test = root / "test.c"
-    test.write_text(shim + command + "\n" + structure + "\n"
-                    + function(cvs, "q6cvs_set_tx_mute")
-                    + function(dai, "q6voice_get_path")
-                    + function(dai, "q6voice_get_tx_switch_kctrl")
-                    + function(dai, "q6voice_put_tx_switch_kctrl") + main)
+    test.write_text(
+        shim
+        + command
+        + "\n"
+        + structure
+        + "\n"
+        + function(cvs, "q6cvs_set_tx_mute")
+        + function(dai, "q6voice_get_path")
+        + function(dai, "q6voice_get_tx_switch_kctrl")
+        + function(dai, "q6voice_put_tx_switch_kctrl")
+        + main
+    )
     exe = root / "test"
-    subprocess.run([os.environ.get("CC", "cc"), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", "-g", str(test), "-o", str(exe)], check=True)
+    subprocess.run(
+        [
+            os.environ.get("CC", "cc"),
+            "-std=gnu11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-fsanitize=address,undefined",
+            "-g",
+            str(test),
+            "-o",
+            str(exe),
+        ],
+        check=True,
+    )
     subprocess.run([str(exe)], check=True)
