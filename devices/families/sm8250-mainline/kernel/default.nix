@@ -139,6 +139,7 @@ kernelBuilder (
       ./patches/0086-ASoC-qdsp6-expose-calibrated-voice-volume.patch
       ./patches/0087-ASoC-qdsp6-expose-voice-microphone-switch.patch
       ./patches/0088-ASoC-qcom-sm8250-preserve-instantnoodle-mic-gain.patch
+      ./patches/0089-ASoC-codecs-tfa9874-routing-controls.patch
     ];
 
     isCompressed = "gz";
@@ -151,7 +152,9 @@ kernelBuilder (
     # Compile the new driver objects before the broader image/module build so
     # API drift in the experimental port fails promptly on the native builder.
     preBuild = ''
+      python3 -B ${./tests}/tfa9874-routing.py "$PWD"
       make $makeFlags "''${makeFlagsArray[@]}" -j"$NIX_BUILD_CORES" KCFLAGS=-Werror \
+        sound/soc/codecs/tfa9872.o \
         drivers/bus/mhi/host/init.o \
         drivers/bus/mhi/host/main.o \
         drivers/bus/mhi/host/pci_generic.o \

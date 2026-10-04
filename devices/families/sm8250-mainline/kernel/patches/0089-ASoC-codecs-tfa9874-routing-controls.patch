@@ -1,0 +1,363 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] ASoC: codecs: tfa9872: add guarded TFA9874 routing controls
+
+The upper TFA9874 amplifier can serve both speaker and receiver paths.
+Expose its gain and operating-mode fields without embedding board recipes
+in the codec driver. Restrict field changes to an explicitly disabled,
+confirmed powered-down amplifier, and require complete reapplication after
+an uncertain write.
+
+Serialize DAPM power, stream mute and the user enable switch so that a
+stream callback cannot undo a disabled route. Reconcile probe state before
+publishing the register-independent DAPM widget. Leave TFA9872/73 behavior
+unchanged.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/sound/soc/codecs/tfa9872.c b/sound/soc/codecs/tfa9872.c
+index a327aa4..48d88b3 100644
+--- a/sound/soc/codecs/tfa9872.c
++++ b/sound/soc/codecs/tfa9872.c
+@@ -8,6 +8,7 @@
+ #include <linux/bitfield.h>
+ #include <linux/i2c.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/regmap.h>
+ #include <sound/soc.h>
+ 
+@@ -85,15 +86,260 @@
+ #define TFA9874_DCDC_CTRL6_DCVOF_MSK	GENMASK(8,  3)
+ #define TFA9874_DCDC_CTRL6_DCVOS_MSK	GENMASK(14,  9)
+ 
++/* TFA9874 routing controls; board-specific profiles belong in UCM. */
++#define TFA9874_STATUS_FLAGS1	0x11
++#define TFA9874_STATUS_CLKS	BIT(7)
++#define TFA9874_STATUS_SWS	BIT(13)
++#define TFA9874_CONFIG_FIELDS	GENMASK(5, 0)
++
++struct tfa987x_priv {
++	struct regmap *regmap;
++	/* Serialize power, mute and all user controls. */
++	struct mutex lock;
++	unsigned int revision;
++	unsigned int invalid_fields;
++	bool enabled;
++	bool powered;
++	bool muted;
++	bool power_fault;
++};
++
++/* All callers serialize DAPM, stream mute and routing through priv->lock. */
++static int tfa9874_apply_power(struct tfa987x_priv *priv)
++{
++	unsigned int mask = TFA987X_SYS_CTRL0_AMPE_MSK |
++			    TFA987X_SYS_CTRL0_PWDN_MSK;
++	bool run = priv->enabled && priv->powered && !priv->muted &&
++		   !priv->invalid_fields && !priv->power_fault;
++	int ret;
++
++	ret = regmap_update_bits(priv->regmap, TFA987X_SYS_CTRL0, mask,
++				 run ? TFA987X_SYS_CTRL0_AMPE_MSK :
++				 TFA987X_SYS_CTRL0_PWDN_MSK);
++	if (ret) {
++		priv->enabled = false;
++		priv->power_fault = true;
++		/* Best effort only: never report a failed bus write as muted. */
++		regmap_update_bits(priv->regmap, TFA987X_SYS_CTRL0, mask,
++				   TFA987X_SYS_CTRL0_PWDN_MSK);
++	}
++	return ret;
++}
++
++static int tfa9874_wait_powerdown(struct tfa987x_priv *priv)
++{
++	unsigned int value;
++	int ret;
++
++	ret = regmap_read(priv->regmap, TFA987X_SYS_CTRL0, &value);
++	if (ret)
++		return ret;
++	if (!(value & TFA987X_SYS_CTRL0_PWDN_MSK) ||
++	    (value & TFA987X_SYS_CTRL0_AMPE_MSK))
++		return -EBUSY;
++
++	/* The stock TFA9874 profile transition waits for CLKS to clear. */
++	return regmap_read_poll_timeout(priv->regmap, TFA9874_STATUS_FLAGS1,
++				       value, !(value & (TFA9874_STATUS_CLKS |
++						 TFA9874_STATUS_SWS)),
++				       10000, 1000000);
++}
++
++static int tfa9874_set_enabled(struct tfa987x_priv *priv, bool enabled)
++{
++	bool changed = priv->enabled != enabled;
++	int ret;
++
++	if (enabled && (priv->invalid_fields || priv->power_fault))
++		return -EIO;
++	priv->enabled = enabled;
++	ret = tfa9874_apply_power(priv);
++	if (!ret && !enabled) {
++		ret = tfa9874_wait_powerdown(priv);
++		priv->power_fault = ret != 0;
++	}
++	return ret ?: changed;
++}
++
++static int tfa9874_enable_get(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct tfa987x_priv *priv = snd_soc_component_get_drvdata(component);
++
++	mutex_lock(&priv->lock);
++	ucontrol->value.integer.value[0] = priv->enabled;
++	mutex_unlock(&priv->lock);
++	return 0;
++}
++
++static int tfa9874_enable_put(struct snd_kcontrol *kcontrol,
++			      struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct tfa987x_priv *priv = snd_soc_component_get_drvdata(component);
++	long value = ucontrol->value.integer.value[0];
++	int ret;
++
++	if (value < 0 || value > 1)
++		return -EINVAL;
++	mutex_lock(&priv->lock);
++	ret = tfa9874_set_enabled(priv, value);
++	mutex_unlock(&priv->lock);
++	return ret;
++}
++
++struct tfa9874_field {
++	unsigned int reg;
++	unsigned int shift;
++	unsigned int max;
++};
++
++static const struct tfa9874_field tfa9874_fields[] = {
++	{ TFA987X_SYS_CTRL0, 4, 1 },
++	{ TFA987X_SYS_CTRL2, 4, 1 },
++	{ TFA987X_TDM_CFG8, 6, 15 },
++	{ TFA987X_LOW_NOISE_GAIN1, 14, 3 },
++	{ TFA987X_MODE1_DET1, 14, 3 },
++	{ TFA987X_TDM_CFG3, 1, 1 },
++};
++
++static int tfa9874_field_write(struct tfa987x_priv *priv, unsigned int index,
++			       unsigned int value)
++{
++	const struct tfa9874_field *field;
++	unsigned int before, after, mask;
++	int ret;
++
++	if (index >= ARRAY_SIZE(tfa9874_fields))
++		return -EINVAL;
++	field = &tfa9874_fields[index];
++	if (value > field->max)
++		return -EINVAL;
++	if (priv->enabled)
++		return -EBUSY;
++	ret = tfa9874_wait_powerdown(priv);
++	if (ret)
++		goto fail;
++	ret = regmap_read(priv->regmap, field->reg, &before);
++	if (ret)
++		goto fail;
++	mask = field->max << field->shift;
++	ret = regmap_update_bits(priv->regmap, field->reg, mask,
++				 value << field->shift);
++	if (ret)
++		goto fail;
++	ret = regmap_read(priv->regmap, field->reg, &after);
++	if (ret)
++		goto fail;
++	if ((after & mask) != value << field->shift) {
++		ret = -EIO;
++		goto fail;
++	}
++	priv->invalid_fields &= ~BIT(index);
++	return (before & mask) != (after & mask);
++
++fail:
++	/* A failed write may have applied. Require all fields to be reapplied. */
++	priv->invalid_fields = TFA9874_CONFIG_FIELDS;
++	return ret;
++}
++
++static int tfa9874_field_get(struct snd_kcontrol *kcontrol,
++			     struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct tfa987x_priv *priv = snd_soc_component_get_drvdata(component);
++	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
++	unsigned int value;
++	int ret;
++
++	mutex_lock(&priv->lock);
++	ret = regmap_read(priv->regmap, mc->reg, &value);
++	mutex_unlock(&priv->lock);
++	if (ret)
++		return ret;
++	value = (value >> mc->shift) & mc->max;
++	ucontrol->value.integer.value[0] = mc->invert ? mc->max - value : value;
++	return 0;
++}
++
++static int tfa9874_field_put(struct snd_kcontrol *kcontrol,
++			     struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct tfa987x_priv *priv = snd_soc_component_get_drvdata(component);
++	struct soc_mixer_control *mc = (void *)kcontrol->private_value;
++	long value = ucontrol->value.integer.value[0];
++	unsigned int i;
++	int ret = -EINVAL;
++
++	if (value < 0 || value > mc->max)
++		return -EINVAL;
++	if (mc->invert)
++		value = mc->max - value;
++	mutex_lock(&priv->lock);
++	for (i = 0; i < ARRAY_SIZE(tfa9874_fields); i++) {
++		if (mc->reg == tfa9874_fields[i].reg &&
++		    mc->shift == tfa9874_fields[i].shift) {
++			ret = tfa9874_field_write(priv, i, value);
++			break;
++		}
++	}
++	mutex_unlock(&priv->lock);
++	return ret;
++}
++
++static const struct snd_kcontrol_new tfa9874_controls[] = {
++	SOC_SINGLE_EXT("Amplifier Playback Switch", SND_SOC_NOPM, 0, 1, 0,
++		       tfa9874_enable_get, tfa9874_enable_put),
++	SOC_SINGLE_EXT("DCDC Switch", TFA987X_SYS_CTRL0, 4, 1, 0,
++		       tfa9874_field_get, tfa9874_field_put),
++	SOC_SINGLE_EXT("Input Attenuation Switch", TFA987X_SYS_CTRL2, 4, 1, 0,
++		       tfa9874_field_get, tfa9874_field_put),
++	SOC_SINGLE_EXT("TDM Playback Volume", TFA987X_TDM_CFG8, 6, 15, 1,
++		       tfa9874_field_get, tfa9874_field_put),
++	SOC_SINGLE_EXT("Low Noise Mode", TFA987X_LOW_NOISE_GAIN1, 14, 3, 0,
++		       tfa9874_field_get, tfa9874_field_put),
++	SOC_SINGLE_EXT("Low Power Mode", TFA987X_MODE1_DET1, 14, 3, 0,
++		       tfa9874_field_get, tfa9874_field_put),
++	SOC_SINGLE_EXT("Second TDM Channel Switch", TFA987X_TDM_CFG3, 1, 1, 0,
++		       tfa9874_field_get, tfa9874_field_put),
++};
++
++static int tfa9874_power_event(struct snd_soc_dapm_widget *widget,
++			       struct snd_kcontrol *kcontrol, int event)
++{
++	struct snd_soc_component *component = snd_soc_dapm_to_component(widget->dapm);
++	struct tfa987x_priv *priv = snd_soc_component_get_drvdata(component);
++	int ret;
++
++	mutex_lock(&priv->lock);
++	priv->powered = SND_SOC_DAPM_EVENT_ON(event);
++	ret = tfa9874_apply_power(priv);
++	mutex_unlock(&priv->lock);
++	return ret;
++}
++
+ static int tfa987x_digital_mute(struct snd_soc_dai *codec_dai, int mute,
+ 				int stream)
+ {
+ 	struct snd_soc_component *component = codec_dai->component;
++	struct tfa987x_priv *priv = snd_soc_component_get_drvdata(component);
+ 	int val = mute ? 0 : TFA987X_SYS_CTRL0_AMPE_MSK;
++	int ret;
+ 
+ 	if (stream != SNDRV_PCM_STREAM_PLAYBACK)
+ 		return 0;
+ 
++	if ((priv->revision & 0xff) == 0x74) {
++		mutex_lock(&priv->lock);
++		priv->muted = mute;
++		ret = tfa9874_apply_power(priv);
++		mutex_unlock(&priv->lock);
++		return ret;
++	}
++
+ 	return snd_soc_component_update_bits(component, TFA987X_SYS_CTRL0,
+ 					     TFA987X_SYS_CTRL0_AMPE_MSK, val);
+ }
+@@ -118,6 +364,25 @@ static const struct snd_soc_component_driver tfa987x_component = {
+ 	.endianness		= 1,
+ };
+ 
++static const struct snd_soc_dapm_widget tfa9874_dapm_widgets[] = {
++	SND_SOC_DAPM_OUTPUT("Speaker"),
++	SND_SOC_DAPM_OUT_DRV_E("PWUP", SND_SOC_NOPM, 0, 0, NULL, 0,
++			       tfa9874_power_event,
++			       SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
++};
++
++static const struct snd_soc_component_driver tfa9874_component = {
++	.controls		= tfa9874_controls,
++	.num_controls		= ARRAY_SIZE(tfa9874_controls),
++	.dapm_widgets		= tfa9874_dapm_widgets,
++	.num_dapm_widgets	= ARRAY_SIZE(tfa9874_dapm_widgets),
++	.dapm_routes		= tfa987x_dapm_routes,
++	.num_dapm_routes	= ARRAY_SIZE(tfa987x_dapm_routes),
++	.idle_bias_on		= 1,
++	.use_pmdown_time	= 1,
++	.endianness		= 1,
++};
++
+ static const struct snd_soc_dai_ops tfa987x_dai_ops = {
+ 	.mute_stream = tfa987x_digital_mute,
+ };
+@@ -236,10 +501,20 @@ static int tfa987x_setup_dcdc(struct device *dev, struct regmap *rmap, u16 rev)
+ static int tfa987x_i2c_probe(struct i2c_client *i2c)
+ {
+ 	struct device *dev = &i2c->dev;
++	const struct snd_soc_component_driver *component;
++	struct tfa987x_priv *priv;
+ 	struct regmap *rmap;
+ 	unsigned int rev;
+ 	int ret;
+ 
++	priv = devm_kzalloc(dev, sizeof(*priv), GFP_KERNEL);
++	if (!priv)
++		return -ENOMEM;
++	mutex_init(&priv->lock);
++	priv->enabled = true;
++	priv->muted = true;
++	i2c_set_clientdata(i2c, priv);
++
+ 	rmap = devm_regmap_init_i2c(i2c, &tfa987x_regmap_config);
+ 	if (IS_ERR(rmap))
+ 		return PTR_ERR(rmap);
+@@ -250,6 +525,9 @@ static int tfa987x_i2c_probe(struct i2c_client *i2c)
+ 		return ret;
+ 	}
+ 
++	priv->regmap = rmap;
++	priv->revision = rev;
++
+ 	switch (rev) {
+ 	case 0x0b73:
+ 	case 0x1b72:
+@@ -348,8 +626,14 @@ static int tfa987x_i2c_probe(struct i2c_client *i2c)
+ 	if (ret)
+ 		goto err_config;
+ 
+-	return devm_snd_soc_register_component(dev, &tfa987x_component,
+-						    &tfa987x_dai, 1);
++	if ((rev & 0xff) == 0x74) {
++		ret = tfa9874_apply_power(priv);
++		if (ret)
++			goto err_config;
++	}
++
++	component = (rev & 0xff) == 0x74 ? &tfa9874_component : &tfa987x_component;
++	return devm_snd_soc_register_component(dev, component, &tfa987x_dai, 1);
+ 
+ err_config:
+ 	return dev_err_probe(dev, ret, "Failed to initialize codec registers\n");
