@@ -152,7 +152,7 @@ kernelBuilder (
     # Compile the new driver objects before the broader image/module build so
     # API drift in the experimental port fails promptly on the native builder.
     preBuild = ''
-      python3 -B ${./tests}/tfa9874-routing.py "$PWD"
+      python3 -B ${./tests}/tfa9874-routing.py "$buildRoot/.."
       make $makeFlags "''${makeFlagsArray[@]}" -j"$NIX_BUILD_CORES" KCFLAGS=-Werror \
         sound/soc/codecs/tfa9872.o \
         drivers/bus/mhi/host/init.o \
