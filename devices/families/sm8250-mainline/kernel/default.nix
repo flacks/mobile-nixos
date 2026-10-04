@@ -138,6 +138,7 @@ kernelBuilder (
       ./patches/0085-ASoC-qdsp6-fix-voice-stereo-channel-maps.patch
       ./patches/0086-ASoC-qdsp6-expose-calibrated-voice-volume.patch
       ./patches/0087-ASoC-qdsp6-expose-voice-microphone-switch.patch
+      ./patches/0088-ASoC-qcom-sm8250-preserve-instantnoodle-mic-gain.patch
     ];
 
     isCompressed = "gz";

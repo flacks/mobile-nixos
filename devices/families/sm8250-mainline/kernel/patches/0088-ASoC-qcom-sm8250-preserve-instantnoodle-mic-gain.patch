@@ -1,0 +1,49 @@
+From: Jean <jean@4ray.co>
+Subject: [PATCH] ASoC: qcom: sm8250: preserve instantnoodle microphone gain
+
+The OnePlus 8 capture route uses TX_DEC0 at +36 dB. When the codec
+volume is exposed to UCM clients, the advertised +40 dB maximum would
+raise full-scale capture above the established media and voice level.
+
+Limit this board's control to the qualified +36 dB endpoint in late
+probe, after the codec controls exist. This keeps the lower range and
+allows userspace to adjust microphone gain for both media and DSP voice
+without increasing the existing full-scale level. Other boards retain
+the codec's complete range.
+
+Signed-off-by: Jean <jean@4ray.co>
+---
+--- a/sound/soc/qcom/sm8250.c
++++ b/sound/soc/qcom/sm8250.c
+@@ -3,6 +3,7 @@
+ 
+ #include <dt-bindings/sound/qcom,q6afe.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <sound/soc.h>
+ #include <sound/soc-dapm.h>
+@@ -159,6 +160,15 @@
+ 	}
+ }
+ 
++static int sm8250_snd_late_probe(struct snd_soc_card *card)
++{
++	if (!of_machine_is_compatible("oneplus,instantnoodle"))
++		return 0;
++
++	/* Preserve the qualified +36 dB microphone gain at full scale. */
++	return snd_soc_limit_volume(card, "TX_DEC0 Volume", 120);
++}
++
+ static int sm8250_platform_probe(struct platform_device *pdev)
+ {
+ 	struct snd_soc_card *card;
+@@ -171,6 +181,7 @@
+ 		return -ENOMEM;
+ 
+ 	card->owner = THIS_MODULE;
++	card->late_probe = sm8250_snd_late_probe;
+ 	/* Allocate the private data */
+ 	data = devm_kzalloc(dev, sizeof(*data), GFP_KERNEL);
+ 	if (!data)
