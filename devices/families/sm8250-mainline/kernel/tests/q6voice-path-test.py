@@ -116,6 +116,18 @@ static int q6cvp_send_media_format(struct q6voice_session *s, int port,
 static int q6cvp_topology_commit(struct q6voice_session *s) {
   return command(s);
 }
+static int mute_error, mute_calls;
+static bool last_mute;
+static struct mutex *mute_lock;
+static int q6cvs_set_tx_mute(struct q6voice_session *s, bool mute) {
+  if (mute_lock) assert(mute_lock->held);
+  ++mute_calls;
+  int ret = command(s);
+  if (ret) return ret;
+  if (mute_error) return mute_error;
+  last_mute = mute;
+  return 0;
+}
 static int q6cvp_enable(struct q6voice_session *s, bool enable) {
   return command(s);
 }
@@ -217,7 +229,7 @@ static void calibration_tests(struct device *dev, int path) {
     assert(q6voice_calibration_register(path, &ops) == 0);
     q6voice_set_port(v, path, true, 120);
     q6voice_set_port(v, path, false, 20);
-    fail_at = i % 2 ? 9 : 3; /* CVP enable or creation. */
+    fail_at = i % 2 ? 10 : 3; /* CVP enable or creation. */
     assert(!q6voice_start(v, path, true));
     assert(q6voice_start(v, path, false) == -EIO);
     assert(prepares == i % 2 && alive == (i % 2 ? 3 : 2));
@@ -305,11 +317,58 @@ static void volume_tests(struct device *dev, int path) {
   assert(!q6voice_calibration_unregister(path, &ops));
   q6voice_free(v); free(v);
 }
+static void mute_tests(struct device *dev, int path) {
+  struct q6voice *v = q6voice_create(dev, true);
+  struct q6voice_path *p = &v->paths[path];
+  mute_lock = &p->lock;
+  fail_at = operation = mute_calls = mute_error = 0;
+  assert(q6voice_get_tx_mute(v, path) == 0);
+  assert(q6voice_get_tx_mute(v, -1) == -EINVAL);
+  assert(q6voice_set_tx_mute(v, Q6VOICE_PATH_COUNT, true) == -EINVAL);
+  assert(q6voice_set_tx_mute(v, path, true) == 1);
+  assert(q6voice_set_tx_mute(v, path, true) == 0 && !mute_calls);
+  q6voice_set_port(v, path, true, 120);
+  q6voice_set_port(v, path, false, 20);
+  assert(!q6voice_start(v, path, true));
+  mute_error = -ETIMEDOUT;
+  assert(q6voice_start(v, path, false) == -ETIMEDOUT);
+  assert(!p->runtime->active && operation == 9 && mute_calls == 1);
+  assert(q6voice_get_tx_mute(v, path) == 1);
+  mute_error = 0;
+  assert(!q6voice_start(v, path, false));
+  assert(p->runtime->active && last_mute && mute_calls == 2);
+  assert(q6voice_set_tx_mute(v, path, false) == 1);
+  assert(!last_mute && q6voice_get_tx_mute(v, path) == 0);
+  mute_error = -EIO;
+  assert(q6voice_set_tx_mute(v, path, true) == -EIO);
+  assert(!last_mute && q6voice_get_tx_mute(v, path) == 0);
+  mute_error = 0;
+  p->runtime->quarantined = true;
+  int before = mute_calls;
+  assert(q6voice_set_tx_mute(v, path, true) == -EIO);
+  assert(mute_calls == before);
+  p->runtime->quarantined = false;
+  assert(!q6voice_stop(v, path, true));
+  assert(q6voice_set_tx_mute(v, path, true) == 1);
+  assert(mute_calls == before);
+  assert(!q6voice_start(v, path, true));
+  assert(last_mute && mute_calls == before + 1);
+  assert(!q6voice_stop(v, path, true));
+  assert(!q6voice_stop(v, path, false));
+  assert(!p->runtime && !alive);
+  assert(!q6voice_start(v, path, true));
+  assert(!q6voice_start(v, path, false));
+  assert(last_mute && mute_calls == before + 2);
+  assert(!q6voice_stop(v, path, true));
+  assert(!q6voice_stop(v, path, false));
+  q6voice_free(v); free(v);
+  mute_lock = NULL;
+}
 int main(void) {
   struct device dev = {0};
   const int path = Q6VOICE_PATH_VOICEMMODE1;
-  /* Fail each of the eleven commands in the V3 initialization sequence. */
-  for (int failure = 1; failure <= 11; ++failure) {
+  /* Fail each of the twelve commands in the V3 initialization sequence. */
+  for (int failure = 1; failure <= 12; ++failure) {
     operation = alive = stop_calls = 0;
     fail_at = failure;
     struct q6voice *v = q6voice_create(&dev, true);
@@ -371,8 +430,9 @@ int main(void) {
   free(v);
   calibration_tests(&dev, path);
   volume_tests(&dev, path);
-  puts("PASS: calibration ordering, ownership, timeout quarantine; eleven initialization failures, 100 call cycles, route ownership "
-       "and missing-route rejection; volume ordering, replay, errors and ALSA change semantics");
+  mute_tests(&dev, path);
+  puts("PASS: calibration ordering, ownership, timeout quarantine; twelve initialization failures, 100 call cycles, route ownership "
+       "and missing-route rejection; volume ordering, replay, errors and ALSA change semantics; microphone mute ordering, errors and replay");
 }
 """
 with tempfile.TemporaryDirectory(prefix="q6voice-path-", dir="/dev/shm") as work:

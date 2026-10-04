@@ -1,0 +1,195 @@
+From: Jean <jean@4ray.co>
+Subject: [PATCH] ASoC: qdsp6: expose the voice stream microphone switch
+
+Voice calls pass microphone audio directly through the DSP, so muting a
+PipeWire software source does not mute the transmitted speech. Expose a
+standard capture switch backed by the CVS stream mute command.
+
+Cache the requested state while idle and apply it before enabling voice.
+During a call, propagate the command result and update the cached state
+only after acknowledgment. Serialize controls with path setup and teardown
+and reject changes to a quarantined session.
+
+Signed-off-by: Jean <jean@4ray.co>
+---
+diff --git a/sound/soc/qcom/qdsp6/q6cvs.c b/sound/soc/qcom/qdsp6/q6cvs.c
+index 0da2679..8481692 100644
+--- a/sound/soc/qcom/qdsp6/q6cvs.c
++++ b/sound/soc/qcom/qdsp6/q6cvs.c
+@@ -9,6 +9,14 @@
+ #include "q6voice-common.h"
+ 
+ #define VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x00011140
++#define VSS_IVOLUME_CMD_MUTE_V2				0x0001138B
++
++struct vss_ivolume_cmd_mute_v2 {
++	struct apr_hdr hdr;
++	u16 direction;
++	u16 mute;
++	u16 ramp_duration_ms;
++} __packed;
+ 
+ struct vss_istream_cmd_create_control_session_cmd {
+ 	struct apr_hdr hdr;
+@@ -36,6 +44,20 @@ struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path)
+ }
+ EXPORT_SYMBOL_GPL(q6cvs_session_create);
+ 
++int q6cvs_set_tx_mute(struct q6voice_session *cvs, bool mute)
++{
++	struct vss_ivolume_cmd_mute_v2 cmd = {};
++
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IVOLUME_CMD_MUTE_V2;
++	cmd.direction = 0;
++	cmd.mute = mute;
++	cmd.ramp_duration_ms = 20;
++
++	return q6voice_common_send(cvs, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_set_tx_mute);
++
+ static int q6cvs_probe(struct apr_device *adev)
+ {
+ 	return q6voice_common_probe(adev, Q6VOICE_SERVICE_CVS);
+diff --git a/sound/soc/qcom/qdsp6/q6cvs.h b/sound/soc/qcom/qdsp6/q6cvs.h
+index ba2ea41..afb9402 100644
+--- a/sound/soc/qcom/qdsp6/q6cvs.h
++++ b/sound/soc/qcom/qdsp6/q6cvs.h
+@@ -7,5 +7,6 @@
+ struct q6voice_session;
+ 
+ struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path);
++int q6cvs_set_tx_mute(struct q6voice_session *cvs, bool mute);
+ 
+ #endif /* _Q6_CVS_H */
+diff --git a/sound/soc/qcom/qdsp6/q6voice-dai.c b/sound/soc/qcom/qdsp6/q6voice-dai.c
+index 7d38a44..d3989a6 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-dai.c
++++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
+@@ -270,7 +270,38 @@ static int q6voice_put_rx_volume_kctrl(struct snd_kcontrol *kcontrol,
+ 	return q6voice_set_rx_volume(v, q6voice_get_path(mc->reg), volume);
+ }
+ 
++static int q6voice_get_tx_switch_kctrl(struct snd_kcontrol *kcontrol,
++				       struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct soc_mixer_control *mc =
++		(struct soc_mixer_control *)kcontrol->private_value;
++	struct q6voice *v = snd_soc_component_get_drvdata(c);
++	int mute = q6voice_get_tx_mute(v, q6voice_get_path(mc->reg));
++
++	if (mute < 0)
++		return mute;
++	ucontrol->value.integer.value[0] = !mute;
++	return 0;
++}
++
++static int q6voice_put_tx_switch_kctrl(struct snd_kcontrol *kcontrol,
++				       struct snd_ctl_elem_value *ucontrol)
++{
++	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
++	struct soc_mixer_control *mc =
++		(struct soc_mixer_control *)kcontrol->private_value;
++	struct q6voice *v = snd_soc_component_get_drvdata(c);
++	long enabled = ucontrol->value.integer.value[0];
++
++	if (enabled < 0 || enabled > 1)
++		return -EINVAL;
++	return q6voice_set_tx_mute(v, q6voice_get_path(mc->reg), !enabled);
++}
++
+ static const struct snd_kcontrol_new q6voice_kcontrols[] = {
++	SOC_SINGLE_EXT("VoiceMMode1 Capture Switch", VOICEMMODE1, 0, 1, 0,
++		       q6voice_get_tx_switch_kctrl, q6voice_put_tx_switch_kctrl),
+ 	SOC_SINGLE_EXT("VoiceMMode1 Playback Volume", VOICEMMODE1, 0, 100, 0,
+ 		       q6voice_get_rx_volume_kctrl, q6voice_put_rx_volume_kctrl),
+ 	SOC_SINGLE_EXT("VoiceMMode1 TX Topology", VOICEMMODE1, 1, S32_MAX, 0,
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index 86e8109..5a4b038 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -32,6 +32,7 @@ struct q6voice_path {
+ 	int tx_port, rx_port;
+ 	u32 tx_topo, rx_topo;
+ 	unsigned int rx_volume;
++	bool tx_mute;
+ 	/* Serialize access to voice path session */
+ 	struct mutex lock;
+ 	struct q6voice_path_runtime *runtime;
+@@ -239,6 +240,11 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 			return ret;
+ 	}
+ 
++	/* Apply the cached microphone state before any voice audio starts. */
++	ret = q6cvs_set_tx_mute(cvs, p->tx_mute);
++	if (ret)
++		return ret;
++
+ 	ret = q6cvp_enable(cvp, true);
+ 	if (ret) {
+ 		dev_err(dev, "failed to enable cvp: %d\n", ret);
+@@ -496,6 +502,49 @@ out:
+ }
+ EXPORT_SYMBOL_GPL(q6voice_set_rx_volume);
+ 
++int q6voice_get_tx_mute(struct q6voice *v, enum q6voice_path_type path)
++{
++	struct q6voice_path *p;
++	bool mute;
++
++	if ((unsigned int)path >= Q6VOICE_PATH_COUNT)
++		return -EINVAL;
++	p = &v->paths[path];
++	mutex_lock(&p->lock);
++	mute = p->tx_mute;
++	mutex_unlock(&p->lock);
++	return mute;
++}
++EXPORT_SYMBOL_GPL(q6voice_get_tx_mute);
++
++int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path, bool mute)
++{
++	struct q6voice_path_runtime *r;
++	struct q6voice_path *p;
++	int ret = 0;
++
++	if ((unsigned int)path >= Q6VOICE_PATH_COUNT)
++		return -EINVAL;
++	p = &v->paths[path];
++	mutex_lock(&p->lock);
++	r = p->runtime;
++	if (r && r->quarantined) {
++		ret = -EIO;
++		goto out;
++	}
++	if (r && r->active) {
++		ret = q6cvs_set_tx_mute(r->sessions[Q6VOICE_SERVICE_CVS], mute);
++		if (ret)
++			goto out;
++	}
++	ret = p->tx_mute != mute;
++	p->tx_mute = mute;
++out:
++	mutex_unlock(&p->lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_set_tx_mute);
++
+ int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
+ 		     bool capture)
+ {
+diff --git a/sound/soc/qcom/qdsp6/q6voice.h b/sound/soc/qcom/qdsp6/q6voice.h
+index a829b5f..3c890f5 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.h
++++ b/sound/soc/qcom/qdsp6/q6voice.h
+@@ -22,6 +22,8 @@ int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture);
+ int q6voice_get_rx_volume(struct q6voice *v, enum q6voice_path_type path);
+ int q6voice_set_rx_volume(struct q6voice *v, enum q6voice_path_type path,
+ 			  unsigned int volume);
++int q6voice_get_tx_mute(struct q6voice *v, enum q6voice_path_type path);
++int q6voice_set_tx_mute(struct q6voice *v, enum q6voice_path_type path, bool mute);
+ 
+ int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
+ 		     bool capture);
