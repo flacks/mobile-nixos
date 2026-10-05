@@ -1,0 +1,621 @@
+From f6806bae213873e3a3b9eaf47987c586bca342d2 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 4 Oct 2026 21:22:22 -0400
+Subject: [PATCH] ASoC: qdsp6: own host PCM DMA buffers
+
+Own a bounded RX capture and TX playback mapping with copied, deferred
+notifications. Claim each returned buffer at ingress so queued duplicate
+completions cannot reclaim a later DSP publication.
+
+Synchronize the complete padded DMA footprint. Drain callbacks before
+detaching their owner, and retain uncertain mappings, sessions and module
+pins until acknowledged stop and unmap.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/Makefile      |   1 +
+ sound/soc/qcom/qdsp6/q6voice-pcm.c | 531 +++++++++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6voice-pcm.h |  46 +++
+ 3 files changed, 578 insertions(+)
+ create mode 100644 sound/soc/qcom/qdsp6/q6voice-pcm.c
+ create mode 100644 sound/soc/qcom/qdsp6/q6voice-pcm.h
+
+diff --git a/sound/soc/qcom/qdsp6/Makefile b/sound/soc/qcom/qdsp6/Makefile
+index 279e93f..dd9bcd5 100644
+--- a/sound/soc/qcom/qdsp6/Makefile
++++ b/sound/soc/qcom/qdsp6/Makefile
+@@ -20,4 +20,5 @@ obj-$(CONFIG_SND_SOC_QDSP6_PRM_LPASS_CLOCKS) += q6prm-clocks.o
+ obj-$(CONFIG_SND_SOC_QDSP6_USB) += q6usb.o
+ 
+ obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE) += q6cvp.o q6cvs.o q6mvm.o q6voice-common.o q6voice.o
++obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE) += q6voice-pcm.o
+ obj-$(CONFIG_SND_SOC_QDSP6_Q6VOICE_DAI) += q6voice-dai.o
+diff --git a/sound/soc/qcom/qdsp6/q6voice-pcm.c b/sound/soc/qcom/qdsp6/q6voice-pcm.c
+new file mode 100644
+index 0000000..7b311f6
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/q6voice-pcm.c
+@@ -0,0 +1,531 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/dma-mapping.h>
++#include <linux/iommu.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/remoteproc/qcom_rproc.h>
++#include <linux/slab.h>
++#include <linux/workqueue.h>
++#include "q6cvp.h"
++#include "q6voice-common.h"
++#include "q6voice-pcm.h"
++
++#define CVD_MAP_PHYSICAL	0x00011334
++#define CVD_MAP_RESPONSE	0x00011336
++#define CVD_UNMAP	0x00011337
++#define PCM_ALIGNMENT	128
++#define PCM_TX_OFFSET	2048
++#define PCM_EVENTS	8
++
++struct pcm_memory_table {
++	__le64 next_address;
++	__le32 next_size;
++	__le64 address;
++	__le32 size;
++} __packed;
++
++struct pcm_map_command {
++	struct apr_hdr hdr;
++	__le64 address;
++	__le32 table_size;
++	u8 cached;
++	__le16 cache_line_size;
++	__le32 access;
++	__le32 page_size;
++	u8 min_width;
++	u8 max_width;
++} __packed;
++
++struct pcm_event {
++	struct q6cvp_host_pcm_notify notify;
++	u64 epoch;
++};
++
++struct q6voice_pcm {
++	struct device *dev;
++	struct iommu_domain *domain;
++	struct q6voice_session *mvm;
++	struct q6voice_session *cvp;
++	struct module *owner;
++	const struct q6voice_pcm_ops *ops;
++	void *cookie;
++	struct page *table_page;
++	struct page *data_page;
++	dma_addr_t table_iova;
++	dma_addr_t data_iova;
++	u64 dsp_address;
++	u64 dsp_tag;
++	u32 memory_handle;
++	u16 rate;
++	u16 frame_size;
++	u16 footprint;
++	bool map_published;
++	bool start_published;
++	bool listener;
++	bool rx_busy;
++	bool tx_busy;
++	bool rx_returned;
++	bool tx_returned;
++	u64 rx_epoch;
++	u64 tx_epoch;
++	bool invalidated;
++	bool accepting;
++	int error;
++	/* Protect ingress claims, publication epochs and the event queue. */
++	spinlock_t lock;
++	struct work_struct work;
++	struct pcm_event events[PCM_EVENTS];
++	unsigned int head;
++	unsigned int count;
++	struct notifier_block notifier;
++	void *ssr_cookie;
++};
++
++static void pcm_fault(struct q6voice_pcm *pcm, int error)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&pcm->lock, flags);
++	if (!pcm->error)
++		pcm->error = error;
++	pcm->accepting = false;
++	spin_unlock_irqrestore(&pcm->lock, flags);
++}
++
++static int pcm_reset(struct notifier_block *nb, unsigned long event, void *data)
++{
++	struct q6voice_pcm *pcm = container_of(nb, struct q6voice_pcm, notifier);
++	unsigned long flags;
++
++	if (event == QCOM_SSR_BEFORE_SHUTDOWN) {
++		spin_lock_irqsave(&pcm->lock, flags);
++		pcm->invalidated = true;
++		pcm->accepting = false;
++		pcm->error = -ESHUTDOWN;
++		spin_unlock_irqrestore(&pcm->lock, flags);
++	}
++	return NOTIFY_OK;
++}
++
++static bool pcm_page_valid(struct q6voice_pcm *pcm, dma_addr_t iova,
++			   struct page *page)
++{
++	return IS_ALIGNED(iova, PAGE_SIZE) && iova < BIT_ULL(32) &&
++		BIT_ULL(32) - iova >= PAGE_SIZE &&
++		iommu_iova_to_phys(pcm->domain, iova) == page_to_phys(page) &&
++		iommu_iova_to_phys(pcm->domain, iova + PAGE_SIZE - 1) ==
++		page_to_phys(page) + PAGE_SIZE - 1;
++}
++
++/* Caller holds the DMA device lock while checking or releasing mappings. */
++static bool pcm_mapping_valid(struct q6voice_pcm *pcm)
++{
++	return pcm->dev->driver &&
++		iommu_get_domain_for_dev(pcm->dev) == pcm->domain &&
++		pcm_page_valid(pcm, pcm->table_iova, pcm->table_page) &&
++		pcm_page_valid(pcm, pcm->data_iova, pcm->data_page);
++}
++
++static int pcm_frame(struct q6voice_pcm *pcm,
++		     const struct pcm_event *queued)
++{
++	const struct q6cvp_host_pcm_notify *event = &queued->notify;
++	struct q6cvp_host_pcm_buffer buffer = { .rate = pcm->rate };
++	u32 mask = le32_to_cpu(event->mask);
++	u32 point = le32_to_cpu(event->point);
++	bool rx = point == Q6CVP_HOST_PCM_RX;
++	bool *busy = rx ? &pcm->rx_busy : &pcm->tx_busy;
++	bool *returned = rx ? &pcm->rx_returned : &pcm->tx_returned;
++	u64 *epoch = rx ? &pcm->rx_epoch : &pcm->tx_epoch;
++	unsigned int offset = rx ? 0 : PCM_TX_OFFSET;
++	u64 address = pcm->dsp_address + offset;
++	u32 completion = rx ? Q6CVP_HOST_PCM_OUTPUT : Q6CVP_HOST_PCM_INPUT;
++	void *frame = page_address(pcm->data_page) + offset;
++	unsigned long flags;
++
++	if ((point != Q6CVP_HOST_PCM_RX && point != Q6CVP_HOST_PCM_TX) ||
++	    !(mask & Q6CVP_HOST_PCM_TICK) ||
++	    (mask & ~(Q6CVP_HOST_PCM_TICK | completion)) ||
++	    le16_to_cpu(event->rate) != pcm->rate ||
++	    le16_to_cpu(event->requested_size) != pcm->frame_size)
++		return -EPROTO;
++
++	if (mask & completion) {
++		if (rx && (le16_to_cpu(event->out_size) != pcm->frame_size ||
++			   le16_to_cpu(event->out_channels) != 1))
++			return -EPROTO;
++	}
++	spin_lock_irqsave(&pcm->lock, flags);
++	if (!pcm->accepting) {
++		spin_unlock_irqrestore(&pcm->lock, flags);
++		return -ESHUTDOWN;
++	}
++	if (mask & completion) {
++		if (!*busy || !*returned || queued->epoch != *epoch) {
++			spin_unlock_irqrestore(&pcm->lock, flags);
++			return -EPROTO;
++		}
++		*busy = false;
++		*returned = false;
++	} else if (*busy) {
++		/* A tick alone does not return an outstanding buffer to the CPU. */
++		spin_unlock_irqrestore(&pcm->lock, flags);
++		return 0;
++	}
++	spin_unlock_irqrestore(&pcm->lock, flags);
++
++	dma_sync_single_range_for_cpu(pcm->dev, pcm->data_iova, offset,
++				      pcm->footprint, DMA_BIDIRECTIONAL);
++	if (rx) {
++		if (mask & completion)
++			pcm->ops->capture(pcm->cookie, frame, pcm->frame_size);
++		buffer.mask = Q6CVP_HOST_PCM_OUTPUT;
++		buffer.out_address = address;
++		buffer.out_size = pcm->footprint;
++	} else {
++		/* The DSP also reads the padding beyond the reported frame size. */
++		memset(frame, 0, pcm->footprint);
++		pcm->ops->playback(pcm->cookie, frame, pcm->frame_size);
++		buffer.mask = Q6CVP_HOST_PCM_INPUT;
++		buffer.in_address = address;
++		buffer.in_size = pcm->frame_size;
++	}
++	dma_sync_single_range_for_device(pcm->dev, pcm->data_iova, offset,
++					 pcm->footprint, DMA_BIDIRECTIONAL);
++	buffer.point = point;
++	spin_lock_irqsave(&pcm->lock, flags);
++	if (!pcm->accepting || *epoch == U64_MAX) {
++		spin_unlock_irqrestore(&pcm->lock, flags);
++		return -ESHUTDOWN;
++	}
++	/* A lost transport result may still leave this buffer in use. */
++	*busy = true;
++	(*epoch)++;
++	spin_unlock_irqrestore(&pcm->lock, flags);
++	return q6cvp_host_pcm_push(pcm->cvp, &buffer);
++}
++
++static void pcm_work(struct work_struct *work)
++{
++	struct q6voice_pcm *pcm = container_of(work, struct q6voice_pcm, work);
++	struct pcm_event event;
++	unsigned long flags;
++	int ret;
++
++	for (;;) {
++		spin_lock_irqsave(&pcm->lock, flags);
++		if (!pcm->accepting || !pcm->count) {
++			spin_unlock_irqrestore(&pcm->lock, flags);
++			return;
++		}
++		event = pcm->events[pcm->head];
++		pcm->head = (pcm->head + 1) % PCM_EVENTS;
++		pcm->count--;
++		spin_unlock_irqrestore(&pcm->lock, flags);
++
++		device_lock(pcm->dev);
++		ret = pcm_mapping_valid(pcm) ? pcm_frame(pcm, &event) : -ENODEV;
++		device_unlock(pcm->dev);
++		if (ret) {
++			pcm_fault(pcm, ret);
++			return;
++		}
++	}
++}
++
++static void pcm_event(void *cookie, const struct apr_resp_pkt *packet)
++{
++	struct q6voice_pcm *pcm = cookie;
++	const struct q6cvp_host_pcm_notify *notify = packet->payload;
++	u32 point = le32_to_cpu(notify->point);
++	bool rx = point == Q6CVP_HOST_PCM_RX;
++	bool *returned = rx ? &pcm->rx_returned : &pcm->tx_returned;
++	bool busy = false;
++	u64 epoch = 0;
++	u64 address = pcm->dsp_address + (rx ? 0 : PCM_TX_OFFSET);
++	u32 completion = rx ? Q6CVP_HOST_PCM_OUTPUT : Q6CVP_HOST_PCM_INPUT;
++	unsigned long flags;
++	unsigned int tail;
++
++	spin_lock_irqsave(&pcm->lock, flags);
++	if (pcm->accepting) {
++		if ((point == Q6CVP_HOST_PCM_RX || point == Q6CVP_HOST_PCM_TX) &&
++		    (le32_to_cpu(notify->mask) & completion)) {
++			busy = rx ? pcm->rx_busy : pcm->tx_busy;
++			epoch = rx ? pcm->rx_epoch : pcm->tx_epoch;
++			if (!busy || *returned ||
++			    (rx ? le64_to_cpu(notify->out_address) :
++				  le64_to_cpu(notify->in_address)) != address) {
++				pcm->error = -EPROTO;
++				pcm->accepting = false;
++				goto unlock;
++			}
++		}
++		if (pcm->count == PCM_EVENTS) {
++			pcm->error = -ENOBUFS;
++			pcm->accepting = false;
++		} else {
++			tail = (pcm->head + pcm->count) % PCM_EVENTS;
++			memcpy(&pcm->events[tail].notify, notify, sizeof(*notify));
++			pcm->events[tail].epoch = epoch;
++			if (busy)
++				*returned = true;
++			pcm->count++;
++			queue_work(system_unbound_wq, &pcm->work);
++		}
++	}
++unlock:
++	spin_unlock_irqrestore(&pcm->lock, flags);
++}
++
++struct q6voice_pcm *q6voice_pcm_create(struct device *dev,
++				       struct q6voice_session *mvm,
++				       struct q6voice_session *cvp, u64 dsp_tag,
++				       unsigned int rate,
++				       const struct q6voice_pcm_ops *ops,
++				       void *cookie)
++{
++	struct pcm_memory_table *table;
++	struct q6voice_pcm *pcm;
++	int ret;
++
++	static_assert(sizeof(struct pcm_memory_table) == 24);
++	static_assert(sizeof(struct pcm_map_command) == APR_HDR_SIZE + 25);
++	if (!dev || !mvm || !cvp || !mvm->handle || !cvp->handle ||
++	    mvm->port != cvp->port || !ops || !ops->owner ||
++	    !ops->capture || !ops->playback ||
++	    (rate != 8000 && rate != 16000) || PAGE_SIZE != 4096 ||
++	    dma_get_cache_alignment() > PCM_ALIGNMENT || !dsp_tag ||
++	    (dsp_tag & GENMASK_ULL(31, 0)))
++		return ERR_PTR(-EINVAL);
++	if (!try_module_get(ops->owner))
++		return ERR_PTR(-ENODEV);
++	if (!try_module_get(THIS_MODULE)) {
++		module_put(ops->owner);
++		return ERR_PTR(-ENODEV);
++	}
++	pcm = kzalloc(sizeof(*pcm), GFP_KERNEL);
++	if (!pcm) {
++		ret = -ENOMEM;
++		goto put_modules;
++	}
++	pcm->dev = get_device(dev);
++	pcm->mvm = mvm;
++	pcm->cvp = cvp;
++	pcm->dsp_tag = dsp_tag;
++	pcm->rate = rate;
++	pcm->frame_size = rate * 2 / 50;
++	/* Match the stock output allowance, including a full extra cache line. */
++	pcm->footprint = ALIGN(pcm->frame_size + 1, PCM_ALIGNMENT);
++	pcm->owner = ops->owner;
++	pcm->ops = ops;
++	pcm->cookie = cookie;
++	spin_lock_init(&pcm->lock);
++	INIT_WORK(&pcm->work, pcm_work);
++	pcm->notifier.notifier_call = pcm_reset;
++	pcm->ssr_cookie = qcom_register_ssr_notifier("adsp", &pcm->notifier);
++	if (IS_ERR(pcm->ssr_cookie)) {
++		ret = PTR_ERR(pcm->ssr_cookie);
++		goto put_device;
++	}
++	device_lock(dev);
++	pcm->domain = iommu_get_domain_for_dev(dev);
++	if (!dev->driver || !pcm->domain || pcm->domain->type != IOMMU_DOMAIN_DMA) {
++		ret = -ENODEV;
++		goto unlock;
++	}
++	pcm->table_page = alloc_page(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO);
++	pcm->data_page = alloc_page(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO);
++	if (!pcm->table_page || !pcm->data_page) {
++		ret = -ENOMEM;
++		goto free_pages;
++	}
++	pcm->data_iova = dma_map_page(dev, pcm->data_page, 0, PAGE_SIZE,
++				      DMA_BIDIRECTIONAL);
++	if (dma_mapping_error(dev, pcm->data_iova)) {
++		ret = -EIO;
++		goto free_pages;
++	}
++	pcm->dsp_address = pcm->data_iova | dsp_tag;
++	table = page_address(pcm->table_page);
++	table->address = cpu_to_le64(pcm->dsp_address);
++	table->size = cpu_to_le32(PAGE_SIZE);
++	pcm->table_iova = dma_map_page(dev, pcm->table_page, 0, PAGE_SIZE,
++				       DMA_BIDIRECTIONAL);
++	if (dma_mapping_error(dev, pcm->table_iova)) {
++		ret = -EIO;
++		goto unmap_data;
++	}
++	if (!pcm_mapping_valid(pcm)) {
++		ret = -ERANGE;
++		goto unmap_table;
++	}
++	device_unlock(dev);
++	return pcm;
++
++unmap_table:
++	dma_unmap_page(dev, pcm->table_iova, PAGE_SIZE, DMA_BIDIRECTIONAL);
++unmap_data:
++	dma_unmap_page(dev, pcm->data_iova, PAGE_SIZE, DMA_BIDIRECTIONAL);
++free_pages:
++	if (pcm->data_page)
++		__free_page(pcm->data_page);
++	if (pcm->table_page)
++		__free_page(pcm->table_page);
++unlock:
++	device_unlock(dev);
++	qcom_unregister_ssr_notifier(pcm->ssr_cookie, &pcm->notifier);
++put_device:
++	put_device(pcm->dev);
++	kfree(pcm);
++put_modules:
++	module_put(THIS_MODULE);
++	module_put(ops->owner);
++	return ERR_PTR(ret);
++}
++EXPORT_SYMBOL_GPL(q6voice_pcm_create);
++
++int q6voice_pcm_start(struct q6voice_pcm *pcm)
++{
++	struct pcm_map_command map = {};
++	struct q6cvp_host_pcm_tap taps[] = {
++		{ .point = Q6CVP_HOST_PCM_RX, .direction = Q6CVP_HOST_PCM_OUT },
++		{ .point = Q6CVP_HOST_PCM_TX, .direction = Q6CVP_HOST_PCM_IN },
++	};
++	unsigned long flags;
++	int ret;
++
++	if (!pcm || pcm->map_published || !pcm->ops)
++		return -EINVAL;
++	if (READ_ONCE(pcm->invalidated))
++		return -ESHUTDOWN;
++	ret = q6voice_session_set_event(pcm->cvp, Q6CVP_HOST_PCM_NOTIFY,
++					sizeof(pcm->events[0].notify), pcm_event, pcm);
++	if (ret)
++		return ret;
++	pcm->listener = true;
++	device_lock(pcm->dev);
++	if (READ_ONCE(pcm->invalidated)) {
++		ret = -ESHUTDOWN;
++		goto unlock;
++	}
++	if (!pcm_mapping_valid(pcm)) {
++		ret = -ENODEV;
++		goto unlock;
++	}
++	map.hdr.pkt_size = sizeof(map);
++	map.hdr.opcode = CVD_MAP_PHYSICAL;
++	map.address = cpu_to_le64(pcm->table_iova | pcm->dsp_tag);
++	map.table_size = cpu_to_le32(sizeof(struct pcm_memory_table));
++	map.cached = 1;
++	map.cache_line_size = cpu_to_le16(PCM_ALIGNMENT);
++	map.access = cpu_to_le32(3);
++	map.page_size = cpu_to_le32(PAGE_SIZE);
++	map.min_width = 8;
++	map.max_width = 64;
++	pcm->map_published = true;
++	ret = q6voice_common_send_response(pcm->mvm, &map.hdr, CVD_MAP_RESPONSE,
++					   0, &pcm->memory_handle);
++	if (!ret && !pcm->memory_handle)
++		ret = -EPROTO;
++unlock:
++	device_unlock(pcm->dev);
++	if (ret)
++		return ret;
++	spin_lock_irqsave(&pcm->lock, flags);
++	if (pcm->invalidated) {
++		spin_unlock_irqrestore(&pcm->lock, flags);
++		return -ESHUTDOWN;
++	}
++	pcm->accepting = true;
++	spin_unlock_irqrestore(&pcm->lock, flags);
++	taps[0].rate = pcm->rate;
++	taps[1].rate = pcm->rate;
++	pcm->start_published = true;
++	ret = q6cvp_host_pcm_start(pcm->cvp, pcm->memory_handle, taps, ARRAY_SIZE(taps));
++	if (ret)
++		pcm_fault(pcm, ret);
++	return ret ?: q6voice_pcm_error(pcm);
++}
++EXPORT_SYMBOL_GPL(q6voice_pcm_start);
++
++int q6voice_pcm_destroy(struct q6voice_pcm *pcm)
++{
++	struct {
++		struct apr_hdr hdr;
++		__le32 handle;
++	} __packed unmap = {};
++	unsigned long flags;
++	int ret = 0;
++
++	if (!pcm)
++		return -EINVAL;
++	spin_lock_irqsave(&pcm->lock, flags);
++	pcm->accepting = false;
++	spin_unlock_irqrestore(&pcm->lock, flags);
++	if (pcm->listener) {
++		ret = q6voice_session_clear_event(pcm->cvp, pcm_event, pcm);
++		if (!ret || ret == -ENOENT)
++			pcm->listener = false;
++	}
++	cancel_work_sync(&pcm->work);
++	pcm->ops = NULL;
++	pcm->cookie = NULL;
++	if (ret && ret != -ENOENT)
++		return ret;
++	ret = 0;
++	device_lock(pcm->dev);
++	if (!pcm_mapping_valid(pcm) ||
++	    (pcm->map_published && READ_ONCE(pcm->invalidated))) {
++		ret = -ESHUTDOWN;
++		goto unlock;
++	}
++	if (pcm->start_published) {
++		ret = q6cvp_host_pcm_stop(pcm->cvp);
++		if (ret || READ_ONCE(pcm->invalidated)) {
++			ret = ret ?: -ESHUTDOWN;
++			goto unlock;
++		}
++		pcm->start_published = false;
++	}
++	if (pcm->map_published) {
++		if (!pcm->memory_handle) {
++			ret = -EIO;
++			goto unlock;
++		}
++		unmap.hdr.pkt_size = sizeof(unmap);
++		unmap.hdr.opcode = CVD_UNMAP;
++		unmap.handle = cpu_to_le32(pcm->memory_handle);
++		ret = q6voice_common_send(pcm->mvm, &unmap.hdr);
++		if (ret || READ_ONCE(pcm->invalidated)) {
++			ret = ret ?: -ESHUTDOWN;
++			goto unlock;
++		}
++		pcm->map_published = false;
++	}
++	dma_unmap_page(pcm->dev, pcm->table_iova, PAGE_SIZE, DMA_BIDIRECTIONAL);
++	dma_unmap_page(pcm->dev, pcm->data_iova, PAGE_SIZE, DMA_BIDIRECTIONAL);
++	memzero_explicit(page_address(pcm->data_page), PAGE_SIZE);
++	__free_page(pcm->table_page);
++	__free_page(pcm->data_page);
++unlock:
++	device_unlock(pcm->dev);
++	if (ret)
++		return ret;
++	qcom_unregister_ssr_notifier(pcm->ssr_cookie, &pcm->notifier);
++	put_device(pcm->dev);
++	module_put(pcm->owner);
++	kfree(pcm);
++	module_put(THIS_MODULE);
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6voice_pcm_destroy);
++
++int q6voice_pcm_error(struct q6voice_pcm *pcm)
++{
++	return pcm ? READ_ONCE(pcm->error) : -EINVAL;
++}
++EXPORT_SYMBOL_GPL(q6voice_pcm_error);
++
++MODULE_DESCRIPTION("QDSP6 voice host PCM DMA owner");
++MODULE_LICENSE("GPL");
+diff --git a/sound/soc/qcom/qdsp6/q6voice-pcm.h b/sound/soc/qcom/qdsp6/q6voice-pcm.h
+new file mode 100644
+index 0000000..3a1d6af
+--- /dev/null
++++ b/sound/soc/qcom/qdsp6/q6voice-pcm.h
+@@ -0,0 +1,46 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _Q6VOICE_PCM_H
++#define _Q6VOICE_PCM_H
++
++#include <linux/types.h>
++
++struct device;
++struct module;
++struct q6voice_session;
++struct q6voice_pcm;
++
++/*
++ * Callbacks run in workqueue context with a borrowed mono S16 frame. Capture
++ * must copy it before returning. Playback receives a zero-filled frame; leave
++ * it unchanged on underrun. Neither callback may start or destroy the owner.
++ */
++struct q6voice_pcm_ops {
++	struct module *owner;
++	void (*capture)(void *cookie, const void *frame, size_t bytes);
++	void (*playback)(void *cookie, void *frame, size_t bytes);
++};
++
++/*
++ * The caller must supply the qualified audio DMA device and DSP address tag,
++ * and retain both sessions until destroy succeeds. This API does not start a
++ * voice session or choose a hardware route. It owns RX capture and TX playback
++ * at 8/16 kHz in 20 ms frames; the endpoint must restrict access to active calls.
++ * Serialize create/start/destroy in process context. Create does not publish
++ * memory to firmware. A failed start still requires destroy.
++ *
++ * Destroy removes the event listener and drains callbacks even on failure.
++ * On failure the object, DMA pages, device and modules remain pinned: retain
++ * the object and sessions until an acknowledged retry or a system reboot.
++ * A DSP reset alone never authorizes releasing an uncertain mapping.
++ */
++struct q6voice_pcm *q6voice_pcm_create(struct device *dev,
++				       struct q6voice_session *mvm,
++				       struct q6voice_session *cvp, u64 dsp_tag,
++				       unsigned int rate,
++				       const struct q6voice_pcm_ops *ops,
++				       void *cookie);
++int q6voice_pcm_start(struct q6voice_pcm *pcm);
++int q6voice_pcm_destroy(struct q6voice_pcm *pcm);
++int q6voice_pcm_error(struct q6voice_pcm *pcm);
++
++#endif
