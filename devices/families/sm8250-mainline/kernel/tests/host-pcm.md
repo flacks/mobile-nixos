@@ -1,8 +1,10 @@
 # CVP host PCM development
 
-Patches 0090–0092 provide event dispatch, stock PCM packets and a DMA buffer
-owner. They are not selected in `kernel/default.nix` yet. There is no
-ALSA/PipeWire endpoint or qualified Bluetooth modem speech.
+Patches 0090–0094 provide event dispatch, stock PCM packets, a DMA buffer owner,
+active-session client attachment and TX completion reporting. They are not selected in
+`kernel/default.nix` yet. An experimental out-of-tree ALSA endpoint is developed
+in the phone configuration repository; PipeWire policy and live Bluetooth modem
+speech remain unfinished.
 
 The wire reference is the [pinned OnePlus SM8250 GPL audio
 driver](https://github.com/OnePlusOSS/android_vendor_qcom_opensource_audio_kernel_sm8250/tree/a66ddbf7203bd7d88f17472175db72b70b19cd2f).
@@ -16,10 +18,11 @@ Run from the Mobile NixOS repository:
 python3 -B devices/families/sm8250-mainline/kernel/tests/q6voice-event-test.py
 python3 -B devices/families/sm8250-mainline/kernel/tests/q6cvp-host-pcm-test.py
 python3 -B devices/families/sm8250-mainline/kernel/tests/q6voice-pcm-test.py
+python3 -B devices/families/sm8250-mainline/kernel/tests/q6voice-client-test.py
 python3 -B devices/families/sm8250-mainline/kernel/tests/q6cvp-media-test.py
 ```
 
-The first three tests also accept `--source /path/to/patched/kernel` and
+The first four tests also accept `--source /path/to/patched/kernel` and
 `--work-dir /path/to/writable/build`. Their default temporary workspace is
 `/dev/shm`; a Nix build must pass its own build directory for linker purity.
 The compiler comes from `CC`, or `cc` if unset.
@@ -57,8 +60,25 @@ detaches callbacks even if a firmware command fails. Published mappings remain
 pinned until acknowledged PCM stop and CVD unmap. Reset, unknown map handles or
 changed IOMMU ownership require quarantine. Retrying destroy after a lost stop
 or unmap acknowledgement is supported; restarting a detached owner is not.
-The future endpoint must turn these errors into a stopped stream and preserve
-the quarantined owner/session lifetime.
+The experimental endpoint turns owner faults into stopped ALSA streams and
+preserves the quarantined owner/session lifetime.
+
+Patch 0093 lends configured MVM/CVP sessions to a client only after voice
+startup. It pins the client module and drains it before MVM stop or calibration
+and session release. A failed start with a cookie also receives stop; callbacks
+must drain even when releasing DSP resources fails. Failed release quarantines
+the client and all sessions. Calls without a registered client keep the
+existing path. Nine actual-C cases exercise registration, ordering, module
+ownership, failed startup/teardown, calibration coexistence and the absent
+client. Real callback threads must finish before mocked MVM shutdown.
+
+Patch 0094 reports a previously submitted TX buffer only when its valid INPUT
+return arrives. Filling the next frame is not playback completion. The ALSA
+endpoint keeps queued and completed offsets separate, allowing a short final
+tail to drain without racing its submission against close. A combined test in
+the endpoint package executes both actual implementations: the DSP consumes the
+tail, completion wakes an immediate close, and cancellation prevents the next
+push while releasing resources after work drains.
 
 Native verification must use the exact kernel configuration, full
 `Module.symvers`, ARM64 toolchain and persistent ccache. Compile the common
@@ -69,8 +89,8 @@ shared modules live. Integration requires a complete kernel/image and reboot.
 
 Before a hardware trial, implement and check these remaining contracts:
 
-- Connect the buffer owner to the real voice-session lifecycle and an ALSA
-  endpoint, including quarantine propagation into session/module ownership.
+- Select the client/owner patches in a complete kernel and image, and integrate
+  the experimental ALSA endpoint with paired PipeWire call policy.
 - Qualify the live DMA device, address tag, notification pacing and reset
   handling. Host mocks and native compilation do not prove DSP acceptance.
 - Confirm TX replacement versus mixing and RX placement relative to volume

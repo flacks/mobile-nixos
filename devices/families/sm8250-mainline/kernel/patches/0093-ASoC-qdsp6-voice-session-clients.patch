@@ -1,0 +1,241 @@
+From 71f6c29b6aa259ab6bee4ab7fca4d540b2cb9a80 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 4 Oct 2026 21:56:07 -0400
+Subject: [PATCH] ASoC: qdsp6: attach PCM clients to active voice sessions
+
+Let a client borrow the configured MVM and CVP sessions after voice
+startup. Drain the client before stopping MVM, including failed starts
+with a published cookie. Retain sessions and the client module when
+DSP-visible resources cannot be acknowledged as released. Keep the
+existing voice path unchanged when no client is registered.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6voice.c | 127 ++++++++++++++++++++++++++++++---
+ sound/soc/qcom/qdsp6/q6voice.h |  23 ++++++
+ 2 files changed, 142 insertions(+), 8 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index 5a4b038..b5882fa 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -23,6 +23,8 @@ struct q6voice_path_runtime {
+ 	bool quarantined;
+ 	const struct q6voice_calibration_ops *calibration;
+ 	void *calibration_cookie;
++	const struct q6voice_client_ops *client;
++	void *client_cookie;
+ };
+ 
+ struct q6voice_path {
+@@ -50,6 +52,102 @@ static struct {
+ 	unsigned int users;
+ } calibrations[Q6VOICE_PATH_COUNT];
+ 
++static DEFINE_MUTEX(client_lock);
++static struct {
++	const struct q6voice_client_ops *ops;
++	unsigned int users;
++} clients[Q6VOICE_PATH_COUNT];
++
++int q6voice_client_register(enum q6voice_path_type path,
++			    const struct q6voice_client_ops *ops)
++{
++	int ret = 0;
++
++	if ((unsigned int)path >= Q6VOICE_PATH_COUNT || !ops || !ops->owner ||
++	    !ops->start || !ops->stop)
++		return -EINVAL;
++	mutex_lock(&client_lock);
++	if (clients[path].ops)
++		ret = -EBUSY;
++	else
++		clients[path].ops = ops;
++	mutex_unlock(&client_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_client_register);
++
++int q6voice_client_unregister(enum q6voice_path_type path,
++			      const struct q6voice_client_ops *ops)
++{
++	int ret = 0;
++
++	if ((unsigned int)path >= Q6VOICE_PATH_COUNT || !ops)
++		return -EINVAL;
++	mutex_lock(&client_lock);
++	if (clients[path].ops != ops)
++		ret = -ENOENT;
++	else if (clients[path].users)
++		ret = -EBUSY;
++	else
++		clients[path].ops = NULL;
++	mutex_unlock(&client_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_client_unregister);
++
++static void q6voice_client_put(struct q6voice_path *p)
++{
++	const struct q6voice_client_ops *ops = p->runtime->client;
++
++	p->runtime->client = NULL;
++	p->runtime->client_cookie = NULL;
++	mutex_lock(&client_lock);
++	clients[p->type].users--;
++	mutex_unlock(&client_lock);
++	module_put(ops->owner);
++}
++
++static int q6voice_client_start(struct q6voice_path *p)
++{
++	struct q6voice_path_runtime *r = p->runtime;
++	const struct q6voice_client_ops *ops;
++	int ret = 0;
++
++	mutex_lock(&client_lock);
++	ops = clients[p->type].ops;
++	if (ops) {
++		if (!try_module_get(ops->owner)) {
++			ret = -ENODEV;
++		} else {
++			r->client = ops;
++			clients[p->type].users++;
++		}
++	}
++	mutex_unlock(&client_lock);
++	if (ret || !ops)
++		return ret;
++	ret = ops->start(p->v->dev, r->sessions[Q6VOICE_SERVICE_MVM],
++			 r->sessions[Q6VOICE_SERVICE_CVP], &r->client_cookie);
++	if (ret && !r->client_cookie)
++		q6voice_client_put(p);
++	return ret;
++}
++
++static int q6voice_client_stop(struct q6voice_path *p)
++{
++	struct q6voice_path_runtime *r = p->runtime;
++	int ret;
++
++	if (!r->client)
++		return 0;
++	ret = r->client->stop(r->client_cookie);
++	if (ret)
++		r->quarantined = true;
++	else
++		q6voice_client_put(p);
++	return ret;
++}
++
+ int q6voice_calibration_register(enum q6voice_path_type path,
+ 				 const struct q6voice_calibration_ops *ops)
+ {
+@@ -135,9 +233,9 @@ static int q6voice_calibration_prepare(struct q6voice_path *p)
+ }
+ 
+ /* A missing stop acknowledgment must not release DSP-accessible memory. */
+-static void q6voice_calibration_quarantine(struct q6voice_path *p, int error)
++static void q6voice_path_quarantine(struct q6voice_path *p, int error)
+ {
+-	if (error && p->runtime->calibration)
++	if (error && (p->runtime->calibration || p->runtime->client))
+ 		p->runtime->quarantined = true;
+ }
+ 
+@@ -264,14 +362,21 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 	}
+ 
+ 	p->runtime->active = true;
++	ret = q6voice_client_start(p);
++	if (ret) {
++		p->runtime->active = false;
++		/* Even a failed start may have published buffers or callbacks. */
++		q6voice_client_stop(p);
++		goto start_err;
++	}
+ 	return 0;
+ 
+ start_err:
+-	q6voice_calibration_quarantine(p, q6mvm_start(mvm, false));
++	q6voice_path_quarantine(p, q6mvm_start(mvm, false));
+ attach_err:
+-	q6voice_calibration_quarantine(p, q6mvm_attach(mvm, cvp, false));
++	q6voice_path_quarantine(p, q6mvm_attach(mvm, cvp, false));
+ cvp_err:
+-	q6voice_calibration_quarantine(p, q6cvp_enable(cvp, false));
++	q6voice_path_quarantine(p, q6cvp_enable(cvp, false));
+ 	return ret;
+ }
+ 
+@@ -326,19 +431,22 @@ static void q6voice_path_stop(struct q6voice_path *p)
+ 	int ret;
+ 
+ 	dev_dbg(dev, "stop path %d\n", p->type);
++	ret = q6voice_client_stop(p);
++	if (ret)
++		dev_err(dev, "failed to release voice client: %d\n", ret);
+ 
+ 	ret = q6mvm_start(mvm, false);
+-	q6voice_calibration_quarantine(p, ret);
++	q6voice_path_quarantine(p, ret);
+ 	if (ret)
+ 		dev_err(dev, "failed to stop voice: %d\n", ret);
+ 
+ 	ret = q6mvm_attach(mvm, cvp, false);
+-	q6voice_calibration_quarantine(p, ret);
++	q6voice_path_quarantine(p, ret);
+ 	if (ret)
+ 		dev_err(dev, "failed to detach cvp from mvm: %d\n", ret);
+ 
+ 	ret = q6cvp_enable(cvp, false);
+-	q6voice_calibration_quarantine(p, ret);
++	q6voice_path_quarantine(p, ret);
+ 	if (ret)
+ 		dev_err(dev, "failed to disable cvp: %d\n", ret);
+ }
+@@ -351,6 +459,9 @@ static int q6voice_path_destroy(struct q6voice_path *p)
+ 
+ 	if (runtime->quarantined)
+ 		return -EIO;
++	ret = q6voice_client_stop(p);
++	if (ret)
++		return ret;
+ 	if (runtime->calibration) {
+ 		ret = runtime->calibration->release(runtime->calibration_cookie);
+ 		if (ret) {
+diff --git a/sound/soc/qcom/qdsp6/q6voice.h b/sound/soc/qcom/qdsp6/q6voice.h
+index 3c890f5..a8b3a15 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.h
++++ b/sound/soc/qcom/qdsp6/q6voice.h
+@@ -62,4 +62,27 @@ int q6voice_calibration_register(enum q6voice_path_type path,
+ int q6voice_calibration_unregister(enum q6voice_path_type path,
+ 				   const struct q6voice_calibration_ops *ops);
+ 
++/*
++ * A client borrows configured sessions only while the voice path is active.
++ * start() runs after MVM start. stop() runs before stopping MVM or releasing
++ * calibration and sessions. Both run in process context under the path lock;
++ * they must not call back into q6voice path operations.
++ * The core pins the client module before start. A failed start with a non-NULL
++ * cookie is followed by stop. Any stop failure quarantines the client and all
++ * sessions. stop must drain callbacks even on failure; success also requires
++ * acknowledged release of DSP-visible resources. An absent client leaves the
++ * existing voice path intact.
++ */
++struct q6voice_client_ops {
++	struct module *owner;
++	int (*start)(struct device *dev, struct q6voice_session *mvm,
++		     struct q6voice_session *cvp, void **cookie);
++	int (*stop)(void *cookie);
++};
++
++int q6voice_client_register(enum q6voice_path_type path,
++			    const struct q6voice_client_ops *ops);
++int q6voice_client_unregister(enum q6voice_path_type path,
++			      const struct q6voice_client_ops *ops);
++
+ #endif /* _Q6_VOICE_H */
+-- 
+2.55.0
+

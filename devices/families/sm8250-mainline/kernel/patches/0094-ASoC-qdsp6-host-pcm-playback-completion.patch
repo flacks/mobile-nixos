@@ -1,0 +1,46 @@
+From a5ca0eda292b8793b8637276eefd613118339089 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 4 Oct 2026 22:13:06 -0400
+Subject: [PATCH] ASoC: qdsp6: report returned host PCM playback buffers
+
+Notify the endpoint when the DSP returns a previously submitted TX
+buffer. Filling its next buffer does not mean the DSP has consumed it.
+The endpoint can now advance ALSA playback progress on completion,
+allowing drain followed by immediate close without dropping queued data.
+Keep the completion callback optional for existing owner clients.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6voice-pcm.c | 2 ++
+ sound/soc/qcom/qdsp6/q6voice-pcm.h | 2 ++
+ 2 files changed, 4 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6voice-pcm.c b/sound/soc/qcom/qdsp6/q6voice-pcm.c
+index 7b311f6..2393aa8 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-pcm.c
++++ b/sound/soc/qcom/qdsp6/q6voice-pcm.c
+@@ -183,6 +183,8 @@ static int pcm_frame(struct q6voice_pcm *pcm,
+ 		buffer.out_address = address;
+ 		buffer.out_size = pcm->footprint;
+ 	} else {
++		if ((mask & completion) && pcm->ops->playback_done)
++			pcm->ops->playback_done(pcm->cookie, pcm->frame_size);
+ 		/* The DSP also reads the padding beyond the reported frame size. */
+ 		memset(frame, 0, pcm->footprint);
+ 		pcm->ops->playback(pcm->cookie, frame, pcm->frame_size);
+diff --git a/sound/soc/qcom/qdsp6/q6voice-pcm.h b/sound/soc/qcom/qdsp6/q6voice-pcm.h
+index 3a1d6af..872f492 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-pcm.h
++++ b/sound/soc/qcom/qdsp6/q6voice-pcm.h
+@@ -18,6 +18,8 @@ struct q6voice_pcm_ops {
+ 	struct module *owner;
+ 	void (*capture)(void *cookie, const void *frame, size_t bytes);
+ 	void (*playback)(void *cookie, void *frame, size_t bytes);
++	/* Optional: the previously submitted TX frame has returned from the DSP. */
++	void (*playback_done)(void *cookie, size_t bytes);
+ };
+ 
+ /*
+-- 
+2.55.0
+
