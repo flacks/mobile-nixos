@@ -1,0 +1,241 @@
+From 0e901014e19a9761e64bd3c8e3ffd4aad1975be5 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 4 Oct 2026 20:49:34 -0400
+Subject: [PATCH] ASoC: qdsp6: add CVP host PCM packet helpers
+
+Build the stock v2 start, stop and asynchronous push packets with explicit
+little-endian fields. Restrict the initial interface to two distinct RX/TX
+taps and mono S16 audio with 20 ms frames at 8 or 16 kHz.
+Validate buffer masks, DSP cache alignment and frame sizes before
+submission.
+
+The buffer owner remains responsible for DMA mapping bounds,
+synchronization and retention until acknowledged stop and unmap. Export
+the exact notification payload layout without treating notifications as
+command replies.
+
+Link: https://github.com/OnePlusOSS/android_vendor_qcom_opensource_audio_kernel_sm8250/blob/a66ddbf7203bd7d88f17472175db72b70b19cd2f/include/dsp/q6voice.h
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6cvp.c | 131 +++++++++++++++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6cvp.h |  58 ++++++++++++++++
+ 2 files changed, 189 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.c b/sound/soc/qcom/qdsp6/q6cvp.c
+index 9ec7dec..b0af689 100644
+--- a/sound/soc/qcom/qdsp6/q6cvp.c
++++ b/sound/soc/qcom/qdsp6/q6cvp.c
+@@ -36,6 +36,13 @@
+ 
+ #define VSS_ICOMMON_CMD_SET_PARAM_V2			0x0001133D
+ 
++#define VSS_IVPCM_CMD_START_V2				0x00011339
++#define VSS_IVPCM_CMD_STOP				0x0001100b
++#define VSS_IVPCM_EVT_PUSH_BUFFER_V2			0x0001133a
++
++#define Q6CVP_HOST_PCM_ALIGNMENT	128
++#define Q6CVP_HOST_PCM_MAX_SIZE	4096
++
+ #define VSS_MODULE_CVD_GENERIC				0x0001316E
+ 
+ #define VSS_PARAM_VOCPROC_RX_CHANNEL_INFO		0x0001328F
+@@ -306,6 +313,130 @@ int q6cvp_enable(struct q6voice_session *cvp, bool state)
+ }
+ EXPORT_SYMBOL_GPL(q6cvp_enable);
+ 
++struct q6cvp_host_pcm_start_cmd {
++	struct apr_hdr hdr;
++	__le32 memory_handle;
++	__le32 count;
++	struct {
++		__le32 point;
++		__le16 direction;
++		__le16 rate;
++		__le16 duration;
++	} __packed taps[2];
++} __packed;
++
++struct q6cvp_host_pcm_push_cmd {
++	struct apr_hdr hdr;
++	__le32 point;
++	__le32 mask;
++	__le64 out_address;
++	__le16 out_size;
++	__le64 in_address;
++	__le16 in_size;
++	__le16 rate;
++	__le16 in_channels;
++} __packed;
++
++static_assert(sizeof(struct q6cvp_host_pcm_start_cmd) == APR_HDR_SIZE + 28);
++static_assert(sizeof(struct q6cvp_host_pcm_push_cmd) == APR_HDR_SIZE + 32);
++static_assert(sizeof(struct q6cvp_host_pcm_notify) == 32);
++
++static bool q6cvp_host_pcm_valid_point(u32 point)
++{
++	return point == Q6CVP_HOST_PCM_TX || point == Q6CVP_HOST_PCM_RX;
++}
++
++static bool q6cvp_host_pcm_valid_rate(u16 rate)
++{
++	return rate == 8000 || rate == 16000;
++}
++
++int q6cvp_host_pcm_start(struct q6voice_session *cvp, u32 memory_handle,
++			 const struct q6cvp_host_pcm_tap *taps, unsigned int count)
++{
++	struct q6cvp_host_pcm_start_cmd cmd = {};
++	unsigned int i;
++
++	if (!cvp || !memory_handle || !taps || !count || count > 2)
++		return -EINVAL;
++	for (i = 0; i < count; i++) {
++		if (!q6cvp_host_pcm_valid_point(taps[i].point) ||
++		    taps[i].direction > Q6CVP_HOST_PCM_OUT_IN ||
++		    !q6cvp_host_pcm_valid_rate(taps[i].rate))
++			return -EINVAL;
++		if (i && taps[i].point == taps[0].point)
++			return -EINVAL;
++		cmd.taps[i].point = cpu_to_le32(taps[i].point);
++		cmd.taps[i].direction = cpu_to_le16(taps[i].direction);
++		cmd.taps[i].rate = cpu_to_le16(taps[i].rate);
++	}
++
++	cmd.hdr.opcode = VSS_IVPCM_CMD_START_V2;
++	cmd.hdr.pkt_size = APR_HDR_SIZE + 8 + count * sizeof(cmd.taps[0]);
++	cmd.memory_handle = cpu_to_le32(memory_handle);
++	cmd.count = cpu_to_le32(count);
++	return q6voice_common_send(cvp, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvp_host_pcm_start);
++
++int q6cvp_host_pcm_stop(struct q6voice_session *cvp)
++{
++	struct apr_pkt cmd = {};
++
++	if (!cvp)
++		return -EINVAL;
++	cmd.hdr.opcode = VSS_IVPCM_CMD_STOP;
++	cmd.hdr.pkt_size = APR_HDR_SIZE;
++	return q6voice_common_send(cvp, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvp_host_pcm_stop);
++
++int q6cvp_host_pcm_push(struct q6voice_session *cvp,
++			const struct q6cvp_host_pcm_buffer *buffer)
++{
++	struct q6cvp_host_pcm_push_cmd cmd = {};
++	unsigned int frame_size;
++
++	if (!cvp || !buffer || !q6cvp_host_pcm_valid_point(buffer->point) ||
++	    !q6cvp_host_pcm_valid_rate(buffer->rate) ||
++	    !buffer->mask ||
++	    (buffer->mask & ~(Q6CVP_HOST_PCM_INPUT | Q6CVP_HOST_PCM_OUTPUT)))
++		return -EINVAL;
++	/* One 20 ms frame of mono S16 PCM. */
++	frame_size = buffer->rate * 2 / 50;
++	if (buffer->mask & Q6CVP_HOST_PCM_OUTPUT) {
++		if (!buffer->out_address ||
++		    !IS_ALIGNED(buffer->out_address, Q6CVP_HOST_PCM_ALIGNMENT) ||
++		    buffer->out_size < ALIGN(frame_size, Q6CVP_HOST_PCM_ALIGNMENT) ||
++		    buffer->out_size > Q6CVP_HOST_PCM_MAX_SIZE ||
++		    !IS_ALIGNED(buffer->out_size, Q6CVP_HOST_PCM_ALIGNMENT))
++			return -EINVAL;
++	} else if (buffer->out_address || buffer->out_size) {
++		return -EINVAL;
++	}
++	if (buffer->mask & Q6CVP_HOST_PCM_INPUT) {
++		if (!buffer->in_address ||
++		    !IS_ALIGNED(buffer->in_address, Q6CVP_HOST_PCM_ALIGNMENT) ||
++		    buffer->in_size != frame_size)
++			return -EINVAL;
++	} else if (buffer->in_address || buffer->in_size) {
++		return -EINVAL;
++	}
++
++	cmd.hdr.opcode = VSS_IVPCM_EVT_PUSH_BUFFER_V2;
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.point = cpu_to_le32(buffer->point);
++	cmd.mask = cpu_to_le32(buffer->mask);
++	cmd.out_address = cpu_to_le64(buffer->out_address);
++	cmd.out_size = cpu_to_le16(buffer->out_size);
++	cmd.in_address = cpu_to_le64(buffer->in_address);
++	cmd.in_size = cpu_to_le16(buffer->in_size);
++	cmd.rate = cpu_to_le16(buffer->rate);
++	cmd.in_channels = cpu_to_le16(1);
++	return q6voice_common_send_event(cvp, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvp_host_pcm_push);
++
+ static int q6cvp_probe(struct apr_device *adev)
+ {
+ 	return q6voice_common_probe(adev, Q6VOICE_SERVICE_CVP);
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.h b/sound/soc/qcom/qdsp6/q6cvp.h
+index 8aaf8b4..98eea48 100644
+--- a/sound/soc/qcom/qdsp6/q6cvp.h
++++ b/sound/soc/qcom/qdsp6/q6cvp.h
+@@ -17,4 +17,62 @@ int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx
+ int q6cvp_topology_commit(struct q6voice_session *cvp);
+ int q6cvp_enable(struct q6voice_session *cvp, bool enable);
+ 
++#define Q6CVP_HOST_PCM_TX		0x00011289
++#define Q6CVP_HOST_PCM_RX		0x0001128a
++#define Q6CVP_HOST_PCM_NOTIFY	0x0001133b
++
++#define Q6CVP_HOST_PCM_OUTPUT	1
++#define Q6CVP_HOST_PCM_INPUT	2
++#define Q6CVP_HOST_PCM_TICK	4
++#define Q6CVP_HOST_PCM_OUT_ERROR	8
++#define Q6CVP_HOST_PCM_IN_ERROR	16
++
++enum q6cvp_host_pcm_direction {
++	Q6CVP_HOST_PCM_OUT,
++	Q6CVP_HOST_PCM_IN,
++	Q6CVP_HOST_PCM_OUT_IN,
++};
++
++struct q6cvp_host_pcm_tap {
++	u32 point;
++	u16 direction;
++	u16 rate;
++};
++
++struct q6cvp_host_pcm_buffer {
++	u32 point;
++	u32 mask;
++	u64 out_address;
++	u64 in_address;
++	u16 out_size;
++	u16 in_size;
++	u16 rate;
++};
++
++/* Borrowed event payload; copy before deferring work and convert from LE. */
++struct q6cvp_host_pcm_notify {
++	__le32 point;
++	__le32 mask;
++	__le64 out_address;
++	__le64 in_address;
++	__le16 out_size;
++	__le16 requested_size;
++	__le16 rate;
++	__le16 out_channels;
++} __packed;
++
++/*
++ * The owner must map and retain every buffer through acknowledged stop/unmap.
++ * It must also check addresses against that mapping and synchronize DMA access.
++ * Input DMA reads round up to 128 bytes: own, initialize and synchronize the
++ * padding too (at least 384 bytes for a reported 320-byte, 8 kHz input frame).
++ * An error or timeout does not establish that the DSP has released its buffers.
++ * These helpers submit mono S16 PCM with 20 ms frames at 8 or 16 kHz.
++ */
++int q6cvp_host_pcm_start(struct q6voice_session *cvp, u32 memory_handle,
++			 const struct q6cvp_host_pcm_tap *taps, unsigned int count);
++int q6cvp_host_pcm_stop(struct q6voice_session *cvp);
++int q6cvp_host_pcm_push(struct q6voice_session *cvp,
++			const struct q6cvp_host_pcm_buffer *buffer);
++
+ #endif /* _Q6_CVP_H */
+-- 
+2.55.0

@@ -1,0 +1,285 @@
+From ff1cfbb8725c19dad949687597b344f31f35a42e Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 4 Oct 2026 20:22:39 -0400
+Subject: [PATCH] ASoC: qdsp6: separate session events from voice command
+ replies
+
+Host PCM exchanges buffers through asynchronous CVP notifications and
+push events. Dispatch only one registered event opcode with its exact
+payload size and session handle, without completing a pending command.
+Serialize listener removal with callbacks and clear it before session
+destruction.
+
+Provide non-waiting transport submission with distinct tokens and
+unchanged command response identity. Reject event/response opcode
+collisions and retain service-removal and token-exhaustion guards.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6voice-common.c | 139 ++++++++++++++++++++++++--
+ sound/soc/qcom/qdsp6/q6voice-common.h |  22 ++++
+ 2 files changed, 154 insertions(+), 7 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.c b/sound/soc/qcom/qdsp6/q6voice-common.c
+index 0eda0a0..3702cf7 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-common.c
++++ b/sound/soc/qcom/qdsp6/q6voice-common.c
+@@ -16,8 +16,10 @@
+ struct q6voice_service {
+ 	struct apr_device *adev;
+ 	struct kref refcount;
+-	/* Serialize commands against service removal. */
++	/* Serialize waited-for command transactions. */
+ 	struct mutex command_lock;
++	/* Protect packet submission, token allocation and service removal. */
++	struct mutex send_lock;
+ 	bool dead;
+ 	u32 next_token;
+ 	enum q6voice_service_type type;
+@@ -57,6 +59,7 @@ int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type
+ 	get_device(dev);
+ 	kref_init(&svc->refcount);
+ 	mutex_init(&svc->command_lock);
++	mutex_init(&svc->send_lock);
+ 	svc->adev = adev;
+ 	svc->type = type;
+ 	spin_lock_init(&svc->lock);
+@@ -89,8 +92,11 @@ void q6voice_common_remove(struct apr_device *adev)
+ 	dev_set_drvdata(&adev->dev, NULL);
+ 	spin_unlock_irqrestore(&q6voice_services_lock, flags);
+ 
+-	mutex_lock(&svc->command_lock);
++	mutex_lock(&svc->send_lock);
+ 	svc->dead = true;
++	mutex_unlock(&svc->send_lock);
++	/* Drain an earlier command after closing the transport to new sends. */
++	mutex_lock(&svc->command_lock);
+ 	mutex_unlock(&svc->command_lock);
+ 	kref_put(&svc->refcount, q6voice_service_free);
+ }
+@@ -120,6 +126,14 @@ void q6voice_session_release(struct q6voice_session *s)
+ 	struct q6voice_service *svc = s->svc;
+ 	unsigned long flags;
+ 
++	/* Stop dispatch before destroying the session or its listener cookie. */
++	spin_lock_irqsave(&s->lock, flags);
++	s->event_callback = NULL;
++	s->event_cookie = NULL;
++	s->event_opcode = 0;
++	s->event_size = 0;
++	spin_unlock_irqrestore(&s->lock, flags);
++
+ 	if (s->port != Q6VOICE_CONTROL_PORT && s->handle)
+ 		q6voice_session_destroy(s);
+ 
+@@ -240,10 +254,17 @@ static void q6voice_session_callback(struct q6voice_session *s,
+ 	u32 value, status;
+ 	bool basic = data->hdr.opcode == APR_BASIC_RSP_RESULT;
+ 
+-	if (data->payload_size < (basic ? sizeof(*result) : sizeof(value)))
+-		return;
+-
+ 	spin_lock_irqsave(&s->lock, flags);
++	if (s->event_callback && data->hdr.opcode == s->event_opcode) {
++		if (!READ_ONCE(s->svc->dead) && s->handle &&
++		    data->hdr.src_port == s->handle && data->payload &&
++		    data->payload_size == s->event_size)
++			s->event_callback(s->event_cookie, data);
++		goto unlock;
++	}
++	if (!data->payload ||
++	    data->payload_size < (basic ? sizeof(*result) : sizeof(value)))
++		goto unlock;
+ 	if (!s->expected_opcode ||
+ 	    data->hdr.token != s->expected_token) {
+ 		spin_unlock_irqrestore(&s->lock, flags);
+@@ -344,13 +365,21 @@ static int q6voice_send(struct q6voice_session *s, struct apr_hdr *hdr,
+ 	int ret;
+ 
+ 	mutex_lock(&svc->command_lock);
++	mutex_lock(&svc->send_lock);
+ 	if (svc->dead) {
+ 		ret = -ENODEV;
+-		goto out;
++		goto unlock_send;
++	}
++	spin_lock_irqsave(&s->lock, flags);
++	if (s->event_callback && response_opcode == s->event_opcode) {
++		spin_unlock_irqrestore(&s->lock, flags);
++		ret = -EINVAL;
++		goto unlock_send;
+ 	}
++	spin_unlock_irqrestore(&s->lock, flags);
+ 	if (svc->next_token == U32_MAX) {
+ 		ret = -EOVERFLOW;
+-		goto out;
++		goto unlock_send;
+ 	}
+ 
+ 	hdr->hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
+@@ -369,6 +398,7 @@ static int q6voice_send(struct q6voice_session *s, struct apr_hdr *hdr,
+ 	spin_unlock_irqrestore(&s->lock, flags);
+ 
+ 	ret = apr_send_pkt(svc->adev, (struct apr_pkt *)hdr);
++	mutex_unlock(&svc->send_lock);
+ 	if (ret < 0)
+ 		goto clear;
+ 
+@@ -397,6 +427,10 @@ clear:
+ out:
+ 	mutex_unlock(&svc->command_lock);
+ 	return ret;
++
++unlock_send:
++	mutex_unlock(&svc->send_lock);
++	goto out;
+ }
+ 
+ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+@@ -419,6 +453,97 @@ int q6voice_common_send_response(struct q6voice_session *s, struct apr_hdr *hdr,
+ }
+ EXPORT_SYMBOL_GPL(q6voice_common_send_response);
+ 
++int q6voice_session_set_event(struct q6voice_session *s, u32 opcode, u16 size,
++			      q6voice_event_fn callback, void *cookie)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	if (!s || !opcode || opcode == APR_BASIC_RSP_RESULT || !size || !callback)
++		return -EINVAL;
++
++	mutex_lock(&s->svc->command_lock);
++	mutex_lock(&s->svc->send_lock);
++	spin_lock_irqsave(&s->lock, flags);
++	if (s->svc->dead) {
++		ret = -ENODEV;
++	} else if (!s->handle || s->port == Q6VOICE_CONTROL_PORT) {
++		ret = -EINVAL;
++	} else if (s->event_callback || s->expected_response == opcode) {
++		ret = -EBUSY;
++	} else {
++		s->event_opcode = opcode;
++		s->event_size = size;
++		s->event_cookie = cookie;
++		s->event_callback = callback;
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++	mutex_unlock(&s->svc->send_lock);
++	mutex_unlock(&s->svc->command_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_session_set_event);
++
++int q6voice_session_clear_event(struct q6voice_session *s,
++				q6voice_event_fn callback, void *cookie)
++{
++	unsigned long flags;
++	int ret = 0;
++
++	if (!s || !callback)
++		return -EINVAL;
++
++	spin_lock_irqsave(&s->lock, flags);
++	if (s->event_callback != callback || s->event_cookie != cookie) {
++		ret = -ENOENT;
++	} else {
++		s->event_callback = NULL;
++		s->event_cookie = NULL;
++		s->event_opcode = 0;
++		s->event_size = 0;
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_session_clear_event);
++
++int q6voice_common_send_event(struct q6voice_session *s, struct apr_hdr *hdr)
++{
++	struct q6voice_service *svc;
++	int ret;
++
++	if (!s || !hdr || hdr->pkt_size < APR_HDR_SIZE || !hdr->opcode)
++		return -EINVAL;
++	svc = s->svc;
++	mutex_lock(&svc->send_lock);
++	if (svc->dead) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (!s->handle || s->port == Q6VOICE_CONTROL_PORT) {
++		ret = -EINVAL;
++		goto out;
++	}
++	if (svc->next_token == U32_MAX) {
++		ret = -EOVERFLOW;
++		goto out;
++	}
++
++	/* Host-PCM push uses a sequential header, but has no waited-for ACK. */
++	hdr->hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++				       APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
++	hdr->src_port = s->port;
++	hdr->dest_port = s->handle;
++	hdr->token = ++svc->next_token;
++	ret = apr_send_pkt(svc->adev, (struct apr_pkt *)hdr);
++	if (ret >= 0)
++		ret = 0;
++out:
++	mutex_unlock(&svc->send_lock);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_common_send_event);
++
+ MODULE_AUTHOR("Stephan Gerhold <stephan@gerhold.net>");
+ MODULE_DESCRIPTION("Q6Voice common session management");
+ MODULE_LICENSE("GPL");
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.h b/sound/soc/qcom/qdsp6/q6voice-common.h
+index 2f8d97b..e3b034c 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-common.h
++++ b/sound/soc/qcom/qdsp6/q6voice-common.h
+@@ -13,6 +13,7 @@ enum q6voice_service_type {
+ };
+ 
+ struct q6voice_service;
++typedef void (*q6voice_event_fn)(void *cookie, const struct apr_resp_pkt *data);
+ 
+ struct q6voice_session {
+ 	struct device *dev;
+@@ -32,6 +33,12 @@ struct q6voice_session {
+ 	u16 response_port;
+ 	u32 response;
+ 	u32 result;
++
++	/* The same lock serializes event dispatch against listener removal. */
++	u32 event_opcode;
++	u16 event_size;
++	q6voice_event_fn event_callback;
++	void *event_cookie;
+ };
+ 
+ int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type);
+@@ -39,6 +46,21 @@ void q6voice_common_remove(struct apr_device *adev);
+ 
+ int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *data);
+ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr);
++/* Transport acceptance only: an event does not wait for a firmware ACK. */
++int q6voice_common_send_event(struct q6voice_session *s, struct apr_hdr *hdr);
++
++/*
++ * One listener per session. It runs under the session spinlock: it must not
++ * sleep, send commands or modify its registration. Queue work instead.
++ * The packet and payload are borrowed for the callback only; copy anything
++ * needed by queued work. Call clear_event(), then drain previously queued work
++ * before releasing the session or freeing the cookie. Queued work does not
++ * retain the session. Release also clears the listener, but cannot drain work.
++ */
++int q6voice_session_set_event(struct q6voice_session *s, u32 opcode, u16 size,
++			      q6voice_event_fn callback, void *cookie);
++int q6voice_session_clear_event(struct q6voice_session *s,
++				q6voice_event_fn callback, void *cookie);
+ int q6voice_common_send_response(struct q6voice_session *s, struct apr_hdr *hdr,
+ 				 u32 opcode, u16 port, u32 *response);
+ int q6voice_service_command(enum q6voice_service_type type, struct apr_hdr *hdr);
+-- 
+2.55.0

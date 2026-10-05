@@ -10,6 +10,7 @@ from pathlib import Path
 kernel = Path(__file__).resolve().parents[1]
 shim = r"""
 #include <assert.h>
+#include <endian.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -20,6 +21,16 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;
 typedef uint64_t u64;
+typedef u16 __le16;
+typedef u32 __le32;
+typedef u64 __le64;
+#define cpu_to_le16(value) htole16(value)
+#define cpu_to_le32(value) htole32(value)
+#define cpu_to_le64(value) htole64(value)
+#undef static_assert
+#define static_assert(condition) _Static_assert(condition, #condition)
+#define ALIGN(value, alignment) (((value) + (alignment) - 1) & ~((alignment) - 1))
+#define IS_ALIGNED(value, alignment) (!((value) & ((alignment) - 1)))
 #define __packed __attribute__((packed))
 #define EXPORT_SYMBOL_GPL(x)
 #define PCM_CHANNEL_FL 1
@@ -43,6 +54,9 @@ static int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr) {
   packet_size = hdr->pkt_size;
   memcpy(packet, hdr, packet_size);
   return send_error;
+}
+static int q6voice_common_send_event(struct q6voice_session *s, struct apr_hdr *hdr) {
+  return q6voice_common_send(s, hdr);
 }
 """
 test = r"""
@@ -94,11 +108,14 @@ with tempfile.TemporaryDirectory(prefix="q6cvp-media-", dir="/dev/shm") as direc
         if int(patch.name[:4]) < 69:
             continue
         subprocess.run(
-            ["git", "apply", "--include=sound/soc/qcom/qdsp6/q6cvp.c", str(patch)],
+            ["git", "apply", "--include=sound/soc/qcom/qdsp6/q6cvp*", str(patch)],
             cwd=root,
             check=True,
         )
-    source = (root / "sound/soc/qcom/qdsp6/q6cvp.c").read_text()
+    source = "\n".join(
+        (root / "sound/soc/qcom/qdsp6" / name).read_text()
+        for name in ("q6cvp.h", "q6cvp.c")
+    )
     source = re.sub(r"^#include.*\n", "", source, flags=re.MULTILINE)
     source = source.split("static int q6cvp_probe(")[0]
     cfile = root / "test.c"
