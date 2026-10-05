@@ -28,6 +28,7 @@ let
     ../patches/0092-ASoC-qdsp6-host-pcm-buffer-owner.patch
     ../patches/0093-ASoC-qdsp6-voice-session-clients.patch
     ../patches/0094-ASoC-qdsp6-host-pcm-playback-completion.patch
+    ../patches/0095-ASoC-codecs-lpass-tx-clocked-zero.patch
   ];
 in
 assert disabled == default;
@@ -43,6 +44,7 @@ assert
   ];
 assert lib.hasInfix "q6voice-client-test.py" enabled.preBuild;
 assert lib.hasInfix "q6voice-pcm.o" enabled.preBuild;
+assert lib.hasInfix "lpass-tx-zero-test.py" enabled.preBuild;
 {
   defaultDisabled = true;
   requiresVoiceAudio = true;

@@ -149,6 +149,7 @@ kernelBuilder (
       ./patches/0092-ASoC-qdsp6-host-pcm-buffer-owner.patch
       ./patches/0093-ASoC-qdsp6-voice-session-clients.patch
       ./patches/0094-ASoC-qdsp6-host-pcm-playback-completion.patch
+      ./patches/0095-ASoC-codecs-lpass-tx-clocked-zero.patch
     ];
 
     isCompressed = "gz";
@@ -180,8 +181,10 @@ kernelBuilder (
       python3 -B ${./tests}/q6cvp-host-pcm-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
       python3 -B ${./tests}/q6voice-pcm-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
       python3 -B ${./tests}/q6voice-client-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
+      python3 -B ${./tests}/lpass-tx-zero-test.py --source "$buildRoot/../sound/soc/codecs/lpass-tx-macro.c"
       make $makeFlags "''${makeFlagsArray[@]}" -j"$NIX_BUILD_CORES" KCFLAGS=-Werror \
-        sound/soc/qcom/qdsp6/q6voice-pcm.o
+        sound/soc/qcom/qdsp6/q6voice-pcm.o \
+        sound/soc/codecs/lpass-tx-macro.o
     '';
   }
   // lib.optionalAttrs useCcache {

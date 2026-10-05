@@ -1,0 +1,102 @@
+From c03944bb54c84eb72743fb597607647d3fe02ae2 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Mon, 5 Oct 2026 15:24:00 -0400
+Subject: [PATCH] ASoC: codecs: lpass-tx-macro: keep ZERO input clocked
+
+The DMIC mux exposes ZERO but has no DAPM source for that selection.
+Choosing it disconnects the decimator and turns off its clock while an
+active capture stream can still depend on clocked silence. On SM8250,
+the voice processor then stops requesting host PCM transmit buffers.
+A local connected/ZERO/reconnected comparison reproduces the stalled
+TX pointer without a carrier call; reconnecting the microphone restores
+16 kHz pacing on the same PCM pair.
+
+Model the hardware zero input as a virtual source for every DMIC mux.
+This keeps the active transmit chain clocked without powering a physical
+microphone. Disabling the decimator's capture mixer still disconnects
+the source normally. No register writes or mute state are added.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/codecs/lpass-tx-macro.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+index f7d168f..c0687ac 100644
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -1453,6 +1453,7 @@ static const struct snd_soc_dapm_widget tx_macro_dapm_widgets[] = {
+ 	SND_SOC_DAPM_INPUT("TX DMIC5"),
+ 	SND_SOC_DAPM_INPUT("TX DMIC6"),
+ 	SND_SOC_DAPM_INPUT("TX DMIC7"),
++	SND_SOC_DAPM_SIGGEN("TX ZERO"),
+ 
+ 	SND_SOC_DAPM_MUX_E("TX DEC0 MUX", SND_SOC_NOPM,
+ 			   TX_MACRO_DEC0, 0,
+@@ -1557,6 +1558,7 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
+ 	{"TX DEC7 MUX", NULL, "TX_MCLK"},
+ 
+ 	{"TX DEC0 MUX", "MSM_DMIC", "TX DMIC MUX0"},
++	{"TX DMIC MUX0", "ZERO", "TX ZERO"},
+ 	{"TX DMIC MUX0", "DMIC0", "TX DMIC0"},
+ 	{"TX DMIC MUX0", "DMIC1", "TX DMIC1"},
+ 	{"TX DMIC MUX0", "DMIC2", "TX DMIC2"},
+@@ -1567,6 +1569,7 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
+ 	{"TX DMIC MUX0", "DMIC7", "TX DMIC7"},
+ 
+ 	{"TX DEC1 MUX", "MSM_DMIC", "TX DMIC MUX1"},
++	{"TX DMIC MUX1", "ZERO", "TX ZERO"},
+ 	{"TX DMIC MUX1", "DMIC0", "TX DMIC0"},
+ 	{"TX DMIC MUX1", "DMIC1", "TX DMIC1"},
+ 	{"TX DMIC MUX1", "DMIC2", "TX DMIC2"},
+@@ -1577,6 +1580,7 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
+ 	{"TX DMIC MUX1", "DMIC7", "TX DMIC7"},
+ 
+ 	{"TX DEC2 MUX", "MSM_DMIC", "TX DMIC MUX2"},
++	{"TX DMIC MUX2", "ZERO", "TX ZERO"},
+ 	{"TX DMIC MUX2", "DMIC0", "TX DMIC0"},
+ 	{"TX DMIC MUX2", "DMIC1", "TX DMIC1"},
+ 	{"TX DMIC MUX2", "DMIC2", "TX DMIC2"},
+@@ -1587,6 +1591,7 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
+ 	{"TX DMIC MUX2", "DMIC7", "TX DMIC7"},
+ 
+ 	{"TX DEC3 MUX", "MSM_DMIC", "TX DMIC MUX3"},
++	{"TX DMIC MUX3", "ZERO", "TX ZERO"},
+ 	{"TX DMIC MUX3", "DMIC0", "TX DMIC0"},
+ 	{"TX DMIC MUX3", "DMIC1", "TX DMIC1"},
+ 	{"TX DMIC MUX3", "DMIC2", "TX DMIC2"},
+@@ -1597,6 +1602,7 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
+ 	{"TX DMIC MUX3", "DMIC7", "TX DMIC7"},
+ 
+ 	{"TX DEC4 MUX", "MSM_DMIC", "TX DMIC MUX4"},
++	{"TX DMIC MUX4", "ZERO", "TX ZERO"},
+ 	{"TX DMIC MUX4", "DMIC0", "TX DMIC0"},
+ 	{"TX DMIC MUX4", "DMIC1", "TX DMIC1"},
+ 	{"TX DMIC MUX4", "DMIC2", "TX DMIC2"},
+@@ -1607,6 +1613,7 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
+ 	{"TX DMIC MUX4", "DMIC7", "TX DMIC7"},
+ 
+ 	{"TX DEC5 MUX", "MSM_DMIC", "TX DMIC MUX5"},
++	{"TX DMIC MUX5", "ZERO", "TX ZERO"},
+ 	{"TX DMIC MUX5", "DMIC0", "TX DMIC0"},
+ 	{"TX DMIC MUX5", "DMIC1", "TX DMIC1"},
+ 	{"TX DMIC MUX5", "DMIC2", "TX DMIC2"},
+@@ -1617,6 +1624,7 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
+ 	{"TX DMIC MUX5", "DMIC7", "TX DMIC7"},
+ 
+ 	{"TX DEC6 MUX", "MSM_DMIC", "TX DMIC MUX6"},
++	{"TX DMIC MUX6", "ZERO", "TX ZERO"},
+ 	{"TX DMIC MUX6", "DMIC0", "TX DMIC0"},
+ 	{"TX DMIC MUX6", "DMIC1", "TX DMIC1"},
+ 	{"TX DMIC MUX6", "DMIC2", "TX DMIC2"},
+@@ -1627,6 +1635,7 @@ static const struct snd_soc_dapm_route tx_audio_map[] = {
+ 	{"TX DMIC MUX6", "DMIC7", "TX DMIC7"},
+ 
+ 	{"TX DEC7 MUX", "MSM_DMIC", "TX DMIC MUX7"},
++	{"TX DMIC MUX7", "ZERO", "TX ZERO"},
+ 	{"TX DMIC MUX7", "DMIC0", "TX DMIC0"},
+ 	{"TX DMIC MUX7", "DMIC1", "TX DMIC1"},
+ 	{"TX DMIC MUX7", "DMIC2", "TX DMIC2"},
+-- 
+2.55.0
+

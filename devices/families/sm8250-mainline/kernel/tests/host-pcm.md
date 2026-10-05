@@ -89,6 +89,21 @@ clean modpost, and check the new exports and vermagic. `modules_prepare` alone c
 the complete symbol table. The session structure changes: never replace these
 shared modules live. Integration requires a complete kernel/image and reboot.
 
+Patch 0095 gives each DMIC mux's hardware ZERO selection an internal DAPM
+signal source. Without that route, isolating the phone microphone powers down
+the TX decimator and stops host PCM transmit requests even with the modem gate
+enabled. A same-pair local DMIC1 / ZERO / DMIC1 comparison measured 16 kHz TX,
+stalled TX with the decimator off, then recovered 16 kHz TX without a call.
+The patch is selected only with the host PCM development option.
+
+`lpass-tx-zero-test.py --source /path/to/lpass-tx-macro.c` checks all three AIFs
+and eight decimators against the reconstructed source. ZERO must remain an
+internal source on both ordinary and fully routed cards, without a physical
+microphone dependency; disabling the mixer must still disconnect every input.
+The graph check and native Kbuild do not prove hardware silence or pacing.
+Qualify direct ZERO startup, DMIC / ZERO transitions, zero-valued native capture,
+and post-close power-down before enabling this route automatically.
+
 Before a hardware trial, implement and check these remaining contracts:
 
 - Select the client/owner patches in a complete kernel and image, and integrate
