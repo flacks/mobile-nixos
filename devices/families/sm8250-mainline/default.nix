@@ -20,6 +20,7 @@ let
       usbCurrentBudget = config.mobile.hardware.usb.gadgetCurrentBudget;
       mhiResumeTracing = config.mobile.development.mhiResumeTracing;
       voiceAudio = config.mobile.development.voiceAudio;
+      voiceHostPCM = config.mobile.development.voiceHostPCM;
       inherit kernelBuilder useCcache;
     }).overrideAttrs
       (old: {
@@ -103,6 +104,7 @@ in
           "q6mvm"
           "q6voice_dai"
         ]
+        ++ lib.optional config.mobile.development.voiceHostPCM "q6voice_pcm"
         ++ [
           # CPU frequency policies need the EPSS L3 interconnect provider.
           # Load it before a battery hold, rather than stage-2 coldplug.

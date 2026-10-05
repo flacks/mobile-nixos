@@ -1,8 +1,10 @@
 # CVP host PCM development
 
 Patches 0090–0094 provide event dispatch, stock PCM packets, a DMA buffer owner,
-active-session client attachment and TX completion reporting. They are not selected in
-`kernel/default.nix` yet. An experimental out-of-tree ALSA endpoint is developed
+active-session client attachment and TX completion reporting. They are selected
+only by `mobile.development.voiceHostPCM`, which defaults to false and requires
+`voiceAudio`. The owner is preloaded in stage 1 and the native lifecycle tests
+run before the complete kernel build. An experimental out-of-tree ALSA endpoint is developed
 in the phone configuration repository; PipeWire policy and live Bluetooth modem
 speech remain unfinished.
 

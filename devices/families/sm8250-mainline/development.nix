@@ -11,6 +11,16 @@
     '';
   };
 
+  options.mobile.development.voiceHostPCM = lib.mkOption {
+    type = lib.types.bool;
+    default = false;
+    description = ''
+      Build the experimental Q6 voice host-PCM protocol, DMA owner and active
+      session client interface. This requires voiceAudio and a complete kernel
+      reboot. It does not load an ALSA endpoint or select a Bluetooth route.
+    '';
+  };
+
   options.mobile.development.mhiResumeTracing = lib.mkOption {
     type = lib.types.bool;
     default = false;

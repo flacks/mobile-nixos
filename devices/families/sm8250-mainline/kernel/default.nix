@@ -8,9 +8,11 @@
   mhiResumeTracing ? false,
   useCcache ? false,
   voiceAudio ? false,
+  voiceHostPCM ? false,
   ...
 }:
 
+assert !voiceHostPCM || voiceAudio;
 kernelBuilder (
   {
     version = "7.1.9";
@@ -140,6 +142,13 @@ kernelBuilder (
       ./patches/0087-ASoC-qdsp6-expose-voice-microphone-switch.patch
       ./patches/0088-ASoC-qcom-sm8250-preserve-instantnoodle-mic-gain.patch
       ./patches/0089-ASoC-codecs-tfa9874-routing-controls.patch
+    ]
+    ++ lib.optionals voiceHostPCM [
+      ./patches/0090-ASoC-qdsp6-voice-session-events.patch
+      ./patches/0091-ASoC-qdsp6-cvp-host-pcm-packets.patch
+      ./patches/0092-ASoC-qdsp6-host-pcm-buffer-owner.patch
+      ./patches/0093-ASoC-qdsp6-voice-session-clients.patch
+      ./patches/0094-ASoC-qdsp6-host-pcm-playback-completion.patch
     ];
 
     isCompressed = "gz";
@@ -165,6 +174,14 @@ kernelBuilder (
         sound/soc/qcom/qdsp6/q6mvm.o \
         sound/soc/qcom/qdsp6/q6cvs.o \
         sound/soc/qcom/qdsp6/q6cvp.o
+    ''
+    + lib.optionalString voiceHostPCM ''
+      python3 -B ${./tests}/q6voice-event-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
+      python3 -B ${./tests}/q6cvp-host-pcm-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
+      python3 -B ${./tests}/q6voice-pcm-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
+      python3 -B ${./tests}/q6voice-client-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
+      make $makeFlags "''${makeFlagsArray[@]}" -j"$NIX_BUILD_CORES" KCFLAGS=-Werror \
+        sound/soc/qcom/qdsp6/q6voice-pcm.o
     '';
   }
   // lib.optionalAttrs useCcache {
