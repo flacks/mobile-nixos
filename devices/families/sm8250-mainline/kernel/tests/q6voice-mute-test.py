@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Check actual microphone switch callbacks and the stock CVS mute packet."""
 
+import argparse
 import os
 import re
 import subprocess
 import tempfile
 from pathlib import Path
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--source", type=Path)
+parser.add_argument("--work-dir", type=Path, default=Path("/dev/shm"))
+args = parser.parse_args()
 kernel = Path(__file__).resolve().parents[1]
 
 
@@ -70,6 +75,22 @@ static int q6voice_set_tx_mute(struct q6voice *v, int path, bool mute) {
     state = mute;
     return changed;
 }
+static int inhibit_state;
+static int q6voice_get_tx_inhibit(struct q6voice *v, int path) {
+    assert(v);
+    if (path >= Q6VOICE_PATH_COUNT) return -EINVAL;
+    return get_error ? get_error : inhibit_state;
+}
+static int q6voice_set_tx_inhibit(struct q6voice *v, int path, bool inhibit) {
+    assert(v);
+    if (path >= Q6VOICE_PATH_COUNT) return -EINVAL;
+    ++set_calls;
+    if (set_error) return set_error;
+    int changed = inhibit_state != inhibit;
+    inhibit_state = inhibit;
+    return changed;
+}
+
 """
 main = r"""
 int main(void) {
@@ -115,30 +136,62 @@ int main(void) {
     value.value.integer.value[0] = 1;
     assert(q6voice_get_tx_switch_kctrl(&control, &value) == -EINVAL);
     assert(q6voice_put_tx_switch_kctrl(&control, &value) == -EINVAL);
-    puts("PASS: actual CVS mute wire layout, error propagation, ALSA inversion and signed range checks");
+    mc.reg = VOICEMMODE1;
+    get_error = set_error = 0;
+    assert(!q6voice_get_tx_inhibit_kctrl(&control, &value));
+    assert(value.value.integer.value[0] == 0);
+    value.value.integer.value[0] = 1;
+    assert(q6voice_put_tx_inhibit_kctrl(&control, &value) == 1 && inhibit_state);
+    assert(q6voice_put_tx_inhibit_kctrl(&control, &value) == 0);
+    assert(!q6voice_get_tx_inhibit_kctrl(&control, &value));
+    assert(value.value.integer.value[0] == 1 && !state);
+    before = set_calls;
+    for (unsigned i = 0; i < sizeof(invalid)/sizeof(invalid[0]); ++i) {
+        value.value.integer.value[0] = invalid[i];
+        assert(q6voice_put_tx_inhibit_kctrl(&control, &value) == -EINVAL);
+    }
+    assert(before == set_calls);
+    value.value.integer.value[0] = 0;
+    set_error = -ETIMEDOUT;
+    assert(q6voice_put_tx_inhibit_kctrl(&control, &value) == -ETIMEDOUT);
+    assert(inhibit_state);
+    get_error = -EIO;
+    value.value.integer.value[0] = 42;
+    assert(q6voice_get_tx_inhibit_kctrl(&control, &value) == -EIO);
+    assert(value.value.integer.value[0] == 42);
+    get_error = set_error = 0;
+    value.value.integer.value[0] = 0;
+    assert(q6voice_put_tx_inhibit_kctrl(&control, &value) == 1 && !inhibit_state);
+    mc.reg = 99;
+    assert(q6voice_get_tx_inhibit_kctrl(&control, &value) == -EINVAL);
+    assert(q6voice_put_tx_inhibit_kctrl(&control, &value) == -EINVAL);
+    puts("PASS: actual CVS mute wire layout, independent inhibit callbacks, error propagation, ALSA inversion and signed range checks");
 }
 """
-with tempfile.TemporaryDirectory(prefix="q6voice-mute-", dir="/dev/shm") as work:
+with tempfile.TemporaryDirectory(prefix="q6voice-mute-", dir=args.work_dir) as work:
     root = Path(work)
-    for patch in sorted(kernel.joinpath("patches").glob("00*.patch")):
-        if int(patch.name[:4]) < 69:
-            continue
-        subprocess.run(
-            [
-                "git",
-                "apply",
-                "--unsafe-paths",
-                "--include=sound/soc/qcom/qdsp6/q6cvs.c",
-                "--include=sound/soc/qcom/qdsp6/q6voice-dai.c",
-                str(patch),
-            ],
-            cwd=root,
-            check=True,
-            capture_output=True,
-        )
-    cvs = (root / "sound/soc/qcom/qdsp6/q6cvs.c").read_text()
-    dai = (root / "sound/soc/qcom/qdsp6/q6voice-dai.c").read_text()
+    source_root = args.source or root
+    if args.source is None:
+        for patch in sorted(kernel.joinpath("patches").glob("00*.patch")):
+            if int(patch.name[:4]) < 69:
+                continue
+            subprocess.run(
+                [
+                    "git",
+                    "apply",
+                    "--unsafe-paths",
+                    "--include=sound/soc/qcom/qdsp6/q6cvs.c",
+                    "--include=sound/soc/qcom/qdsp6/q6voice-dai.c",
+                    str(patch),
+                ],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+    cvs = (source_root / "sound/soc/qcom/qdsp6/q6cvs.c").read_text()
+    dai = (source_root / "sound/soc/qcom/qdsp6/q6voice-dai.c").read_text()
     assert 'SOC_SINGLE_EXT("VoiceMMode1 Capture Switch", VOICEMMODE1, 0, 1, 0,' in dai
+    assert 'SOC_SINGLE_EXT("VoiceMMode1 Capture Inhibit Switch", VOICEMMODE1,' in dai
     command = re.search(r"^#define VSS_IVOLUME_CMD_MUTE_V2.*$", cvs, re.M).group()
     structure = re.search(
         r"struct vss_ivolume_cmd_mute_v2 \{.*?\} __packed;", cvs, re.S
@@ -154,6 +207,8 @@ with tempfile.TemporaryDirectory(prefix="q6voice-mute-", dir="/dev/shm") as work
         + function(dai, "q6voice_get_path")
         + function(dai, "q6voice_get_tx_switch_kctrl")
         + function(dai, "q6voice_put_tx_switch_kctrl")
+        + function(dai, "q6voice_get_tx_inhibit_kctrl")
+        + function(dai, "q6voice_put_tx_inhibit_kctrl")
         + main
     )
     exe = root / "test"

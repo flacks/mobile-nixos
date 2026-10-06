@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """Compile the patched driver's actual path logic against fault-injected DSP calls."""
 
+import argparse
 import os
 import re
 import subprocess
 import tempfile
 from pathlib import Path
 
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--source", type=Path)
+parser.add_argument("--work-dir", type=Path, default=Path("/dev/shm"))
+args = parser.parse_args()
 kernel = Path(__file__).resolve().parents[1]
 patches = sorted(kernel.joinpath("patches").glob("00*.patch"))
 patches = [p for p in patches if int(p.name[:4]) >= 69]
@@ -117,14 +122,17 @@ static int q6cvp_topology_commit(struct q6voice_session *s) {
   return command(s);
 }
 static int mute_error, mute_calls;
-static bool last_mute;
+static bool last_mute, mute_lost_ack;
 static struct mutex *mute_lock;
 static int q6cvs_set_tx_mute(struct q6voice_session *s, bool mute) {
   if (mute_lock) assert(mute_lock->held);
   ++mute_calls;
   int ret = command(s);
   if (ret) return ret;
-  if (mute_error) return mute_error;
+  if (mute_error) {
+    if (mute_lost_ack) last_mute = mute;
+    return mute_error;
+  }
   last_mute = mute;
   return 0;
 }
@@ -364,6 +372,92 @@ static void mute_tests(struct device *dev, int path) {
   q6voice_free(v); free(v);
   mute_lock = NULL;
 }
+
+static void inhibit_tests(struct device *dev, int path) {
+  struct q6voice *v = q6voice_create(dev, true);
+  struct q6voice_path *p = &v->paths[path];
+  mute_lock = &p->lock;
+  fail_at = operation = mute_calls = mute_error = 0;
+  assert(q6voice_get_tx_inhibit(v, path) == 0);
+  assert(q6voice_get_tx_inhibit(v, -1) == -EINVAL);
+  assert(q6voice_set_tx_inhibit(v, Q6VOICE_PATH_COUNT, true) == -EINVAL);
+  assert(q6voice_set_tx_inhibit(v, path, true) == 1);
+  assert(q6voice_set_tx_inhibit(v, path, true) == 0 && !mute_calls);
+  assert(!q6voice_get_tx_mute(v, path)); /* Hold is not user intent. */
+  q6voice_set_port(v, path, true, 120);
+  q6voice_set_port(v, path, false, 20);
+  assert(!q6voice_start(v, path, true));
+  mute_error = -ETIMEDOUT;
+  assert(q6voice_start(v, path, false) == -ETIMEDOUT);
+  assert(!p->runtime->active && mute_calls == 1);
+  mute_error = 0;
+  assert(!q6voice_start(v, path, false));
+  assert(p->runtime->active && last_mute);
+  /* UCM may repeatedly restore either user switch while replacing profiles. */
+  for (int i = 0; i < 20; ++i) {
+    int user_mute = !(i % 2);
+    assert(q6voice_set_tx_mute(v, path, user_mute) == 1);
+    assert(q6voice_get_tx_mute(v, path) == user_mute);
+    assert(q6voice_get_tx_inhibit(v, path) == 1 && last_mute);
+  }
+  /* Releasing a hold must preserve a separately muted user microphone. */
+  assert(q6voice_set_tx_mute(v, path, true) == 1);
+  assert(q6voice_set_tx_inhibit(v, path, false) == 1 && last_mute);
+  assert(q6voice_get_tx_mute(v, path) == 1);
+  assert(q6voice_set_tx_mute(v, path, false) == 1 && !last_mute);
+  /* Failed assertion never reports success or changes the acknowledged state. */
+  mute_error = -EIO;
+  assert(q6voice_set_tx_inhibit(v, path, true) == -EIO);
+  assert(!q6voice_get_tx_inhibit(v, path) && !last_mute);
+  mute_error = 0;
+  assert(q6voice_set_tx_inhibit(v, path, true) == 1 && last_mute);
+  /* A failed release retains the hold; the next UCM write still sends mute. */
+  mute_error = -ETIMEDOUT;
+  assert(q6voice_set_tx_inhibit(v, path, false) == -ETIMEDOUT);
+  assert(q6voice_get_tx_inhibit(v, path) == 1);
+  mute_error = 0;
+  assert(q6voice_set_tx_mute(v, path, false) == 0 && last_mute);
+  int before = mute_calls;
+  assert(q6voice_set_tx_inhibit(v, path, true) == 0);
+  assert(mute_calls == before + 1 && last_mute); /* Reassert even if unchanged. */
+  p->runtime->quarantined = true;
+  before = mute_calls;
+  assert(q6voice_set_tx_inhibit(v, path, false) == -EIO);
+  assert(mute_calls == before && q6voice_get_tx_inhibit(v, path));
+  p->runtime->quarantined = false;
+  /* Native profile teardown/recreation does not clear the independent hold. */
+  assert(!q6voice_stop(v, path, true));
+  assert(!q6voice_stop(v, path, false));
+  assert(!alive && !p->runtime);
+  assert(q6voice_set_tx_mute(v, path, true) == 1);
+  assert(q6voice_set_tx_mute(v, path, false) == 1);
+  assert(mute_calls == before);
+  assert(!q6voice_start(v, path, true));
+  assert(!q6voice_start(v, path, false));
+  assert(last_mute && mute_calls == before + 1);
+  assert(q6voice_set_tx_inhibit(v, path, false) == 1 && !last_mute);
+  /* A timeout can follow an applied command. Getters describe the last
+     acknowledged request, not proof of the DSP's current state. */
+  mute_lost_ack = true;
+  mute_error = -ETIMEDOUT;
+  assert(q6voice_set_tx_inhibit(v, path, true) == -ETIMEDOUT);
+  assert(last_mute && !q6voice_get_tx_inhibit(v, path));
+  mute_error = 0;
+  assert(q6voice_set_tx_inhibit(v, path, false) == 0 && !last_mute);
+  assert(q6voice_set_tx_inhibit(v, path, true) == 1 && last_mute);
+  mute_error = -ETIMEDOUT;
+  assert(q6voice_set_tx_inhibit(v, path, false) == -ETIMEDOUT);
+  assert(!last_mute && q6voice_get_tx_inhibit(v, path));
+  mute_error = 0;
+  assert(q6voice_set_tx_inhibit(v, path, true) == 0 && last_mute);
+  assert(q6voice_set_tx_inhibit(v, path, false) == 1 && !last_mute);
+  mute_lost_ack = false;
+  assert(!q6voice_stop(v, path, true));
+  assert(!q6voice_stop(v, path, false));
+  q6voice_free(v); free(v);
+  mute_lock = NULL;
+}
+
 int main(void) {
   struct device dev = {0};
   const int path = Q6VOICE_PATH_VOICEMMODE1;
@@ -431,29 +525,32 @@ int main(void) {
   calibration_tests(&dev, path);
   volume_tests(&dev, path);
   mute_tests(&dev, path);
+  inhibit_tests(&dev, path);
   puts("PASS: calibration ordering, ownership, timeout quarantine; twelve initialization failures, 100 call cycles, route ownership "
-       "and missing-route rejection; volume ordering, replay, errors and ALSA change semantics; microphone mute ordering, errors and replay");
+       "and missing-route rejection; volume ordering, replay, errors and ALSA change semantics; microphone mute and independent inhibit ordering, errors and replay");
 }
 """
-with tempfile.TemporaryDirectory(prefix="q6voice-path-", dir="/dev/shm") as work:
+with tempfile.TemporaryDirectory(prefix="q6voice-path-", dir=args.work_dir) as work:
     root = Path(work)
-    # Apply only the actual voice path source and header from the series.
-    for patch in patches:
-        subprocess.run(
-            [
-                "git",
-                "apply",
-                "--unsafe-paths",
-                "--include=sound/soc/qcom/qdsp6/q6voice.c",
-                "--include=sound/soc/qcom/qdsp6/q6voice.h",
-                str(patch),
-            ],
-            cwd=root,
-            check=True,
-            capture_output=True,
-        )
-    source = (root / "sound/soc/qcom/qdsp6/q6voice.c").read_text()
-    header = (root / "sound/soc/qcom/qdsp6/q6voice.h").read_text()
+    source_root = args.source or root
+    if args.source is None:
+        # Apply only the actual voice path source and header from the series.
+        for patch in patches:
+            subprocess.run(
+                [
+                    "git",
+                    "apply",
+                    "--unsafe-paths",
+                    "--include=sound/soc/qcom/qdsp6/q6voice.c",
+                    "--include=sound/soc/qcom/qdsp6/q6voice.h",
+                    str(patch),
+                ],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+    source = (source_root / "sound/soc/qcom/qdsp6/q6voice.c").read_text()
+    header = (source_root / "sound/soc/qcom/qdsp6/q6voice.h").read_text()
     source = re.sub(r"^#include.*\n", "", source, flags=re.MULTILINE)
     test = root / "test.c"
     test.write_text(shim + header + source + main)

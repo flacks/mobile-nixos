@@ -150,7 +150,8 @@ kernelBuilder (
       ./patches/0093-ASoC-qdsp6-voice-session-clients.patch
       ./patches/0094-ASoC-qdsp6-host-pcm-playback-completion.patch
       ./patches/0095-ASoC-codecs-lpass-tx-clocked-zero.patch
-    ];
+    ]
+    ++ lib.optional voiceAudio ./patches/0096-ASoC-qdsp6-inhibit-transmit-during-route-changes.patch;
 
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];
@@ -162,6 +163,8 @@ kernelBuilder (
     # Compile the new driver objects before the broader image/module build so
     # API drift in the experimental port fails promptly on the native builder.
     preBuild = ''
+      python3 -B ${./tests}/q6voice-path-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
+      python3 -B ${./tests}/q6voice-mute-test.py --source "$buildRoot/.." --work-dir "$buildRoot"
       python3 -B ${./tests}/tfa9874-routing.py "$buildRoot/.."
       make $makeFlags "''${makeFlagsArray[@]}" -j"$NIX_BUILD_CORES" KCFLAGS=-Werror \
         sound/soc/codecs/tfa9872.o \
