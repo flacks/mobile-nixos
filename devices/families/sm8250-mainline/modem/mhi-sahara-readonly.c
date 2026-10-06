@@ -7,7 +7,8 @@
  * configured directory. Partition sources are restricted to exact block
  * devices reached through /dev/disk/by-partlabel and bound back to their
  * kernel PARTNAME. No persistence, memory-debug, command, or reset path is
- * implemented.
+ * implemented. A correctly framed memory-debug HELLO while awaiting HELLO
+ * exits with status 75 after closing the channel, without any response.
  */
 
 #include <ctype.h>
@@ -44,6 +45,7 @@
 #define SAHARA_MODE_IMAGE_TX_COMPLETE 1u
 #define SAHARA_MODE_MEMORY_DEBUG      2u
 #define SAHARA_MODE_COMMAND           3u
+#define SAHARA_EXIT_MEMORY_DEBUG      75
 #define MHI_WWAN_MAX_MTU              0x8000u
 #define SAHARA_MAX_PACKET             (256u * 1024u)
 #define MANIFEST_HEADER               "sahara-image-manifest-v1\n"
@@ -612,6 +614,11 @@ enum sahara_phase {
 	COMPLETE,
 };
 
+enum sahara_result {
+	SAHARA_RESULT_COMPLETE,
+	SAHARA_RESULT_MEMORY_DEBUG,
+};
+
 static int protocol_error(void)
 {
 	errno = EPROTO;
@@ -655,6 +662,8 @@ static int sahara_protocol_run(int modem_fd, const struct image_manifest *manife
 		if (phase == WAIT_HELLO) {
 			if (command != SAHARA_HELLO_CMD || packet_length != 48)
 				return protocol_error();
+			if (le32toh(packet->hello.mode) == SAHARA_MODE_MEMORY_DEBUG)
+				return SAHARA_RESULT_MEMORY_DEBUG;
 			if (send_hello_response(modem_fd, packet) < 0)
 				return -1;
 			phase = WAIT_COMMAND;
@@ -729,7 +738,7 @@ static int sahara_protocol_run(int modem_fd, const struct image_manifest *manife
 		}
 		bytes_served = true;
 	}
-	return 0;
+	return SAHARA_RESULT_COMPLETE;
 }
 
 int main(int argc, char **argv)
@@ -759,9 +768,13 @@ int main(int argc, char **argv)
 				     SYS_DEV_BLOCK_DIRECTORY);
 	if (result < 0)
 		perror("SAHARA transfer");
+	else if (result == SAHARA_RESULT_MEMORY_DEBUG)
+		fprintf(stderr, "SAHARA target requested memory-debug mode\n");
 	else
 		fprintf(stderr, "SAHARA image transfer complete\n");
 	(void)close(modem_fd);
 	manifest_destroy(&manifest);
+	if (result == SAHARA_RESULT_MEMORY_DEBUG)
+		return SAHARA_EXIT_MEMORY_DEBUG;
 	return result < 0 ? 1 : 0;
 }

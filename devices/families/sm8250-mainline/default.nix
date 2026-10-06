@@ -33,6 +33,13 @@ let
           };
         };
       });
+  saharaProtocolTests = lib.fileset.toSource {
+    root = ./modem;
+    fileset = lib.fileset.unions [
+      ./modem/mhi-sahara-readonly.c
+      ./modem/tests/test-sahara-protocol.c
+    ];
+  };
   saharaLoader = pkgs.stdenv.mkDerivation {
     pname = "mhi-sahara-manifest-loader";
     version = "1";
@@ -52,6 +59,14 @@ let
       $CC -std=gnu11 -O2 -Wall -Wextra -Wpedantic -Werror \
         "$src" -o mhi-sahara-readonly
       runHook postBuild
+    '';
+    doCheck = pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform;
+    checkPhase = ''
+      runHook preCheck
+      $CC -std=gnu11 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
+        ${saharaProtocolTests}/tests/test-sahara-protocol.c -o test-sahara-protocol
+      ./test-sahara-protocol
+      runHook postCheck
     '';
     installPhase = ''
       runHook preInstall

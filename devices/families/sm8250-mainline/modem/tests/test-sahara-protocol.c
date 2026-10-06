@@ -5,15 +5,42 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
+static int loader_open(const char *path, int flags, ...);
+
+#define open loader_open
 #define main sahara_loader_main
 #include "../mhi-sahara-readonly.c"
 #undef main
+#undef open
+
+static int loader_channel = -1;
+
+/* Redirect only the device open; manifest and image reads use real files. */
+static int loader_open(const char *path, int flags, ...)
+{
+	if (strcmp(path, "/test-sahara-channel") == 0) {
+		assert(flags == (O_RDWR | O_CLOEXEC));
+		assert(loader_channel >= 0);
+		return loader_channel;
+	}
+	if (flags & O_CREAT) {
+		va_list args;
+		int mode;
+
+		va_start(args, flags);
+		mode = va_arg(args, int);
+		va_end(args);
+		return open(path, flags, mode);
+	}
+	return open(path, flags);
+}
 
 struct protocol_thread {
 	int fd;
@@ -295,6 +322,111 @@ static void test_invalid_eoi(const char *dir, const struct image_manifest *manif
 	invalid_eoi(dir, manifest, true, 80, 1);
 }
 
+struct loader_thread {
+	const char *directory;
+	const char *manifest;
+	int result;
+};
+
+static void *run_loader(void *opaque)
+{
+	struct loader_thread *thread = opaque;
+	char *argv[] = { "sahara-test", "/test-sahara-channel",
+		(char *)thread->directory, (char *)thread->manifest, NULL };
+
+	thread->result = sahara_loader_main(4, argv);
+	return NULL;
+}
+
+enum loader_test_phase {
+	INITIAL_HELLO,
+	BETWEEN_IMAGES,
+	READ_REQUEST,
+	DONE_REPLY,
+};
+
+static void expect_loader_outcome(const char *dir, const char *manifest_path,
+				 enum loader_test_phase phase,
+				 struct sahara_packet packet, size_t length,
+				 int expected)
+{
+	struct loader_thread thread = { dir, manifest_path, -1 };
+	struct sahara_packet setup;
+	pthread_t id;
+	char response;
+	int sockets[2];
+
+	assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) == 0);
+	loader_channel = sockets[1];
+	assert(pthread_create(&id, NULL, run_loader, &thread) == 0);
+	if (phase == BETWEEN_IMAGES) {
+		complete_image(sockets[0], 80, "ABCD", SAHARA_MODE_IMAGE_TX_PENDING);
+		complete_image(sockets[0], 81, "WXYZ", SAHARA_MODE_IMAGE_TX_PENDING);
+	} else if (phase == READ_REQUEST || phase == DONE_REPLY) {
+		setup = hello();
+		send_packet(sockets[0], &setup, 48);
+		expect_response(sockets[0], SAHARA_HELLO_RESP_CMD, NULL, 48);
+		if (phase == DONE_REPLY) {
+			setup = read32(80, 1);
+			send_packet(sockets[0], &setup, 20);
+			expect_response(sockets[0], 0, "A", 1);
+			setup = end_image(80, SAHARA_SUCCESS);
+			send_packet(sockets[0], &setup, 16);
+			expect_response(sockets[0], SAHARA_DONE_CMD, NULL, 8);
+		}
+	}
+	send_packet(sockets[0], &packet, length);
+	assert(pthread_join(id, NULL) == 0);
+	if (thread.result != expected)
+		fprintf(stderr, "loader phase=%d command=%#x: expected exit %d, got %d\n",
+			phase, le32toh(packet.cmd), expected, thread.result);
+	assert(thread.result == expected);
+	/* main must close the channel before returning, without sending bytes. */
+	errno = 0;
+	assert(fcntl(sockets[1], F_GETFD) == -1 && errno == EBADF);
+	assert(recv(sockets[0], &response, 1, 0) == 0);
+	assert(close(sockets[0]) == 0);
+	loader_channel = -1;
+}
+
+static void test_debug_exit(const char *dir, const char *manifest_path)
+{
+	static const uint32_t unsupported[] = {
+		SAHARA_DUMP_DEBUG32_CMD, SAHARA_DUMP_READ32_CMD,
+		SAHARA_DUMP_DEBUG64_CMD, SAHARA_DUMP_READ64_CMD,
+		SAHARA_CMD_READY_CMD,
+	};
+	struct sahara_packet packet = hello();
+	size_t i;
+
+	packet.hello.mode = htole32(SAHARA_MODE_MEMORY_DEBUG);
+	expect_loader_outcome(dir, manifest_path, INITIAL_HELLO, packet, 48, 75);
+	expect_loader_outcome(dir, manifest_path, BETWEEN_IMAGES, packet, 48, 75);
+	/* The same greeting is not a recovery outcome in other phases. */
+	expect_loader_outcome(dir, manifest_path, READ_REQUEST, packet, 48, 1);
+	expect_loader_outcome(dir, manifest_path, DONE_REPLY, packet, 48, 1);
+	/* Truncated framing, mismatched lengths and short HELLO stay failures. */
+	expect_loader_outcome(dir, manifest_path, INITIAL_HELLO, packet, 4, 1);
+	expect_loader_outcome(dir, manifest_path, INITIAL_HELLO, packet, 24, 1);
+	packet.length = htole32(24);
+	expect_loader_outcome(dir, manifest_path, INITIAL_HELLO, packet, 24, 1);
+	expect_loader_outcome(dir, manifest_path, BETWEEN_IMAGES, packet, 24, 1);
+	packet.length = htole32(49);
+	expect_loader_outcome(dir, manifest_path, INITIAL_HELLO, packet, 48, 1);
+	packet.length = htole32(48);
+	packet.hello.mode = htole32(99);
+	expect_loader_outcome(dir, manifest_path, INITIAL_HELLO, packet, 48, 1);
+	/* Unsupported debug commands can set EOPNOTSUPP, never exit 75. */
+	for (i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
+		packet.cmd = htole32(unsupported[i]);
+		packet.hello.mode = htole32(SAHARA_MODE_MEMORY_DEBUG);
+		expect_loader_outcome(dir, manifest_path, INITIAL_HELLO, packet, 48, 1);
+		expect_loader_outcome(dir, manifest_path, READ_REQUEST, packet, 48, 1);
+	}
+	packet = done_resp(SAHARA_MODE_MEMORY_DEBUG);
+	expect_loader_outcome(dir, manifest_path, DONE_REPLY, packet, 12, 1);
+}
+
 static void write_exact(const char *path, const char *bytes, size_t length)
 {
 	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -322,6 +454,7 @@ int main(void)
 	test_out_of_order(dir, &manifest);
 	test_invalid_reads(dir, &manifest);
 	test_invalid_eoi(dir, &manifest);
+	test_debug_exit(dir, manifest_path);
 	manifest_destroy(&manifest);
 	return 0;
 }
