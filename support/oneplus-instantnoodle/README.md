@@ -1,0 +1,180 @@
+# OnePlus 8 owner tools
+
+These tools work independently of any personal NixOS configuration. They cover
+read-only boot-policy inspection and a bounded part of owner-supplied firmware
+acquisition. They do not flash, unlock, relock, repartition, enroll keys, or reboot.
+No proprietary firmware or device identifiers are included in this directory.
+
+## Inspect a running phone
+
+Run with Python 3.11 or newer and permission to read the block devices:
+
+```sh
+sudo python3 oneplus8_oem.py probe > boot-policy.json
+```
+
+From a workstation with an already trusted SSH connection:
+
+```sh
+ssh phone 'sudo -n python3 - probe' < oneplus8_oem.py > boot-policy.json
+```
+
+Use the installed Python path if the target's `sudo` PATH does not include it.
+The probe requires the `oneplus,instantnoodle` and `qcom,sm8250` device-tree
+compatibles. It does not independently establish the retail SKU or detect every
+possible stock Android device-tree spelling. An already locked handset may not
+provide this access: the probe is not a method for obtaining it.
+
+Nix callers can package this optional tool with
+`pkgs.callPackage ./support/oneplus-instantnoodle { }`, using their pinned
+Nixpkgs. Its `oneplus8-owner-tools` command accepts the same subcommands. The
+package runs all tests, including the real FAT cases, during its build. Nothing
+here automatically adds the tool or its export dependencies to phone profiles.
+
+The JSON contains filtered public boot fields, full partition digests for both
+ABL/XBL/XBL_CONFIG slots, and only bit 0 of the final FRP byte. It does not export
+the FRP partition, full boot arguments, host name, serial, IMEI, SIM identifiers,
+NV, calibration, root keys, or efuse contents. Missing/inconsistent project
+identity or an unknown ABL digest produces an unknown result for that predicate.
+An acquisition error exits unsuccessfully without a partial report.
+
+The following distinctions matter:
+
+| Observation | What it establishes |
+| --- | --- |
+| Known full ABL digest | The reviewed executable's identity, including padding |
+| Runtime `androidboot.prj_version` | The project value used by the current ABL's project predicate |
+| FRP eligibility bit | The current stored OEM-unlock eligibility bit |
+| `token_required_in_traced_predicate: false` | That one traced predicate skips the token check |
+| Matching signing model/root in archived firmware | Embedded signing-chain consistency; not hardware fuse policy |
+
+Neither token exemption nor an eligibility bit proves that an unlock will
+complete, that replacement firmware will boot, or that owner-signed AVB is
+enforced. Both transition/replacement qualification fields deliberately remain
+false. These tools expose no executable transition workflow.
+
+### Verified policy differences
+
+Seven complete 8 MiB ABL identities are catalogued in the script. Four newer
+images check runtime projects **19855, 19861, 19863 and 20809**. Project 19821
+skips that predicate. Two older carrier images identify as `instantnoodlet` and
+reach their product-token check. The signed older global image identifies as
+`instantnoodle` and skips that product-token check.
+
+Live checks on two development handsets on 2026-10-08 found different runtime
+projects, **19821 and 19855**, despite identical ABL/XBL/XBL_CONFIG digests and
+enabled FRP eligibility. Firmware filenames and signing MODEL_ID=19821 therefore
+cannot select a universal IN2017 unlock recipe.
+
+The older global ABL initializes its project record through SMEM item **136**,
+requesting 92 bytes, and parses the leading ASCII project string. The current ABL
+requests item **135**, 100 bytes, and reads the project integer at offset 4.
+Retained older XBLs request 96 or 128 bytes for item 136 and 256 bytes for item
+135. These are separate records. Differences are a compatibility question, not
+proof that a mixed set succeeds or fails. No old ABL/current XBL combination has
+been physically qualified by this work.
+
+The old ABL can reconstruct the legacy project string from a saved device-info
+field at offset `0x9cc`; its six-row table includes 19855. Its verified-boot
+protocol GUID also exists in the current XBL. These facts narrow the next checks,
+but do not prove that the stored record and full protocol semantics are compatible.
+The old ABL's device-info initialization reads 2,520 bytes and can write defaults
+if the stored `ANDROID-BOOT!` header does not match. **Do not assume that merely
+booting the old candidate is read-only.** Preserve the device-info/TEE state and
+qualify initialization before any candidate boot, as well as before unlock.
+
+## Export the qualified generic stock firmware
+
+The exporter requires Linux, Python 3.11 or newer and `mtools`. It accepts only the
+536,870,912-byte stock `modem_b` image with SHA-256
+`37c8b68992f843f5eecf7b488b25cc56a4c45b6a17e31eb521d870af612a7227`.
+Unknown revisions fail before creating an output directory. Adding support for
+another revision requires independent review of its contents and a new manifest;
+do not bypass the digest check by relabelling an image.
+
+An owner who already has privileged access can acquire that image read-only:
+
+```sh
+umask 077
+mkdir owner-firmware
+ssh phone 'sudo dd if=/dev/disk/by-partlabel/modem_b bs=1048576 status=none' \
+  > owner-firmware/modem_b.img
+python3 oneplus8_oem.py export \
+  --modem-image owner-firmware/modem_b.img \
+  --output owner-firmware/generic
+```
+
+Keep the source image private: it also contains adjacent EFS files. The exporter
+opens the source read-only, pins its full size/digest, and invokes `mtype` only for
+the fixed FAT paths in `stock-firmware.json`. It validates every output size and
+digest and rechecks the source after extraction. Handled errors remove partial
+exports; abrupt termination can leave an incomplete directory, which must not
+be treated as a release. Existing output directories and symlinks are never reused.
+
+The result contains **15 SDX55 files and 23 SLPI files**, plus a deterministic
+manifest. The SLPI set expects SMEM item 130's 4,768-byte/two-hardware-choice
+layout. Do not substitute firmware that expects a different sensor layout.
+The 38-file set has been re-extracted from a running handset's preserved stock B
+partition and checked against the manifest.
+
+This is **not yet all firmware required for the complete port**. GPU/Wi-Fi/BT,
+ADSP/AudioPD, fingerprint trusted applications, modem runtime configuration and
+per-device camera/sensor/audio calibration still need their own qualified
+acquisition/provisioning recipes. Private calibration and subscriber state must
+remain separate from generic firmware. Never collect `modemst1`, `modemst2`,
+`fsg`, `fsc`, `persist`, QCN/NV or dumps into a public firmware bundle. Owner
+extraction does not establish redistribution permission for proprietary files.
+
+## Verify the tools
+
+```sh
+python3 -m unittest -v test_oneplus8_oem.py
+```
+
+The suite checks variant selection with identical firmware, unknown/conflicting
+identity, filtering of private arguments, the one-byte FRP read, and real FAT
+extraction with adjacent private EFS data. It also checks wrong source/payload
+digests, refusal to overwrite existing data, and output-path containment. Install
+`mtools` to run the FAT tests rather than skipping them.
+
+## Before automating a bootloader replacement
+
+The next qualification gates are:
+
+1. Pin a matched ABL/XBL/XBL_CONFIG/TEE set and establish the relevant hardware
+   root, rollback/revocation policy and shared-memory interfaces.
+2. Establish exact-device locked recovery. EDL access alone does not establish
+   acceptance of a Firehose programmer or permission to write protected firmware.
+3. Preserve independently verified data, private NV/calibration, partition-table
+   and key-recovery custody. Ordinary OEM lock/unlock transitions in the traced
+   firmware delete Keymaster keys and request data formatting.
+4. Qualify the signed replacement and Android-independent unlock on a development
+   handset, including the failure/recovery path. Record exact image hashes and
+   distinguish temporary testing from retained firmware.
+5. Only then add an explicit operator-controlled, resumable executor with power,
+   identity, preservation and recovery checks. Do not infer recovery guarantees
+   or authenticated boot from a shared embedded signing root.
+
+An unsigned local patch of ABL is not a substitute for an OEM-signed candidate
+under an enforcing earlier boot stage. Keep currently working firmware until the
+replacement and recovery gates are supported by evidence.
+
+## Separate public configuration
+
+The intended public companion repository should contain a small reproducible
+flake using standard `nixosConfigurations`, reusable OnePlus 8 hardware modules,
+an optional Phosh/reference-app profile and owner-controlled options. It should
+be built from native ARM builders and contain no private fleet history.
+
+Move shared modules and their maintained source pins into that boundary before
+claiming parity with the current development systems. Keep host names, users,
+SSH keys, network/cache trust, filesystem UUIDs, credentials and device-local
+calibration in owner configuration. Provide owner-firmware provisioning with
+manifests rather than embedding privately acquired blobs or subscriber state.
+Kernel/boot support belongs in Mobile NixOS; the companion configuration should
+compose it, not duplicate it. First public installation should produce the same
+lean closure, generation menu, updater and recovery behavior for both handsets.
+
+Publication still needs clean-room installation qualification on an IN2017,
+license review and complete acquisition recipes. Retain Android B while its
+remaining dependencies and future Android-independent re-unlock are unresolved.

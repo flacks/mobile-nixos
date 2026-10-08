@@ -1,0 +1,204 @@
+"""Policy, privacy and real FAT-export regressions; no phone is modified."""
+
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import oneplus8_oem as oem
+
+CURRENT_ABL = "cfdb88445e7028482f58202b039ad3b4e5c332beadcecc0285f84a913a1703d6"
+GLOBAL_ABL = "d0e82457850bbc81df2847f1b950b6ec1ad04a0a08f346e51022ea1aadef2826"
+
+
+class PolicyTests(unittest.TestCase):
+    def assess(self, project, digest=CURRENT_ABL):
+        boot = {
+            "kernel": oem.boot_fields(
+                f"androidboot.prj_version={project} androidboot.slot_suffix=_a"
+            )
+        }
+        return oem.classify(boot, {"abl_a": {"sha256": digest}})
+
+    def test_same_firmware_has_different_runtime_variant_gate(self):
+        global_board = self.assess(19821)
+        carrier_board = self.assess(19855)
+        self.assertIs(
+            global_board["slots"]["_a"]["token_required_in_traced_predicate"], False
+        )
+        self.assertIs(
+            carrier_board["slots"]["_a"]["token_required_in_traced_predicate"], True
+        )
+        self.assertFalse(global_board["lock_unlock_transition_qualified"])
+        self.assertFalse(carrier_board["firmware_replacement_qualified"])
+
+    def test_unknown_firmware_is_not_an_unlock_recommendation(self):
+        report = self.assess(19821, "0" * 64)
+        self.assertEqual(report["slots"]["_a"]["policy"], "unknown")
+        self.assertIsNone(report["slots"]["_a"]["token_required_in_traced_predicate"])
+        self.assertFalse(report["lock_unlock_transition_qualified"])
+
+    def test_missing_or_conflicting_project_is_unknown(self):
+        for boot in (
+            {},
+            {
+                "kernel": {"prj_version": [19821]},
+                "device_tree": {"prj_version": [19855]},
+            },
+            {"kernel": {"prj_version": [19821, 19855]}},
+        ):
+            result = oem.classify(boot, {"abl_a": {"sha256": CURRENT_ABL}})
+            self.assertIsNone(
+                result["slots"]["_a"]["token_required_in_traced_predicate"]
+            )
+
+    def test_compiled_global_token_skip_does_not_qualify_replacement(self):
+        report = self.assess(19855, GLOBAL_ABL)
+        self.assertIs(
+            report["slots"]["_a"]["token_required_in_traced_predicate"], False
+        )
+        self.assertFalse(report["firmware_replacement_qualified"])
+
+    def test_private_and_invalid_arguments_do_not_escape_filter(self):
+        marker = "private-identifier-fixture"
+        fields = oem.boot_fields(
+            f"androidboot.serialno={marker} androidboot.imei={marker} "
+            f"androidboot.prj_version={marker} androidboot.verifiedbootstate={marker} "
+            "androidboot.slot_suffix=_a androidboot.hw_version=15"
+        )
+        self.assertNotIn(marker, json.dumps(fields))
+        self.assertIsNone(oem.consensus({"kernel": fields}, "prj_version"))
+        self.assertEqual(fields["hw_version"], [15])
+
+    def test_frp_reports_only_eligibility_and_reads_one_byte(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "frp-fixture"
+            source.write_bytes(b"private-provisioning-fixture" * 20 + b"\x81")
+            size = source.stat().st_size
+            with (
+                patch.object(oem, "geometry", return_value=(size, 512)),
+                patch.object(oem.os, "pread", wraps=oem.os.pread) as read,
+            ):
+                result = oem.partition_fact(source, "frp")
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(read.call_args.args[1:], (1, size - 1))
+            self.assertIs(result["oem_unlock_eligibility_bit"], True)
+            self.assertEqual(
+                set(result),
+                {"bytes", "logical_block_bytes", "oem_unlock_eligibility_bit"},
+            )
+
+
+@unittest.skipUnless(
+    all(shutil.which(tool) for tool in ("mformat", "mmd", "mcopy", "mtype")),
+    "mtools is required for real FAT integration tests",
+)
+class ExportTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.image = self.root / "modem.img"
+        with self.image.open("wb") as stream:
+            stream.truncate(64 * 1024 * 1024)
+        subprocess.run(
+            ["mformat", "-i", str(self.image), "-F", "::"],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["mmd", "-i", str(self.image), "::/image", "::/image/sdx55m"],
+            check=True,
+            capture_output=True,
+        )
+        self.generic = b"generic-firmware-fixture\x00"
+        for name, data in (
+            ("generic.mbn", self.generic),
+            ("efs1.bin", b"private-adjacent-efs-fixture"),
+        ):
+            path = self.root / name
+            path.write_bytes(data)
+            subprocess.run(
+                ["mcopy", "-i", str(self.image), str(path), "::/image/sdx55m/" + name],
+                check=True,
+                capture_output=True,
+            )
+        with self.image.open("rb") as stream:
+            self.source_digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        self.manifest = self.root / "manifest.json"
+        self.data = {
+            "schema": 1,
+            "source": {
+                "bytes": self.image.stat().st_size,
+                "sha256": self.source_digest,
+            },
+            "files": {
+                "qcom/sdx55m/generic.mbn": {
+                    "fat_path": "::/image/sdx55m/generic.mbn",
+                    "bytes": len(self.generic),
+                    "sha256": hashlib.sha256(self.generic).hexdigest(),
+                }
+            },
+        }
+        self.write_manifest()
+
+    def write_manifest(self):
+        self.manifest.write_text(json.dumps(self.data))
+
+    def test_real_fat_export_excludes_adjacent_private_data_and_preserves_source(self):
+        output = self.root / "export"
+        receipt = oem.export_firmware(self.image, output, self.manifest)
+        self.assertEqual(
+            (output / "qcom/sdx55m/generic.mbn").read_bytes(), self.generic
+        )
+        self.assertEqual(set(receipt["files"]), {"qcom/sdx55m/generic.mbn"})
+        self.assertFalse(list(output.rglob("efs*")))
+        self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+        with self.image.open("rb") as stream:
+            self.assertEqual(
+                hashlib.file_digest(stream, "sha256").hexdigest(), self.source_digest
+            )
+
+    def test_unknown_source_leaves_no_output(self):
+        self.data["source"]["sha256"] = "0" * 64
+        self.write_manifest()
+        output = self.root / "export"
+        with self.assertRaises(oem.ProbeError):
+            oem.export_firmware(self.image, output, self.manifest)
+        self.assertFalse(output.exists())
+
+    def test_incorrect_payload_digest_removes_partial_export(self):
+        self.data["files"]["qcom/sdx55m/generic.mbn"]["sha256"] = "0" * 64
+        self.write_manifest()
+        output = self.root / "export"
+        with self.assertRaises(oem.ProbeError):
+            oem.export_firmware(self.image, output, self.manifest)
+        self.assertFalse(output.exists())
+
+    def test_existing_output_and_symlink_are_not_overwritten(self):
+        output = self.root / "existing"
+        output.mkdir()
+        sentinel = output / "keep"
+        sentinel.write_text("existing owner data")
+        symlink = self.root / "link"
+        symlink.symlink_to(output, target_is_directory=True)
+        for destination in (output, symlink):
+            with self.assertRaises(FileExistsError):
+                oem.export_firmware(self.image, destination, self.manifest)
+        self.assertEqual(sentinel.read_text(), "existing owner data")
+
+    def test_manifest_cannot_escape_output_directory(self):
+        entry = self.data["files"].pop("qcom/sdx55m/generic.mbn")
+        self.data["files"]["../escaped.mbn"] = entry
+        self.write_manifest()
+        with self.assertRaises(oem.ProbeError):
+            oem.export_firmware(self.image, self.root / "export", self.manifest)
+        self.assertFalse((self.root / "escaped.mbn").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

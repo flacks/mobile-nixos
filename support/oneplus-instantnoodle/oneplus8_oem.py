@@ -1,0 +1,285 @@
+#!/usr/bin/env python3
+"""Read-only OnePlus 8 boot-policy probe and allowlisted stock firmware export."""
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import struct
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+# These identify complete, padded 8 MiB ABL partitions, not extracted PE files.
+# Only the specified token predicate has been traced; none authorizes flashing.
+ABL_POLICIES = {
+    "0486b150b43311cc6edf1dc2e506794fc8b5d7e16e8708b1f73dad2bb6f46e2d": "runtime-project",
+    "23f78b4d964a1fa7f4e3b50ba039694b164a94fd0a93b3530817b07ba7ddce59": "runtime-project",
+    "cfdb88445e7028482f58202b039ad3b4e5c332beadcecc0285f84a913a1703d6": "runtime-project",
+    "095f3d40d28efc276b44e6ebacf4f99dec5ad6120151a401c16754ca6f5673ac": "runtime-project",
+    "656f080f52f87e2330bbe24687f3fe5cc3d73c6a12268ab5d01fb22b687f6541": "compiled-carrier",
+    "318ba4a2eea3d0ea02e9d7766bb9042612526f4fcd77bc4cc2eba1cb05f1259c": "compiled-carrier",
+    "d0e82457850bbc81df2847f1b950b6ec1ad04a0a08f346e51022ea1aadef2826": "compiled-global",
+}
+TOKEN_PROJECTS = frozenset((19855, 19861, 19863, 20809))
+PARTITIONS = ("abl_a", "abl_b", "xbl_a", "xbl_b", "xbl_config_a", "xbl_config_b", "frp")
+NUMERIC_FIELDS = ("prj_version", "hw_version", "rf_version")
+ENUM_FIELDS = {
+    "verifiedbootstate": ("green", "yellow", "orange", "red"),
+    "flash.locked": ("0", "1"),
+    "vbmeta.device_state": ("locked", "unlocked"),
+    "slot_suffix": ("_a", "_b"),
+}
+
+
+class ProbeError(Exception):
+    """An incomplete or unsupported acquisition, without private error details."""
+
+
+def boot_fields(text):
+    """Filter values as well as names; never include raw boot arguments."""
+    result = {}
+    for field in (*NUMERIC_FIELDS, *ENUM_FIELDS):
+        values = re.findall(
+            r"(?:^|\s)androidboot\." + re.escape(field) + r"=([^\s]+)", text
+        )
+        if not values:
+            continue
+        if field in NUMERIC_FIELDS:
+            result[field] = [
+                int(v) if re.fullmatch(r"[0-9]{1,6}", v) else None for v in values
+            ]
+        else:
+            result[field] = [v if v in ENUM_FIELDS[field] else None for v in values]
+    return result
+
+
+def consensus(boot, field):
+    values = [value for facts in boot.values() for value in facts.get(field, [])]
+    if not values or any(v is None for v in values) or len(set(values)) != 1:
+        return None
+    return values[0]
+
+
+def classify(boot, firmware):
+    project = consensus(boot, "prj_version")
+    slot = consensus(boot, "slot_suffix")
+    slots = {}
+    for suffix in ("_a", "_b"):
+        policy = ABL_POLICIES.get(firmware.get("abl" + suffix, {}).get("sha256"))
+        required = None
+        if policy == "runtime-project" and project is not None:
+            required = project in TOKEN_PROJECTS
+        elif policy in ("compiled-carrier", "compiled-global"):
+            required = policy == "compiled-carrier"
+        slots[suffix] = {
+            "policy": policy or "unknown",
+            "token_required_in_traced_predicate": required,
+        }
+    return {
+        "evidence": "static token predicate plus current boot observations",
+        "runtime_project": project,
+        "active_slot": slot,
+        "slots": slots,
+        "oem_unlock_eligibility_bit": firmware.get("frp", {}).get(
+            "oem_unlock_eligibility_bit"
+        ),
+        "firmware_replacement_qualified": False,
+        "lock_unlock_transition_qualified": False,
+        "unverified": [
+            "hardware trust root, rollback floor and revocation",
+            "mixed ABL/XBL/TEE compatibility",
+            "locked-device recovery and owner AVB enforcement",
+            "complete unlock result, confirmation and data/key destruction",
+        ],
+    }
+
+
+def geometry(fd, maximum):
+    if not stat.S_ISBLK(os.fstat(fd).st_mode):
+        raise ProbeError("Live partition source is not a block device")
+    size = struct.unpack("<Q", fcntl.ioctl(fd, 0x80081272, bytes(8)))[0]
+    block = struct.unpack("<I", fcntl.ioctl(fd, 0x1268, bytes(4)))[0]
+    if not 1 <= size <= maximum or block not in (512, 4096):
+        raise ProbeError("Unsupported partition geometry")
+    return size, block
+
+
+def digest_fd(fd, size):
+    digest = hashlib.sha256()
+    offset = 0
+    while offset < size:
+        data = os.pread(fd, min(1024 * 1024, size - offset), offset)
+        if not data:
+            raise ProbeError("Incomplete source read")
+        digest.update(data)
+        offset += len(data)
+    return digest.hexdigest()
+
+
+def partition_fact(source, name):
+    # No ioctl that writes state; no O_RDWR, mounts or fastboot commands.
+    fd = os.open(source, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        size, block = geometry(fd, 16 * 1024 * 1024)
+        fact = {"bytes": size, "logical_block_bytes": block}
+        if name == "frp":
+            last = os.pread(fd, 1, size - 1)
+            if len(last) != 1:
+                raise ProbeError("Incomplete eligibility read")
+            fact["oem_unlock_eligibility_bit"] = bool(last[0] & 1)
+        else:
+            fact["sha256"] = digest_fd(fd, size)
+        return fact
+    finally:
+        os.close(fd)
+
+
+def probe():
+    tree = Path("/sys/firmware/devicetree/base")
+    compatible = (tree / "compatible").read_bytes().split(b"\0")
+    if b"oneplus,instantnoodle" not in compatible or b"qcom,sm8250" not in compatible:
+        raise ProbeError("Unsupported device family")
+    boot = {}
+    for name, source in (
+        ("kernel", Path("/proc/cmdline")),
+        ("device_tree", tree / "chosen/bootargs"),
+    ):
+        if source.exists():
+            boot[name] = boot_fields(
+                source.read_bytes().rstrip(b"\0").decode("ascii", "replace")
+            )
+    firmware = {}
+    for name in PARTITIONS:
+        source = Path("/dev/disk/by-partlabel") / name
+        firmware[name] = partition_fact(source, name)
+    return {
+        "schema": 1,
+        "at": datetime.now(timezone.utc).isoformat(),
+        "device_family": "OnePlus 8 / instantnoodle / SM8250",
+        "retail_sku_independently_verified": False,
+        "device_writes": False,
+        "boot": boot,
+        "firmware": firmware,
+        "assessment": classify(boot, firmware),
+    }
+
+
+def export_firmware(image, destination, manifest_path):
+    """Extract only known generic files from a digest-pinned stock modem image."""
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("schema") != 1:
+        raise ProbeError("Unsupported export manifest")
+    reader = shutil.which("mtype")
+    if reader is None:
+        raise ProbeError("Install mtools before exporting")
+    fd = os.open(image, os.O_RDONLY | os.O_CLOEXEC)
+    created = False
+    try:
+        info = os.fstat(fd)
+        if stat.S_ISBLK(info.st_mode):
+            size, _ = geometry(fd, 1024 * 1024 * 1024)
+        elif stat.S_ISREG(info.st_mode):
+            size = info.st_size
+        else:
+            raise ProbeError("Unsupported modem image source")
+        if (
+            size != manifest["source"]["bytes"]
+            or digest_fd(fd, size) != manifest["source"]["sha256"]
+        ):
+            raise ProbeError("Unrecognized modem image; no files exported")
+        os.mkdir(
+            destination, 0o700
+        )  # An existing directory or symlink is never reused.
+        created = True
+        files = {}
+        for name, expected in manifest["files"].items():
+            # The checked-in allowlist has relative destinations and explicit FAT paths.
+            relative = Path(name)
+            if relative.is_absolute() or ".." in relative.parts:
+                raise ProbeError("Invalid export destination")
+            target = destination / relative
+            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            environment = dict(os.environ, MTOOLSRC="/dev/null")
+            with target.open("xb") as stream:
+                result = subprocess.run(
+                    [reader, "-i", f"/proc/self/fd/{fd}", expected["fat_path"]],
+                    stdout=stream,
+                    stderr=subprocess.DEVNULL,
+                    env=environment,
+                    pass_fds=(fd,),
+                    timeout=120,
+                    check=False,
+                )
+            if result.returncode != 0 or target.stat().st_size != expected["bytes"]:
+                raise ProbeError("Allowlisted firmware extraction failed")
+            with target.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if digest != expected["sha256"]:
+                raise ProbeError("Extracted firmware identity mismatch")
+            files[name] = {"bytes": expected["bytes"], "sha256": digest}
+        # Check the source again: a source changing during extraction is not a release.
+        if digest_fd(fd, size) != manifest["source"]["sha256"]:
+            raise ProbeError("Modem image changed during extraction")
+        receipt = {
+            "schema": 1,
+            "source_sha256": manifest["source"]["sha256"],
+            "device_writes": False,
+            "files": files,
+        }
+        (destination / "manifest.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        return receipt
+    except BaseException:
+        if created:
+            shutil.rmtree(destination)
+        raise
+    finally:
+        os.close(fd)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser(
+        "probe", help="read public boot facts and partition digests on the phone"
+    )
+    export = commands.add_parser(
+        "export", help="export known stock SDX55 and SLPI firmware"
+    )
+    export.add_argument("--modem-image", type=Path, required=True)
+    export.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="new private directory; never overwritten",
+    )
+    args = parser.parse_args()
+    try:
+        if args.command == "probe":
+            result = probe()
+        else:
+            manifest = Path(__file__).with_name("stock-firmware.json")
+            result = export_firmware(args.modem_image, args.output, manifest)
+    except (OSError, ValueError, KeyError, ProbeError, subprocess.TimeoutExpired):
+        # Do not echo private source paths, device names, raw bootargs or stderr.
+        print(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "complete": False,
+                    "error": "Acquisition failed; check device access, input identity and prerequisites",
+                }
+            )
+        )
+        return 1
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

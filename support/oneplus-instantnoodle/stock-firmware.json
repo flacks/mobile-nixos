@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "source": {
+    "partition": "modem_b",
+    "bytes": 536870912,
+    "sha256": "37c8b68992f843f5eecf7b488b25cc56a4c45b6a17e31eb521d870af612a7227"
+  },
+  "files": {
+    "qcom/sdx55m/acdb.mbn": {
+      "fat_path": "::/image/sdx55m/acdb.mbn",
+      "bytes": 131112,
+      "sha256": "36586162a812dcc2cf052c0adf27c83fef5c34a2d91bf0a2e5c737721a5215fb"
+    },
+    "qcom/sdx55m/aop.mbn": {
+      "fat_path": "::/image/sdx55m/aop.mbn",
+      "bytes": 154672,
+      "sha256": "f44d50c55516ba6c598230769328c39ce22a2104d81ed7ad4eac853540e36014"
+    },
+    "qcom/sdx55m/apdp.mbn": {
+      "fat_path": "::/image/sdx55m/apdp.mbn",
+      "bytes": 13508,
+      "sha256": "1fd157b4845d479e493a752fcf374b599a370da45032eed86fd67cbe9dcee58b"
+    },
+    "qcom/sdx55m/apps.mbn": {
+      "fat_path": "::/image/sdx55m/apps.mbn",
+      "bytes": 2632704,
+      "sha256": "761f75ad5384227a8f2eab90e38a0d8ba06752d99c91ee19964767403de777cd"
+    },
+    "qcom/sdx55m/devcfg.mbn": {
+      "fat_path": "::/image/sdx55m/devcfg.mbn",
+      "bytes": 42515,
+      "sha256": "90e87a3b9c7265874cd9358d7fa8ab47106226100b78e294e66e27dcb74055f3"
+    },
+    "qcom/sdx55m/hyp.mbn": {
+      "fat_path": "::/image/sdx55m/hyp.mbn",
+      "bytes": 84416,
+      "sha256": "6c6c0ec0391e09d0bd4b68c6a2b330eabcfc0f8266d17acd8ff9b0748a2de639"
+    },
+    "qcom/sdx55m/mdmddr.mbn": {
+      "fat_path": "::/image/sdx55m/mdmddr.mbn",
+      "bytes": 40,
+      "sha256": "feef52295fd7673517aef137aed72c05f8b503e0e81a6d200459190257b810c4"
+    },
+    "qcom/sdx55m/modemr.jsn": {
+      "fat_path": "::/image/sdx55m/modemr.jsn",
+      "bytes": 562,
+      "sha256": "eef8589e386e61f956658188b6b0095377c55978947e1fccbc62ed55dabb490d"
+    },
+    "qcom/sdx55m/multi_image.mbn": {
+      "fat_path": "::/image/sdx55m/multi_image.mbn",
+      "bytes": 13232,
+      "sha256": "4ae804d4284b5918b0f7cb5b9f557e023f8a86c044163c27e6196cd845b10f24"
+    },
+    "qcom/sdx55m/multi_image_qti.mbn": {
+      "fat_path": "::/image/sdx55m/multi_image_qti.mbn",
+      "bytes": 12616,
+      "sha256": "2c9a6ed17349b5146c815254392faccb935c5518c16b6828336c4948f7064525"
+    },
+    "qcom/sdx55m/qdsp6sw.mbn": {
+      "fat_path": "::/image/sdx55m/qdsp6sw.mbn",
+      "bytes": 84123868,
+      "sha256": "e74f8dbe943f4df3173b4810b44c271413240edd99c6144de5bbd67656bca011"
+    },
+    "qcom/sdx55m/sbl1.mbn": {
+      "fat_path": "::/image/sdx55m/sbl1.mbn",
+      "bytes": 547904,
+      "sha256": "43eaf8a59ccf344ffa0229762a908c4a9e2db1fc6cc3e5d687bc3da4a79734a6"
+    },
+    "qcom/sdx55m/sec.elf": {
+      "fat_path": "::/image/sdx55m/sec.elf",
+      "bytes": 12368,
+      "sha256": "4f3888a9c5a2d9f0c4ad27ce6d812e50dbb48f4176a9c137906f16b45dc79f95"
+    },
+    "qcom/sdx55m/tz.mbn": {
+      "fat_path": "::/image/sdx55m/tz.mbn",
+      "bytes": 913408,
+      "sha256": "052cb51afdb7eaadbdb5b7bd6d7fd38728ca382759c93439245110c3b11fcbff"
+    },
+    "qcom/sdx55m/xbl_cfg.elf": {
+      "fat_path": "::/image/sdx55m/xbl_cfg.elf",
+      "bytes": 65724,
+      "sha256": "f5f8cd387b570a81d9e87e545496b9ae82fd7e920c65d005786be19c0004b857"
+    },
+    "oneplus8-stock-sensors/slpi.b00": {
+      "fat_path": "::/image/slpi.b00",
+      "bytes": 788,
+      "sha256": "70436e2175ac21569fb0d9115d55f8879d967f28abcf8df034f7b37f9a2943db"
+    },
+    "oneplus8-stock-sensors/slpi.b01": {
+      "fat_path": "::/image/slpi.b01",
+      "bytes": 7672,
+      "sha256": "db3442c2fb9b82b7c417aff6c57ab843cb0d1dbba9de40ca7d052a7cf32c38e7"
+    },
+    "oneplus8-stock-sensors/slpi.b02": {
+      "fat_path": "::/image/slpi.b02",
+      "bytes": 82680,
+      "sha256": "2a2c289c4323ab994d84bdb2c92d3ef2e693e7246c2e2c598616760497a41d8e"
+    },
+    "oneplus8-stock-sensors/slpi.b03": {
+      "fat_path": "::/image/slpi.b03",
+      "bytes": 247232,
+      "sha256": "26f46f782aea50ec60ea8c53f67362b426f3fa42e95e6527e75a613816e54bc1"
+    },
+    "oneplus8-stock-sensors/slpi.b04": {
+      "fat_path": "::/image/slpi.b04",
+      "bytes": 2077580,
+      "sha256": "2660ecefc849ed22fd0cebe65af2f35963a943a6762f339cc13a28cae2849dd8"
+    },
+    "oneplus8-stock-sensors/slpi.b05": {
+      "fat_path": "::/image/slpi.b05",
+      "bytes": 1733228,
+      "sha256": "fadb47a662b4cc52ef18fdf3b1702b86bf4683a5525912c438806a0ab56c6992"
+    },
+    "oneplus8-stock-sensors/slpi.b06": {
+      "fat_path": "::/image/slpi.b06",
+      "bytes": 63642,
+      "sha256": "745aeadf6a134ec1ce6d6ffa6b5de722e058f4c6ea5ebe5bbcd65911da275d45"
+    },
+    "oneplus8-stock-sensors/slpi.b07": {
+      "fat_path": "::/image/slpi.b07",
+      "bytes": 28972,
+      "sha256": "e4c7fbad3644924998f9eaade610ee41c318d627bd9d56073b51183a08c8dcee"
+    },
+    "oneplus8-stock-sensors/slpi.b08": {
+      "fat_path": "::/image/slpi.b08",
+      "bytes": 167700,
+      "sha256": "ea804a79de6fc15cfecd71154325b0929c54d0271ea492bede51b1355e213233"
+    },
+    "oneplus8-stock-sensors/slpi.b09": {
+      "fat_path": "::/image/slpi.b09",
+      "bytes": 111164,
+      "sha256": "ff55e60bf487220654c48e21dd3a5e813ea3b1516c130a024a04ad14449070f2"
+    },
+    "oneplus8-stock-sensors/slpi.b10": {
+      "fat_path": "::/image/slpi.b10",
+      "bytes": 82,
+      "sha256": "a8b6b0f2032cd8ba8eaff1ffe6f5a83cb36d462ed847a4e2b32457f41bb971c9"
+    },
+    "oneplus8-stock-sensors/slpi.b11": {
+      "fat_path": "::/image/slpi.b11",
+      "bytes": 8192,
+      "sha256": "9f1dcbc35c350d6027f98be0f5c8b43b42ca52b7604459c0c42be3aa88913d47"
+    },
+    "oneplus8-stock-sensors/slpi.b12": {
+      "fat_path": "::/image/slpi.b12",
+      "bytes": 62268,
+      "sha256": "82bf6c9d790dd3b43e81c1833d036d3d8a105e83574006f085581bd01273dc5d"
+    },
+    "oneplus8-stock-sensors/slpi.b13": {
+      "fat_path": "::/image/slpi.b13",
+      "bytes": 28084,
+      "sha256": "5009579e0c663f6ce626adef0040b1e769243bcc887dc5064562430c31b224c3"
+    },
+    "oneplus8-stock-sensors/slpi.b14": {
+      "fat_path": "::/image/slpi.b14",
+      "bytes": 229032,
+      "sha256": "3fc3ac4c012bf08beaa552c1cfb89dbad57663187424529b26f4a85e004a79f4"
+    },
+    "oneplus8-stock-sensors/slpi.b15": {
+      "fat_path": "::/image/slpi.b15",
+      "bytes": 196,
+      "sha256": "875abd26c0d38326352436b2c7c866a45ff00107b38b875ed65828c006a57b55"
+    },
+    "oneplus8-stock-sensors/slpi.b16": {
+      "fat_path": "::/image/slpi.b16",
+      "bytes": 2282396,
+      "sha256": "9e8a51f675a82806cf9b23461d41a846ce985f0a555731b9efa9d68df48c4152"
+    },
+    "oneplus8-stock-sensors/slpi.b17": {
+      "fat_path": "::/image/slpi.b17",
+      "bytes": 49160,
+      "sha256": "94c133fa79ff032f15a43a751cc8d21bb931e4d49d8cea564113ff82c3a60afb"
+    },
+    "oneplus8-stock-sensors/slpi.b18": {
+      "fat_path": "::/image/slpi.b18",
+      "bytes": 14824,
+      "sha256": "d10a5254079e472c355b97cd9ba876a24e9691bcb382f88d9a1271d68c8dab6a"
+    },
+    "oneplus8-stock-sensors/slpi.b19": {
+      "fat_path": "::/image/slpi.b19",
+      "bytes": 135440,
+      "sha256": "390da08df419f33a14cd8cf4cb33644fdc5ed3119bf794f7fe7e26c6bab9ec4a"
+    },
+    "oneplus8-stock-sensors/slpi.b20": {
+      "fat_path": "::/image/slpi.b20",
+      "bytes": 56444,
+      "sha256": "e2887c373dc3699e6386aa542334fa115c7d794f9515b3c33870de4e7fe0f709"
+    },
+    "oneplus8-stock-sensors/slpi.b21": {
+      "fat_path": "::/image/slpi.b21",
+      "bytes": 589100,
+      "sha256": "c5fc159201aaad95a07ac89e048c0460129b9104bf7514be1b65fbb1f3511467"
+    },
+    "oneplus8-stock-sensors/slpi.mdt": {
+      "fat_path": "::/image/slpi.mdt",
+      "bytes": 8460,
+      "sha256": "ac91376b1a791984af06d6ca8430558606894c47040c971eba05e70a040dbd15"
+    }
+  }
+}

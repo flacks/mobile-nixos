@@ -1,0 +1,4 @@
+__pycache__/
+.ruff_cache/
+/boot-policy.json
+/owner-firmware/
