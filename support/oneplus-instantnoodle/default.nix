@@ -9,7 +9,7 @@
 
 stdenvNoCC.mkDerivation {
   pname = "oneplus8-owner-tools";
-  version = "0.2";
+  version = "0.3";
 
   src = lib.fileset.toSource {
     root = ./.;
@@ -18,6 +18,7 @@ stdenvNoCC.mkDerivation {
       ./test_oneplus8_oem.py
       ./stock-firmware.json
       ./stock-audio-pd.json
+      ./stock-fingerprint.json
       ./README.md
       ./ANDROID-INDEPENDENCE.md
     ];
@@ -38,7 +39,8 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/share/oneplus8-owner-tools"
-    cp oneplus8_oem.py stock-firmware.json stock-audio-pd.json README.md ANDROID-INDEPENDENCE.md \
+    cp oneplus8_oem.py stock-firmware.json stock-audio-pd.json stock-fingerprint.json \
+      README.md ANDROID-INDEPENDENCE.md \
       "$out/share/oneplus8-owner-tools/"
     makeWrapper ${python3.interpreter} "$out/bin/oneplus8-owner-tools" \
       --add-flags "$out/share/oneplus8-owner-tools/oneplus8_oem.py" \

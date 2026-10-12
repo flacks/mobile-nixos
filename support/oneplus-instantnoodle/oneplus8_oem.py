@@ -353,6 +353,87 @@ def export_audio_pd(image, avs_config, destination, manifest_path):
             raise
 
 
+def export_fingerprint(source, destination, manifest_path):
+    """Copy only digest-qualified G5 firmware from an owner's extracted ODM tree."""
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("schema") != 1:
+        raise ProbeError("Unsupported export manifest")
+    created = False
+    with ExitStack() as stack:
+        directory_flags = os.O_RDONLY | os.O_CLOEXEC | os.O_DIRECTORY | os.O_NOFOLLOW
+        directory = os.open(source, directory_flags)
+        stack.callback(os.close, directory)
+        # No recursive walk: persist, enrollment and credential paths are never read.
+        for name in ("vendor", "firmware"):
+            directory = os.open(name, directory_flags, dir_fd=directory)
+            stack.callback(os.close, directory)
+        payloads = {}
+        descriptors = {}
+        for name, expected in manifest["files"].items():
+            if not re.fullmatch(r"gfp9608\.(?:mdt|b0[0-7])", name):
+                raise ProbeError("Unsupported fingerprint firmware name")
+            fd = os.open(
+                name,
+                os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or not 0 < info.st_size <= 8 * 1024 * 1024
+                or info.st_size != expected["bytes"]
+            ):
+                raise ProbeError("Unsupported fingerprint firmware file")
+            data = os.pread(fd, info.st_size + 1, 0)
+            if (
+                len(data) != info.st_size
+                or hashlib.sha256(data).hexdigest() != expected["sha256"]
+            ):
+                raise ProbeError("Fingerprint firmware identity mismatch")
+            payloads[name] = data
+            descriptors[name] = fd
+        if set(payloads) != {"gfp9608.mdt", *(f"gfp9608.b{i:02}" for i in range(8))}:
+            raise ProbeError("Incomplete fingerprint firmware manifest")
+        try:
+            destination.mkdir(mode=0o700)
+            created = True
+            firmware = destination / "firmware"
+            firmware.mkdir(mode=0o700)
+            for name, data in payloads.items():
+                with (firmware / name).open("xb") as stream:
+                    os.fchmod(stream.fileno(), 0o400)
+                    stream.write(data)
+            for name, fd in descriptors.items():
+                expected = manifest["files"][name]
+                if (
+                    os.fstat(fd).st_size != expected["bytes"]
+                    or digest_fd(fd, expected["bytes"]) != expected["sha256"]
+                ):
+                    raise ProbeError("Fingerprint source changed during export")
+                with (firmware / name).open("rb") as stream:
+                    if (
+                        hashlib.file_digest(stream, "sha256").hexdigest()
+                        != expected["sha256"]
+                    ):
+                        raise ProbeError("Fingerprint output identity mismatch")
+            receipt = {
+                "schema": 1,
+                "component": "goodix-g5-firmware",
+                "device_writes": False,
+                "private_state_exported": False,
+                "files": manifest["files"],
+            }
+            (destination / "manifest.json").write_text(
+                json.dumps(receipt, indent=2) + "\n"
+            )
+            return receipt
+        except BaseException:
+            if created:
+                shutil.rmtree(destination)
+            raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -377,6 +458,14 @@ def main():
     audio.add_argument(
         "--output", type=Path, required=True, help="new private directory"
     )
+    fingerprint = commands.add_parser(
+        "export-fingerprint",
+        help="export qualified G5 firmware from an extracted ODM tree",
+    )
+    fingerprint.add_argument("--odm-root", type=Path, required=True)
+    fingerprint.add_argument(
+        "--output", type=Path, required=True, help="new private directory"
+    )
     args = parser.parse_args()
     try:
         if args.command == "probe":
@@ -386,6 +475,9 @@ def main():
             result = export_audio_pd(
                 args.dsp_image, args.avs_config, args.output, manifest
             )
+        elif args.command == "export-fingerprint":
+            manifest = Path(__file__).with_name("stock-fingerprint.json")
+            result = export_fingerprint(args.odm_root, args.output, manifest)
         else:
             manifest = Path(__file__).with_name("stock-firmware.json")
             result = export_firmware(args.modem_image, args.output, manifest)

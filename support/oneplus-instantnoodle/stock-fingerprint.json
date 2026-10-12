@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "files": {
+    "gfp9608.b00": {
+      "bytes": 512,
+      "sha256": "664896cd164fc2a9c8909c59aa17eb3bf8f7194694e26336e1f7891e378f55b1"
+    },
+    "gfp9608.b01": {
+      "bytes": 6952,
+      "sha256": "b0d5bb1877e3ea2ec650a9630012d72cd06e149e85b070761628f3b47fe9cd24"
+    },
+    "gfp9608.b02": {
+      "bytes": 4280488,
+      "sha256": "4dedf02f6be970a2689bf6206ff1f9454df33d6d7ddda0fa52aea3b688e12eaa"
+    },
+    "gfp9608.b03": {
+      "bytes": 201,
+      "sha256": "5ffb356430768b54d6ed360fb28f7c13a3dcf4ba3a8d245b3d53992aadec8dbc"
+    },
+    "gfp9608.b04": {
+      "bytes": 2612220,
+      "sha256": "0bbc03b62e9e0b09760c7db390fbc0b3deb68bdde0b7b82e8e81b0949a8149f3"
+    },
+    "gfp9608.b05": {
+      "bytes": 1376,
+      "sha256": "8d1f52e42a6b82055969c7a2239dc295dc8adf36d0ea9332fabca9332ac8bfef"
+    },
+    "gfp9608.b06": {
+      "bytes": 336,
+      "sha256": "b484979b5b269dd1882c43d5518489f84ee26ae068c185819837ddba0cb90c61"
+    },
+    "gfp9608.b07": {
+      "bytes": 115395,
+      "sha256": "117ad202b8812a8886b4c6bde24a091a1853cb11e70e575dcef7895e619c5371"
+    },
+    "gfp9608.mdt": {
+      "bytes": 7464,
+      "sha256": "2b8b1be47ec0929074b6511370db9b6ae655093acbc33ebbfa625d1e3499bfff"
+    }
+  }
+}

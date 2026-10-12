@@ -346,5 +346,152 @@ class AudioPDExportTests(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
 
+class FingerprintExportTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.odm = self.root / "odm"
+        self.firmware = self.odm / "vendor/firmware"
+        self.firmware.mkdir(parents=True)
+        self.files = {}
+        for name in ["gfp9608.mdt", *(f"gfp9608.b{i:02}" for i in range(8))]:
+            data = ("public firmware fixture " + name).encode()
+            (self.firmware / name).write_bytes(data)
+            self.files[name] = {
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            }
+        # These must not be walked, opened, or exported.
+        (self.odm / "persist").mkdir()
+        (self.odm / "persist/private-calibration").write_bytes(b"private fixture")
+        (self.firmware / "gfp9638.mdt").write_bytes(b"other sensor")
+        self.manifest = self.root / "manifest.json"
+        self.output = self.root / "export"
+
+    def export(self):
+        self.manifest.write_text(json.dumps({"schema": 1, "files": self.files}))
+        return oem.export_fingerprint(self.odm, self.output, self.manifest)
+
+    def test_only_qualified_firmware_is_read_and_exported(self):
+        with patch.object(oem.os, "open", wraps=os.open) as opened:
+            receipt = self.export()
+        self.assertFalse(receipt["private_state_exported"])
+        self.assertEqual(receipt["files"], self.files)
+        self.assertNotIn(str(self.root), json.dumps(receipt))
+        names = [str(call.args[0]) for call in opened.call_args_list]
+        self.assertEqual(names, [str(self.odm), "vendor", "firmware", *self.files])
+        self.assertEqual(
+            {p.name for p in self.output.iterdir()}, {"firmware", "manifest.json"}
+        )
+        self.assertEqual(
+            {p.name for p in (self.output / "firmware").iterdir()}, set(self.files)
+        )
+        for name in self.files:
+            output = self.output / "firmware" / name
+            self.assertEqual(output.read_bytes(), (self.firmware / name).read_bytes())
+            self.assertEqual(output.stat().st_mode & 0o777, 0o400)
+        self.assertEqual((self.output / "firmware").stat().st_mode & 0o777, 0o700)
+
+    def test_unknown_firmware_and_missing_segment_leave_no_output(self):
+        segment = self.firmware / "gfp9608.b02"
+        segment.write_bytes(b"unqualified sensor firmware")
+        with self.assertRaises(oem.ProbeError):
+            self.export()
+        self.assertFalse(self.output.exists())
+        segment.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.export()
+        self.assertFalse(self.output.exists())
+
+    def test_same_size_changed_firmware_is_rejected(self):
+        segment = self.firmware / "gfp9608.b02"
+        segment.write_bytes(b"X" * segment.stat().st_size)
+        with self.assertRaises(oem.ProbeError):
+            self.export()
+        self.assertFalse(self.output.exists())
+
+    def test_source_file_symlink_and_fifo_are_rejected(self):
+        segment = self.firmware / "gfp9608.b02"
+        preserved = self.root / "preserved"
+        segment.rename(preserved)
+        segment.symlink_to(preserved)
+        with self.assertRaises(OSError):
+            self.export()
+        segment.unlink()
+        os.mkfifo(segment)
+        with self.assertRaises(oem.ProbeError):
+            self.export()
+        self.assertFalse(self.output.exists())
+
+    def test_source_directory_symlinks_are_rejected(self):
+        for source in (self.odm, self.odm / "vendor", self.firmware):
+            with self.subTest(path=source.name):
+                moved = source.with_name(source.name + "-moved")
+                source.rename(moved)
+                source.symlink_to(moved, target_is_directory=True)
+                try:
+                    with self.assertRaises(OSError):
+                        self.export()
+                    self.assertFalse(self.output.exists())
+                finally:
+                    source.unlink()
+                    moved.rename(source)
+
+    def test_existing_output_and_symlink_are_preserved(self):
+        self.output.mkdir()
+        sentinel = self.output / "keep"
+        sentinel.write_text("owner data")
+        with self.assertRaises(FileExistsError):
+            self.export()
+        link = self.root / "linked-output"
+        link.symlink_to(self.output, target_is_directory=True)
+        self.output = link
+        with self.assertRaises(FileExistsError):
+            self.export()
+        self.assertEqual(sentinel.read_text(), "owner data")
+
+    def test_changed_source_removes_export(self):
+        fstat = os.fstat
+        calls = 0
+
+        def inspect(fd):
+            nonlocal calls
+            calls += 1
+            if calls == 10:
+                with (self.firmware / "gfp9608.mdt").open("ab") as stream:
+                    stream.write(b"changed during export")
+            return fstat(fd)
+
+        with patch.object(oem.os, "fstat", side_effect=inspect):
+            with self.assertRaises(oem.ProbeError):
+                self.export()
+        self.assertFalse(self.output.exists())
+
+    def test_incomplete_or_unsafe_manifest_is_rejected(self):
+        entry = self.files.pop("gfp9608.b02")
+        with self.assertRaises(oem.ProbeError):
+            self.export()
+        for name in ("../private", "persist/calibration", "gfp9638.mdt", "/tmp/escape"):
+            self.files[name] = entry
+            with self.subTest(name=name), self.assertRaises(oem.ProbeError):
+                self.export()
+            del self.files[name]
+        self.assertFalse(self.output.exists())
+
+    def test_write_failure_cleans_partial_export(self):
+        open_path = Path.open
+
+        def fail(path, *args, **kwargs):
+            if args and args[0] == "xb":
+                raise OSError("fixture disk full")
+            return open_path(path, *args, **kwargs)
+
+        with patch.object(Path, "open", fail):
+            with self.assertRaises(OSError):
+                self.export()
+        self.assertFalse(self.output.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

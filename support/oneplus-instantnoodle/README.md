@@ -117,13 +117,14 @@ layout. Do not substitute firmware that expects a different sensor layout.
 The 38-file set has been re-extracted from a running handset's preserved stock B
 partition and checked against the manifest.
 
-This is **not yet all firmware required for the complete port**. AudioPD has the
-separate exporter below. GPU/Wi-Fi/BT, remaining ADSP firmware, fingerprint trusted
-applications, modem runtime configuration and per-device camera/sensor/audio
-calibration still need complete acquisition/provisioning recipes. The
+This is **not yet all firmware required for the complete port**. AudioPD and G5
+fingerprint firmware have separate exporters below. GPU/Wi-Fi/BT, remaining ADSP
+firmware, modem runtime configuration and per-device camera/sensor/audio
+calibration still need complete acquisition/provisioning recipes. Extraction
+from Android logical images also remains incomplete. The
 [Android-independence inventory](ANDROID-INDEPENDENCE.md) distinguishes current
-runtime ownership from these installation gaps. Private calibration and subscriber state must
-remain separate from generic firmware. Never collect `modemst1`, `modemst2`,
+runtime ownership from these installation gaps. Private calibration and
+subscriber state must remain separate from generic firmware. Never collect `modemst1`, `modemst2`,
 `fsg`, `fsc`, `persist`, QCN/NV or dumps into a public firmware bundle. Owner
 extraction does not establish redistribution permission for proprietary files.
 
@@ -168,6 +169,42 @@ and an existing destination is never overwritten.
 These are AudioPD runtime files, not the separate voice topology/calibration
 tables or this handset's microphone, sensor or fingerprint private state.
 
+## Export the qualified Goodix G5 trusted application
+
+`export-fingerprint` accepts an owner's already extracted ODM directory. Its
+fixed source paths are `vendor/firmware/gfp9608.mdt` and segments `gfp9608.b00`
+through `gfp9608.b07`. Each of the **nine files, 7,024,944 bytes total**, must
+match the accepted G5 version in `stock-fingerprint.json`. The preserved stock
+ODM set matches the currently qualified fingerprint service's firmware manifest.
+This does not qualify G6 sensors or another trusted-app revision.
+
+```sh
+python3 oneplus8_oem.py export-fingerprint \
+  --odm-root owner-firmware/extracted/odm \
+  --output owner-firmware/fingerprint
+```
+
+This command does not walk the ODM tree. It opens only the fixed directories
+and nine files, refuses symlinks and nonregular files, verifies all inputs before
+creating output, and rechecks their identities afterward. Output is a private
+`firmware/` directory with read-only files and a separate receipt. Existing
+destinations are never overwritten; handled errors remove partial output.
+As with the other exporters, an abrupt termination can leave an incomplete
+directory and must not be treated as a successful release.
+
+The exporter does **not** provision a working fingerprint service by itself.
+Current Linux setup additionally needs this sensor's private factory files
+`gf_persist_unlock.so` and `gf_preprocess_unlock.so`, despite their library-like
+names. Preserve those from the same handset through a separate private workflow.
+They must not be added to the generic firmware bundle. Existing Linux templates,
+Gatekeeper credentials and secure storage are separate state as well; no Android
+enrollments or credentials are imported by this exporter.
+
+The supplied ODM tree is an acquisition prerequisite. Raw `super`/logical-volume
+and snapshot-aware extraction remains a separate installer task, not something
+this file-copy command claims to perform. The accepted blobs stay owner-supplied
+and are not committed to this repository or automatically installed on a phone.
+
 ## Verify the tools
 
 ```sh
@@ -181,6 +218,9 @@ digests, refusal to overwrite existing data, and output-path containment. Instal
 `mtools` and `e2fsprogs` to run the filesystem tests rather than skipping them.
 AudioPD tests also cover source changes during extraction, nonblocking rejection
 of FIFO inputs, missing ext4 files, and provisioner-compatible permissions.
+Fingerprint tests check the actual opened path allowlist, source and destination
+symlinks, wrong/missing segments, source changes, private permissions and cleanup
+after write failure. Adjacent private state and other sensor firmware stay unread.
 
 ## Before automating a bootloader replacement
 
