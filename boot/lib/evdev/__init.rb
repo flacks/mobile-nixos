@@ -27,7 +27,15 @@ module Evdev
     # Check them *all*. We can't know which is a keyboard.
     Dir.glob("/dev/input/event*").each do |dev_path|
 
-      File.open(dev_path, "r") do |dev|
+      # An input device can disappear after enumeration, for example when a
+      # USB keyboard is unplugged while the boot menu is polling held keys.
+      begin
+        dev = File.open(dev_path, "r")
+      rescue Errno::ENOENT, Errno::ENODEV
+        next
+      end
+
+      begin
         fd = dev.fileno
         evdev = FFI.libevdev_new()
 
@@ -52,6 +60,8 @@ module Evdev
 
         FFI.libevdev_free(evdev)
         return ret if ret
+      ensure
+        dev.close
       end
     end
 
