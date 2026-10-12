@@ -12,6 +12,7 @@ import stat
 import struct
 import subprocess
 import sys
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -242,6 +243,116 @@ def export_firmware(image, destination, manifest_path):
         os.close(fd)
 
 
+def verified_source(stack, path, expected, maximum, allow_block=False):
+    """Hold a read-only source descriptor for the entire export."""
+    fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+    stack.callback(os.close, fd)
+    info = os.fstat(fd)
+    if allow_block and stat.S_ISBLK(info.st_mode):
+        size, _ = geometry(fd, maximum)
+    elif stat.S_ISREG(info.st_mode):
+        size = info.st_size
+    else:
+        raise ProbeError("Unsupported firmware source")
+    if (
+        not 0 < size <= maximum
+        or size != expected["bytes"]
+        or digest_fd(fd, size) != expected["sha256"]
+    ):
+        raise ProbeError("Unrecognized firmware source; no files exported")
+    return fd
+
+
+def export_audio_pd(image, avs_config, destination, manifest_path):
+    """Export qualified DSP libraries and AVS configuration without mounting."""
+    manifest = json.loads(manifest_path.read_text())
+    if manifest.get("schema") != 1:
+        raise ProbeError("Unsupported export manifest")
+    reader = shutil.which("debugfs")
+    if reader is None:
+        raise ProbeError("Install e2fsprogs before exporting AudioPD firmware")
+    created = False
+    with ExitStack() as stack:
+        sources = manifest["sources"]
+        image_fd = verified_source(
+            stack, image, sources["dsp_image"], 256 * 1024 * 1024, allow_block=True
+        )
+        config_fd = verified_source(
+            stack, avs_config, sources["avs_config"], 4 * 1024 * 1024
+        )
+        try:
+            destination.mkdir(mode=0o700)
+            created = True
+            root = destination / "root"
+            root.mkdir(mode=0o700)
+            files = {}
+            for name, expected in manifest["files"].items():
+                relative = Path(name)
+                if (
+                    not relative.parts
+                    or relative.is_absolute()
+                    or ".." in relative.parts
+                    or str(relative) != name
+                ):
+                    raise ProbeError("Invalid AudioPD export destination")
+                target = root / relative
+                parent = root
+                for part in relative.parts[:-1]:
+                    parent = parent / part
+                    parent.mkdir(exist_ok=True, mode=0o700)
+                with target.open("xb") as stream:
+                    os.fchmod(stream.fileno(), 0o400)
+                    if expected["source"] == "dsp_image":
+                        path = expected["ext4_path"]
+                        if not re.fullmatch(r"/adsp/[a-zA-Z0-9_.-]+", path):
+                            raise ProbeError("Invalid allowlisted DSP path")
+                        result = subprocess.run(
+                            [reader, "-R", "cat " + path, f"/proc/self/fd/{image_fd}"],
+                            stdout=stream,
+                            stderr=subprocess.DEVNULL,
+                            pass_fds=(image_fd,),
+                            timeout=120,
+                            check=False,
+                        )
+                        if result.returncode != 0:
+                            raise ProbeError("DSP extraction failed")
+                    elif expected["source"] == "avs_config":
+                        stream.write(
+                            os.pread(config_fd, sources["avs_config"]["bytes"], 0)
+                        )
+                    else:
+                        raise ProbeError("Unknown AudioPD source")
+                with target.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if (
+                    target.stat().st_size != expected["bytes"]
+                    or digest != expected["sha256"]
+                ):
+                    raise ProbeError("Extracted AudioPD firmware identity mismatch")
+                files[name] = {"bytes": expected["bytes"], "sha256": digest}
+            for key, fd in (("dsp_image", image_fd), ("avs_config", config_fd)):
+                info = os.fstat(fd)
+                if (
+                    stat.S_ISREG(info.st_mode) and info.st_size != sources[key]["bytes"]
+                ) or digest_fd(fd, sources[key]["bytes"]) != sources[key]["sha256"]:
+                    raise ProbeError("AudioPD source changed during extraction")
+            receipt = {
+                "schema": 1,
+                "component": "audio-pd",
+                "device_writes": False,
+                "sources": sources,
+                "files": files,
+            }
+            (destination / "manifest.json").write_text(
+                json.dumps(receipt, indent=2) + "\n"
+            )
+            return receipt
+        except BaseException:
+            if created:
+                shutil.rmtree(destination)
+            raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -258,10 +369,23 @@ def main():
         required=True,
         help="new private directory; never overwritten",
     )
+    audio = commands.add_parser(
+        "export-audio-pd", help="export qualified stock AudioPD voice firmware"
+    )
+    audio.add_argument("--dsp-image", type=Path, required=True)
+    audio.add_argument("--avs-config", type=Path, required=True)
+    audio.add_argument(
+        "--output", type=Path, required=True, help="new private directory"
+    )
     args = parser.parse_args()
     try:
         if args.command == "probe":
             result = probe()
+        elif args.command == "export-audio-pd":
+            manifest = Path(__file__).with_name("stock-audio-pd.json")
+            result = export_audio_pd(
+                args.dsp_image, args.avs_config, args.output, manifest
+            )
         else:
             manifest = Path(__file__).with_name("stock-firmware.json")
             result = export_firmware(args.modem_image, args.output, manifest)

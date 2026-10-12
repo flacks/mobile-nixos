@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "sources": {
+    "dsp_image": {
+      "bytes": 67108864,
+      "sha256": "f529fec691f6d35ce3b763678f1b398f103f84255727ad77103633200058116b"
+    },
+    "avs_config": {
+      "bytes": 1284,
+      "sha256": "6f8111f6894a4ec59450a3ca170dcace5043f5a5c63ecb11b567a74a9c42ec90"
+    }
+  },
+  "files": {
+    "acdb/adsp_avs_config.acdb": {
+      "source": "avs_config",
+      "bytes": 1284,
+      "sha256": "6f8111f6894a4ec59450a3ca170dcace5043f5a5c63ecb11b567a74a9c42ec90"
+    },
+    "dsp/adsp/fluence_voiceplus_module.so.1": {
+      "source": "dsp_image",
+      "ext4_path": "/adsp/fluence_voiceplus_module.so.1",
+      "bytes": 138864,
+      "sha256": "dc3d955dad316f6009512947f353be4b947aa32a26c8b8d25dd66bf1813370c2"
+    },
+    "dsp/adsp/mmecns_module.so.1": {
+      "source": "dsp_image",
+      "ext4_path": "/adsp/mmecns_module.so.1",
+      "bytes": 538520,
+      "sha256": "e1a9eeb1785937c4d2193f9b8692e57e9b6da81352d2ed38e84dcca727228527"
+    },
+    "dsp/adsp/smecns_v2_module_fv9.so.1": {
+      "source": "dsp_image",
+      "ext4_path": "/adsp/smecns_v2_module_fv9.so.1",
+      "bytes": 265176,
+      "sha256": "13576e78223d98ded47361f1bc656b6d9b48b918cf6b2912d726837f264d81f0"
+    }
+  }
+}

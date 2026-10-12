@@ -28,7 +28,7 @@ provide this access: the probe is not a method for obtaining it.
 Nix callers can package this optional tool with
 `pkgs.callPackage ./support/oneplus-instantnoodle { }`, using their pinned
 Nixpkgs. Its `oneplus8-owner-tools` command accepts the same subcommands. The
-package runs all tests, including the real FAT cases, during its build. Nothing
+package runs all tests, including real FAT and ext4 cases, during its build. Nothing
 here automatically adds the tool or its export dependencies to phone profiles.
 
 The JSON contains filtered public boot fields, full partition digests for both
@@ -117,13 +117,56 @@ layout. Do not substitute firmware that expects a different sensor layout.
 The 38-file set has been re-extracted from a running handset's preserved stock B
 partition and checked against the manifest.
 
-This is **not yet all firmware required for the complete port**. GPU/Wi-Fi/BT,
-ADSP/AudioPD, fingerprint trusted applications, modem runtime configuration and
-per-device camera/sensor/audio calibration still need their own qualified
-acquisition/provisioning recipes. Private calibration and subscriber state must
+This is **not yet all firmware required for the complete port**. AudioPD has the
+separate exporter below. GPU/Wi-Fi/BT, remaining ADSP firmware, fingerprint trusted
+applications, modem runtime configuration and per-device camera/sensor/audio
+calibration still need complete acquisition/provisioning recipes. The
+[Android-independence inventory](ANDROID-INDEPENDENCE.md) distinguishes current
+runtime ownership from these installation gaps. Private calibration and subscriber state must
 remain separate from generic firmware. Never collect `modemst1`, `modemst2`,
 `fsg`, `fsc`, `persist`, QCN/NV or dumps into a public firmware bundle. Owner
 extraction does not establish redistribution permission for proprietary files.
+
+## Export the qualified AudioPD voice files
+
+`export-audio-pd` requires `e2fsprogs` (`debugfs`) as well as Python. It accepts
+the 67,108,864-byte stock DSP image with SHA-256
+`f529fec691f6d35ce3b763678f1b398f103f84255727ad77103633200058116b`
+and the 1,284-byte vendor AVS configuration with SHA-256
+`6f8111f6894a4ec59450a3ca170dcace5043f5a5c63ecb11b567a74a9c42ec90`.
+The configuration's original path is
+`/vendor/etc/acdbdata/adsp_avs_config.acdb`. Preserve the actual file from the
+owner's matching vendor image; an ODM symlink to it is not its contents.
+Automated acquisition of vendor logical extents and Android snapshot handling
+is still pending; this command takes an already acquired configuration file.
+
+```sh
+umask 077
+ssh phone 'sudo dd if=/dev/disk/by-partlabel/dsp_b bs=1048576 status=none' \
+  > owner-firmware/dsp_b.img
+python3 oneplus8_oem.py export-audio-pd \
+  --dsp-image owner-firmware/dsp_b.img \
+  --avs-config owner-firmware/adsp_avs_config.acdb \
+  --output owner-firmware/audio-pd
+```
+
+The exporter opens both sources read-only, checks their complete size/digests,
+uses `debugfs` without write mode or a kernel filesystem mount, and rechecks the
+sources afterward. Only the three allowlisted `/adsp/` libraries and AVS
+configuration are copied: **four files, 943,844 bytes**. Every output is checked
+against `stock-audio-pd.json`. No firmware contents or private input paths appear
+in the receipt. A matching generic hash does not authorize redistributing a blob.
+
+`audio-pd/root/` is a private directory tree with read-only files, suitable for
+the existing `oneplus8-provision-audio-pd --source /path/to/audio-pd/root` helper
+when copied privately with root ownership to the target. The receipt lives
+outside that served tree. The exporter does not install or replace live state.
+Keep the receipt with the output and check it before provisioning: an abrupt
+termination can leave an incomplete directory. Unknown sources fail closed,
+and an existing destination is never overwritten.
+
+These are AudioPD runtime files, not the separate voice topology/calibration
+tables or this handset's microphone, sensor or fingerprint private state.
 
 ## Verify the tools
 
@@ -135,7 +178,9 @@ The suite checks variant selection with identical firmware, unknown/conflicting
 identity, filtering of private arguments, the one-byte FRP read, and real FAT
 extraction with adjacent private EFS data. It also checks wrong source/payload
 digests, refusal to overwrite existing data, and output-path containment. Install
-`mtools` to run the FAT tests rather than skipping them.
+`mtools` and `e2fsprogs` to run the filesystem tests rather than skipping them.
+AudioPD tests also cover source changes during extraction, nonblocking rejection
+of FIFO inputs, missing ext4 files, and provisioner-compatible permissions.
 
 ## Before automating a bootloader replacement
 
@@ -176,5 +221,7 @@ compose it, not duplicate it. First public installation should produce the same
 lean closure, generation menu, updater and recovery behavior for both handsets.
 
 Publication still needs clean-room installation qualification on an IN2017,
-license review and complete acquisition recipes. Retain Android B while its
-remaining dependencies and future Android-independent re-unlock are unresolved.
+license review and complete acquisition recipes. Retain Android B until the
+dependency and independent-recovery gates in the inventory pass. Bootloader
+replacement and relocking are separate projects; neither is required to retire
+Android on a currently unlocked handset.

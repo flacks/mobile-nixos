@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -198,6 +199,151 @@ class ExportTests(unittest.TestCase):
         with self.assertRaises(oem.ProbeError):
             oem.export_firmware(self.image, self.root / "export", self.manifest)
         self.assertFalse((self.root / "escaped.mbn").exists())
+
+
+@unittest.skipUnless(
+    all(shutil.which(tool) for tool in ("mke2fs", "debugfs")),
+    "e2fsprogs is required for real ext4 integration tests",
+)
+class AudioPDExportTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        tree = self.root / "dsp-tree"
+        (tree / "adsp").mkdir(parents=True)
+        self.library = b"qualified DSP library fixture\0"
+        (tree / "adsp/voice.so.1").write_bytes(self.library)
+        (tree / "private-adjacent-data").write_bytes(b"do not export")
+        self.image = self.root / "dsp.img"
+        with self.image.open("wb") as stream:
+            stream.truncate(16 * 1024 * 1024)
+        subprocess.run(
+            ["mke2fs", "-q", "-t", "ext4", "-F", "-d", str(tree), str(self.image)],
+            capture_output=True,
+            check=True,
+        )
+        self.config = self.root / "avs.acdb"
+        self.config.write_bytes(b"qualified AVS fixture")
+        self.data = {
+            "schema": 1,
+            "sources": {
+                "dsp_image": self.identity(self.image),
+                "avs_config": self.identity(self.config),
+            },
+            "files": {
+                "acdb/adsp_avs_config.acdb": {
+                    "source": "avs_config",
+                    **self.identity(self.config),
+                },
+                "dsp/adsp/voice.so.1": {
+                    "source": "dsp_image",
+                    "ext4_path": "/adsp/voice.so.1",
+                    "bytes": len(self.library),
+                    "sha256": hashlib.sha256(self.library).hexdigest(),
+                },
+            },
+        }
+        self.manifest = self.root / "manifest.json"
+        self.output = self.root / "export"
+
+    def identity(self, path):
+        return {
+            "bytes": path.stat().st_size,
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+
+    def export(self):
+        self.manifest.write_text(json.dumps(self.data))
+        return oem.export_audio_pd(self.image, self.config, self.output, self.manifest)
+
+    def test_real_ext4_exports_only_approved_files_with_provisionable_permissions(self):
+        receipt = self.export()
+        self.assertEqual(
+            (self.output / "root/dsp/adsp/voice.so.1").read_bytes(), self.library
+        )
+        self.assertEqual(set(receipt["files"]), set(self.data["files"]))
+        self.assertFalse(receipt["device_writes"])
+        self.assertNotIn(str(self.root), json.dumps(receipt))
+        self.assertEqual(self.identity(self.image), self.data["sources"]["dsp_image"])
+        self.assertEqual(self.identity(self.config), self.data["sources"]["avs_config"])
+        actual = set()
+        for path in self.output.rglob("*"):
+            if path.is_dir():
+                self.assertEqual(path.stat().st_mode & 0o777, 0o700)
+            elif path.name != "manifest.json":
+                self.assertEqual(path.stat().st_mode & 0o777, 0o400)
+                actual.add(str(path.relative_to(self.output / "root")))
+        self.assertEqual(actual, set(self.data["files"]))
+
+    def test_unknown_image_or_config_leaves_no_export(self):
+        for key in self.data["sources"]:
+            with self.subTest(source=key):
+                old = self.data["sources"][key]["sha256"]
+                self.data["sources"][key]["sha256"] = "0" * 64
+                with self.assertRaises(oem.ProbeError):
+                    self.export()
+                self.assertFalse(self.output.exists())
+                self.data["sources"][key]["sha256"] = old
+
+    def test_fifo_source_does_not_block(self):
+        self.config.unlink()
+        os.mkfifo(self.config)
+        with self.assertRaises(oem.ProbeError):
+            self.export()
+        self.assertFalse(self.output.exists())
+
+    def test_missing_payload_or_wrong_digest_cleans_partial_export(self):
+        entry = self.data["files"]["dsp/adsp/voice.so.1"]
+        for field, value in [("ext4_path", "/adsp/missing.so"), ("sha256", "0" * 64)]:
+            with self.subTest(field=field):
+                old = entry[field]
+                entry[field] = value
+                with self.assertRaises(oem.ProbeError):
+                    self.export()
+                self.assertFalse(self.output.exists())
+                entry[field] = old
+
+    def test_existing_output_and_symlink_are_preserved(self):
+        existing = self.root / "existing"
+        existing.mkdir()
+        sentinel = existing / "keep"
+        sentinel.write_text("owner data")
+        link = self.root / "link"
+        link.symlink_to(existing, target_is_directory=True)
+        for output in (existing, link):
+            self.output = output
+            with self.assertRaises(FileExistsError):
+                self.export()
+        self.assertEqual(sentinel.read_text(), "owner data")
+
+    def test_unsafe_manifest_paths_are_rejected(self):
+        original = self.data["files"].copy()
+        for path in ("../outside", "/outside", "dsp/../outside", "", "dsp//file"):
+            self.data["files"] = {path: original["dsp/adsp/voice.so.1"]}
+            with self.subTest(path=path), self.assertRaises(oem.ProbeError):
+                self.export()
+            self.assertFalse(self.output.exists())
+        self.data["files"] = original
+        for path in ("/adsp/../../private", "/adsp/voice.so.1\nquit", "/private"):
+            self.data["files"]["dsp/adsp/voice.so.1"]["ext4_path"] = path
+            with self.subTest(path=path), self.assertRaises(oem.ProbeError):
+                self.export()
+            self.assertFalse(self.output.exists())
+
+    def test_source_change_during_extraction_is_rejected(self):
+        run = subprocess.run
+
+        def change_source(*args, **kwargs):
+            result = run(*args, **kwargs)
+            with self.config.open("ab") as stream:
+                stream.write(b"changed")
+            return result
+
+        with patch.object(oem.subprocess, "run", side_effect=change_source):
+            with self.assertRaises(oem.ProbeError):
+                self.export()
+        self.assertFalse(self.output.exists())
 
 
 if __name__ == "__main__":
