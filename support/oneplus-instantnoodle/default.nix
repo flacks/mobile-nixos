@@ -4,21 +4,24 @@
   python3,
   mtools,
   e2fsprogs,
+  erofs-utils,
   makeWrapper,
 }:
 
 stdenvNoCC.mkDerivation {
   pname = "oneplus8-owner-tools";
-  version = "0.3";
+  version = "0.4";
 
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
       ./oneplus8_oem.py
       ./test_oneplus8_oem.py
+      ./test_platform_export.py
       ./stock-firmware.json
       ./stock-audio-pd.json
       ./stock-fingerprint.json
+      ./stock-platform.json
       ./README.md
       ./ANDROID-INDEPENDENCE.md
     ];
@@ -28,18 +31,19 @@ stdenvNoCC.mkDerivation {
     python3
     mtools
     e2fsprogs
+    erofs-utils
   ];
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    ${python3.interpreter} -m unittest -v test_oneplus8_oem.py
+    ${python3.interpreter} -m unittest discover -v
     runHook postCheck
   '';
 
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/share/oneplus8-owner-tools"
-    cp oneplus8_oem.py stock-firmware.json stock-audio-pd.json stock-fingerprint.json \
+    cp oneplus8_oem.py stock-firmware.json stock-audio-pd.json stock-fingerprint.json stock-platform.json \
       README.md ANDROID-INDEPENDENCE.md \
       "$out/share/oneplus8-owner-tools/"
     makeWrapper ${python3.interpreter} "$out/bin/oneplus8-owner-tools" \
@@ -48,6 +52,7 @@ stdenvNoCC.mkDerivation {
         lib.makeBinPath [
           mtools
           e2fsprogs
+          erofs-utils
         ]
       }
     runHook postInstall

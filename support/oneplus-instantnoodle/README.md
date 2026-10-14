@@ -117,11 +117,11 @@ layout. Do not substitute firmware that expects a different sensor layout.
 The 38-file set has been re-extracted from a running handset's preserved stock B
 partition and checked against the manifest.
 
-This is **not yet all firmware required for the complete port**. AudioPD and G5
-fingerprint firmware have separate exporters below. GPU/Wi-Fi/BT, remaining ADSP
-firmware, modem runtime configuration and per-device camera/sensor/audio
-calibration still need complete acquisition/provisioning recipes. Extraction
-from Android logical images also remains incomplete. The
+This is **not yet all firmware required for the complete port**. AudioPD, G5
+fingerprint and stock platform inputs have separate exporters below. Runtime
+selection of the stock platform versions, modem runtime configuration and
+per-device camera/sensor/audio calibration still need complete provisioning
+recipes. Acquisition of Android logical images also remains incomplete. The
 [Android-independence inventory](ANDROID-INDEPENDENCE.md) distinguishes current
 runtime ownership from these installation gaps. Private calibration and
 subscriber state must remain separate from generic firmware. Never collect `modemst1`, `modemst2`,
@@ -205,6 +205,58 @@ and snapshot-aware extraction remains a separate installer task, not something
 this file-copy command claims to perform. The accepted blobs stay owner-supplied
 and are not committed to this repository or automatically installed on a phone.
 
+## Acquire stock GPU, DSP, Wi-Fi and Bluetooth inputs
+
+`export-platform` reads three complete, digest-pinned images using `mtools` and
+`erofs-utils`, without mounting a filesystem or creating device-mapper mappings:
+
+| Input | Bytes | SHA-256 |
+| --- | ---: | --- |
+| `modem_b` FAT image | 536,870,912 | `37c8b68992f843f5eecf7b488b25cc56a4c45b6a17e31eb521d870af612a7227` |
+| `bluetooth_b` FAT image | 1,048,576 | `65708199ba72bddc45231ae38cb765aae989a1844c6a15d0c07b5d33832f2e63` |
+| Resolved vendor EROFS image | 960,290,816 | `7dccb4a4f114f6f6c465e9011ce9d0b9eb5cae35e3fe39b196e97136c1a8af3d` |
+
+The vendor input is a standalone logical filesystem image acquired from the
+matching owner installation. It is **not** the raw `super` partition or a sparse
+Android image. Resolving logical extents and any pending snapshots is still an
+acquisition prerequisite; this command does not assume a base extent view is the
+current Android filesystem. Unknown images fail before output is created.
+
+```sh
+umask 077
+ssh phone 'sudo dd if=/dev/disk/by-partlabel/bluetooth_b bs=1048576 status=none' \
+  > owner-firmware/bluetooth_b.img
+python3 oneplus8_oem.py export-platform \
+  --modem-image owner-firmware/modem_b.img \
+  --bluetooth-image owner-firmware/bluetooth_b.img \
+  --vendor-image owner-firmware/vendor.img \
+  --output owner-firmware/platform
+```
+
+The output contains **56 files, 26,115,014 bytes**, under `firmware/`: ADSP, CDSP
+and Venus metadata/segments; three DSP service descriptions; Wi-Fi firmware and
+stock board data; two QCA6390 Bluetooth files; and four GPU/IPA inputs. Fixed
+paths and complete input/output hashes are in `stock-platform.json`. The tool
+never walks the source filesystems or reads EFS, `persist`, subscriber data,
+enrollment or handset calibration. Output directories are private and payloads
+read-only. Existing destinations are refused, handled failures remove partial
+output, and each held source is checked again before writing the receipt.
+An interrupted export without its completion receipt is not usable output.
+
+This is an **acquisition bundle, not a replacement firmware package**. The
+receipt deliberately reports `runtime_substitution_qualified: false`. The
+October 2026 development port uses a different firmware mix: stock
+`a650_gmu.bin`, `htbtfw20.tlv` and `htnv20.bin` match its pinned files exactly,
+but the compared SQE, ZAP, IPA and Wi-Fi firmware differ. ADSP/CDSP/Venus remain
+in stock split form; the current device configuration requests monolithic
+images. Stock `bdwlan.elf` is not a mainline `board-2.bin` container. A separate
+conversion/version-selection and hardware qualification step is required before
+using differing inputs. No image is flashed and no running service is changed.
+
+Keep original inputs and receipts privately. These files are generic factory
+inputs, not substitutes for each handset's calibration or secure state. Their
+extraction does not grant permission to redistribute proprietary payloads.
+
 ## Verify the tools
 
 ```sh
@@ -215,12 +267,16 @@ The suite checks variant selection with identical firmware, unknown/conflicting
 identity, filtering of private arguments, the one-byte FRP read, and real FAT
 extraction with adjacent private EFS data. It also checks wrong source/payload
 digests, refusal to overwrite existing data, and output-path containment. Install
-`mtools` and `e2fsprogs` to run the filesystem tests rather than skipping them.
+`mtools`, `e2fsprogs` and `erofs-utils` to run the filesystem tests rather than
+skipping them. Use `python3 -m unittest discover -v` to include the platform tests.
 AudioPD tests also cover source changes during extraction, nonblocking rejection
 of FIFO inputs, missing ext4 files, and provisioner-compatible permissions.
 Fingerprint tests check the actual opened path allowlist, source and destination
 symlinks, wrong/missing segments, source changes, private permissions and cleanup
 after write failure. Adjacent private state and other sensor firmware stay unread.
+Platform tests use real FAT and EROFS images, verify the actual extraction path
+allowlist, and exercise bad source/output identities, missing payloads, FIFO
+sources, changed sources, destination escapes and preservation of existing data.
 
 ## Before automating a bootloader replacement
 

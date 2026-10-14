@@ -1,6 +1,6 @@
 # OnePlus 8 Android-independence inventory
 
-Source audit: 2026-10-12. This describes the current development port, including
+Source audit: 2026-10-13. This describes the current development port, including
 shared services not yet moved out of its companion development configuration.
 It is a preservation and provisioning inventory, **not a partition deletion
 script or a complete public installer**. Keep the existing OEM firmware and
@@ -16,7 +16,7 @@ recipe does not imply that Android must run for that service to function.
 | Component | Current Linux input | What must be preserved or completed |
 | --- | --- | --- |
 | Boot, power and trusted execution | Retained OEM boot chain, TEE and board firmware; Mobile NixOS kernel and stage 1 | Preserve the exact working OEM set, board records and secure storage. Unlock/relock and firmware upgrades can change key usability; none is part of Android removal. |
-| GPU, Wi-Fi, Bluetooth and SM8250 remote processors | Immutable device firmware package, defined in `devices/oneplus-instantnoodle/firmware/default.nix` | Two pinned third-party firmware sources currently provide these blobs. Finish owner extraction, component/version manifests and redistribution review. Do not mistake a shared blob for per-device calibration. |
+| GPU, Wi-Fi, Bluetooth and SM8250 remote processors | Immutable device firmware package, defined in `devices/oneplus-instantnoodle/firmware/default.nix` | `export-platform` acquires 56 fixed stock files from pinned modem, Bluetooth and resolved vendor images. The two Bluetooth files and GPU GMU match the current package; other compared versions differ. Finish logical-image acquisition, split-image/board-data conversion, runtime version selection and qualification before substituting the stock set. Do not mistake a shared blob for per-device calibration. |
 | SDX55 boot and SLPI | Private firmware input, copied into Linux firmware lookup paths | `export` reproduces the accepted 15 SDX55 and 23 SLPI generic files. Keep this firmware revision paired with the qualified driver and sensor SMEM layout. |
 | Modem runtime and subscriber state | Separate runtime firmware input and EFS service | Finish the runtime-file acquisition manifest. EFS/NV is handset-specific and remains outside the generic package. Preserve the physical EFS partitions and the qualified EFS service's private state; generic firmware is not a replacement for them. |
 | AudioPD call-audio libraries | Provisioned `/var/lib/oneplus8-audio-pd/root` | `export-audio-pd` reproduces all four accepted files. `oneplus8-provision-audio-pd` verifies and installs them without an Android mount. Automate acquisition of the vendor AVS input before calling the installer complete. |

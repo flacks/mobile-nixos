@@ -434,6 +434,125 @@ def export_fingerprint(source, destination, manifest_path):
             raise
 
 
+def export_platform(inputs, destination, manifest_path):
+    """Acquire fixed generic platform files; do not select runtime replacements."""
+    manifest = json.loads(manifest_path.read_text())
+    # Keep physical calibration, EFS and other trusted apps outside this scope.
+    rules = {
+        "modem_image": (
+            1024 * 1024 * 1024,
+            r"/image/(?:(?:adsp|cdsp|venus)\.(?:mdt|b[0-9]{2})|"
+            r"(?:adspr|adspua|cdspr)\.jsn|qca6390/(?:amss20\.bin|m3\.bin|bdwlan\.elf))",
+        ),
+        "bluetooth_image": (
+            8 * 1024 * 1024,
+            r"/image/(?:htbtfw20\.tlv|htnv20\.bin)",
+        ),
+        "vendor_image": (
+            2 * 1024 * 1024 * 1024,
+            r"/firmware/(?:a650_gmu\.bin|a650_sqe\.fw|a650_zap\.elf|ipa_fws\.elf)",
+        ),
+    }
+    if (
+        manifest.get("schema") != 1
+        or set(manifest.get("sources", {})) != set(rules)
+        or set(inputs) != set(rules)
+        or not 0 < len(manifest.get("files", {})) <= 128
+    ):
+        raise ProbeError("Unsupported platform manifest")
+    files = manifest["files"]
+    for name, entry in files.items():
+        relative = Path(name)
+        source = entry["source"]
+        if (
+            not relative.parts
+            or relative.is_absolute()
+            or ".." in relative.parts
+            or str(relative) != name
+            or relative.parts[0] not in ("qcom", "qca", "ath11k")
+            or source not in rules
+            or not re.fullmatch(rules[source][1], entry["path"])
+            or not 0 < entry["bytes"] <= 64 * 1024 * 1024
+        ):
+            raise ProbeError("Invalid platform export path or size")
+    readers = {name: shutil.which(name) for name in ("mtype", "dump.erofs")}
+    if not all(readers.values()):
+        raise ProbeError("Install mtools and erofs-utils before exporting")
+    created = False
+    with ExitStack() as stack:
+        descriptors = {
+            key: verified_source(
+                stack, inputs[key], manifest["sources"][key], rule[0], allow_block=True
+            )
+            for key, rule in rules.items()
+        }
+        try:
+            destination.mkdir(mode=0o700)
+            created = True
+            root = destination / "firmware"
+            root.mkdir(mode=0o700)
+            for name, entry in files.items():
+                fd = descriptors[entry["source"]]
+                image = f"/proc/self/fd/{fd}"
+                if entry["source"] == "vendor_image":
+                    command = [
+                        readers["dump.erofs"],
+                        "--cat",
+                        "--path=" + entry["path"],
+                        image,
+                    ]
+                else:
+                    command = [readers["mtype"], "-i", image, "::" + entry["path"]]
+                target = root / name
+                parent = root
+                for part in Path(name).parts[:-1]:
+                    parent = parent / part
+                    parent.mkdir(exist_ok=True, mode=0o700)
+                with target.open("xb") as stream:
+                    os.fchmod(stream.fileno(), 0o400)
+                    result = subprocess.run(
+                        command,
+                        stdout=stream,
+                        stderr=subprocess.DEVNULL,
+                        env=dict(os.environ, MTOOLSRC="/dev/null"),
+                        pass_fds=(fd,),
+                        timeout=120,
+                        check=False,
+                    )
+                if result.returncode != 0 or target.stat().st_size != entry["bytes"]:
+                    raise ProbeError("Platform extraction failed")
+                with target.open("rb") as stream:
+                    if (
+                        hashlib.file_digest(stream, "sha256").hexdigest()
+                        != entry["sha256"]
+                    ):
+                        raise ProbeError("Platform output identity mismatch")
+            for key, fd in descriptors.items():
+                expected = manifest["sources"][key]
+                info = os.fstat(fd)
+                if (
+                    stat.S_ISREG(info.st_mode) and info.st_size != expected["bytes"]
+                ) or digest_fd(fd, expected["bytes"]) != expected["sha256"]:
+                    raise ProbeError("Platform source changed during export")
+            receipt = {
+                "schema": 1,
+                "component": "sm8250-platform-acquisition",
+                "device_writes": False,
+                "private_state_exported": False,
+                "runtime_substitution_qualified": False,
+                "sources": manifest["sources"],
+                "files": files,
+            }
+            with (destination / "manifest.json").open("x") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(json.dumps(receipt, indent=2) + "\n")
+            return receipt
+        except BaseException:
+            if created:
+                shutil.rmtree(destination)
+            raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -466,6 +585,14 @@ def main():
     fingerprint.add_argument(
         "--output", type=Path, required=True, help="new private directory"
     )
+    platform = commands.add_parser(
+        "export-platform", help="acquire stock GPU, DSP, Wi-Fi and Bluetooth inputs"
+    )
+    for source in ("modem", "bluetooth", "vendor"):
+        platform.add_argument(f"--{source}-image", type=Path, required=True)
+    platform.add_argument(
+        "--output", type=Path, required=True, help="new private directory"
+    )
     args = parser.parse_args()
     try:
         if args.command == "probe":
@@ -478,6 +605,16 @@ def main():
         elif args.command == "export-fingerprint":
             manifest = Path(__file__).with_name("stock-fingerprint.json")
             result = export_fingerprint(args.odm_root, args.output, manifest)
+        elif args.command == "export-platform":
+            manifest = Path(__file__).with_name("stock-platform.json")
+            result = export_platform(
+                {
+                    name: getattr(args, name)
+                    for name in ("modem_image", "bluetooth_image", "vendor_image")
+                },
+                args.output,
+                manifest,
+            )
         else:
             manifest = Path(__file__).with_name("stock-firmware.json")
             result = export_firmware(args.modem_image, args.output, manifest)

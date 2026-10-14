@@ -1,0 +1,355 @@
+{
+  "schema": 1,
+  "sources": {
+    "modem_image": {
+      "bytes": 536870912,
+      "sha256": "37c8b68992f843f5eecf7b488b25cc56a4c45b6a17e31eb521d870af612a7227"
+    },
+    "bluetooth_image": {
+      "bytes": 1048576,
+      "sha256": "65708199ba72bddc45231ae38cb765aae989a1844c6a15d0c07b5d33832f2e63"
+    },
+    "vendor_image": {
+      "bytes": 960290816,
+      "sha256": "7dccb4a4f114f6f6c465e9011ce9d0b9eb5cae35e3fe39b196e97136c1a8af3d"
+    }
+  },
+  "files": {
+    "ath11k/QCA6390/hw2.0/amss.bin": {
+      "source": "modem_image",
+      "path": "/image/qca6390/amss20.bin",
+      "bytes": 4372624,
+      "sha256": "d0a68f27e154d7da2bef19490d54998e2bc5f8965cd13b90438b547f84e0dd95"
+    },
+    "ath11k/QCA6390/hw2.0/bdwlan.elf": {
+      "source": "modem_image",
+      "path": "/image/qca6390/bdwlan.elf",
+      "bytes": 57932,
+      "sha256": "7fdcdadb0b12b5e7e8cc5b71a7b429ed02aaf8d65edabcec2a97ad49db95e251"
+    },
+    "ath11k/QCA6390/hw2.0/m3.bin": {
+      "source": "modem_image",
+      "path": "/image/qca6390/m3.bin",
+      "bytes": 266668,
+      "sha256": "7cf0f1cb9b4e81f1e65fe7954824c2f3bf6b90d611b68e62ede60053e0ee2333"
+    },
+    "qca/htbtfw20.tlv": {
+      "source": "bluetooth_image",
+      "path": "/image/htbtfw20.tlv",
+      "bytes": 205836,
+      "sha256": "e4d3d107db0e5e76b4d4ee14961c35bdeeb3533f316c6ed23546ea120eaad286"
+    },
+    "qca/htnv20.bin": {
+      "source": "bluetooth_image",
+      "path": "/image/htnv20.bin",
+      "bytes": 5815,
+      "sha256": "ad187a1d94c60cb39fd7bb30e1ddbb0c5dffbebc4e61f474dab21d482644eb1b"
+    },
+    "qcom/a650_gmu.bin": {
+      "source": "vendor_image",
+      "path": "/firmware/a650_gmu.bin",
+      "bytes": 41548,
+      "sha256": "df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c"
+    },
+    "qcom/a650_sqe.fw": {
+      "source": "vendor_image",
+      "path": "/firmware/a650_sqe.fw",
+      "bytes": 31488,
+      "sha256": "2a6a0a8390434de2f27df2ec9d6fa7a30a31b32aa4e799aa75c809167c228a3f"
+    },
+    "qcom/sm8250/OnePlus/a650_zap.mbn": {
+      "source": "vendor_image",
+      "path": "/firmware/a650_zap.elf",
+      "bytes": 13964,
+      "sha256": "1a7a2b84adc1582ec71f5138358521190ce307c8ccc30aeb95ba889f9e470105"
+    },
+    "qcom/sm8250/OnePlus/adsp.b00": {
+      "source": "modem_image",
+      "path": "/image/adsp.b00",
+      "bytes": 692,
+      "sha256": "3381d3408893da022ff42a24fa5119cbd2ae9c47c6aeb20c908ac404be03f058"
+    },
+    "qcom/sm8250/OnePlus/adsp.b01": {
+      "source": "modem_image",
+      "path": "/image/adsp.b01",
+      "bytes": 7528,
+      "sha256": "1032e1cddbf0808b158d28f6aaddaf2656b91e30453c8eee2e5378f0e889cf72"
+    },
+    "qcom/sm8250/OnePlus/adsp.b02": {
+      "source": "modem_image",
+      "path": "/image/adsp.b02",
+      "bytes": 82552,
+      "sha256": "3a25dec09cb54580e791174a3e2431f7774a54a0813745be1bbff519413afbda"
+    },
+    "qcom/sm8250/OnePlus/adsp.b03": {
+      "source": "modem_image",
+      "path": "/image/adsp.b03",
+      "bytes": 358784,
+      "sha256": "c34f22b3c30e4ba062c593b2272ce0bbeba3db6cb5fb26ca45031ea9b50b5864"
+    },
+    "qcom/sm8250/OnePlus/adsp.b04": {
+      "source": "modem_image",
+      "path": "/image/adsp.b04",
+      "bytes": 1962028,
+      "sha256": "884901d9d053e6d07f83c73080f1ab90b449ee73ebd0f97ccb22e4b21720d0cc"
+    },
+    "qcom/sm8250/OnePlus/adsp.b05": {
+      "source": "modem_image",
+      "path": "/image/adsp.b05",
+      "bytes": 2487868,
+      "sha256": "e4d58a8dfa70114a6831d59d301e4b1464bd7648a56a6bc1457a7c1e2eb3a705"
+    },
+    "qcom/sm8250/OnePlus/adsp.b06": {
+      "source": "modem_image",
+      "path": "/image/adsp.b06",
+      "bytes": 38640,
+      "sha256": "6330322efc9e7ceb48f9c2c75db0e38f6f546f04f11a96b2da4695ad0ca8277b"
+    },
+    "qcom/sm8250/OnePlus/adsp.b07": {
+      "source": "modem_image",
+      "path": "/image/adsp.b07",
+      "bytes": 28972,
+      "sha256": "006e7c901b9e752b6043c668e185042ad2cd573043add2f4015f8ead968eb2db"
+    },
+    "qcom/sm8250/OnePlus/adsp.b08": {
+      "source": "modem_image",
+      "path": "/image/adsp.b08",
+      "bytes": 126736,
+      "sha256": "34e7df44b3f7a8749e4bc59878187b7976e02c5378a48fe210d2330a1458e936"
+    },
+    "qcom/sm8250/OnePlus/adsp.b09": {
+      "source": "modem_image",
+      "path": "/image/adsp.b09",
+      "bytes": 65224,
+      "sha256": "6d2cdc95bfe6444dad504c500ac95e5f0a16ef425bf6452aa8d5413c0c28ac03"
+    },
+    "qcom/sm8250/OnePlus/adsp.b10": {
+      "source": "modem_image",
+      "path": "/image/adsp.b10",
+      "bytes": 606208,
+      "sha256": "e45e90efd239060dfa547c4b3bf606d5012e683a2339c4dcf9bc05e079d3a2d0"
+    },
+    "qcom/sm8250/OnePlus/adsp.b11": {
+      "source": "modem_image",
+      "path": "/image/adsp.b11",
+      "bytes": 8297484,
+      "sha256": "cfbc214e4c3e097178bf63ef3ec237fa28d23a0a596b82fce02259c5ebe890ee"
+    },
+    "qcom/sm8250/OnePlus/adsp.b12": {
+      "source": "modem_image",
+      "path": "/image/adsp.b12",
+      "bytes": 296336,
+      "sha256": "982449a5d07901015394547369d2621ba95c8acaf2f63f3b01b5a2b4819c32e2"
+    },
+    "qcom/sm8250/OnePlus/adsp.b13": {
+      "source": "modem_image",
+      "path": "/image/adsp.b13",
+      "bytes": 568,
+      "sha256": "898bd2786bbbe33f5b463ef2bfc67149db356c15c2111efac953463dc7fd52c2"
+    },
+    "qcom/sm8250/OnePlus/adsp.b14": {
+      "source": "modem_image",
+      "path": "/image/adsp.b14",
+      "bytes": 156116,
+      "sha256": "194567797aa3aceaaa5dc643e022f89d2569a5bdcddd0b56d26b725243a8f777"
+    },
+    "qcom/sm8250/OnePlus/adsp.b15": {
+      "source": "modem_image",
+      "path": "/image/adsp.b15",
+      "bytes": 748888,
+      "sha256": "18db36ec39be2004dc03dd84888130522715c256e7e7b6025c1fd0385a74cdf5"
+    },
+    "qcom/sm8250/OnePlus/adsp.b16": {
+      "source": "modem_image",
+      "path": "/image/adsp.b16",
+      "bytes": 285840,
+      "sha256": "fa142dc7208241f850ae38805c08925252aabaee4d498c51686c90d32c6364fe"
+    },
+    "qcom/sm8250/OnePlus/adsp.b17": {
+      "source": "modem_image",
+      "path": "/image/adsp.b17",
+      "bytes": 436880,
+      "sha256": "1f5b89ecd31c07a7b800e51604657b8cb0dfd49595c3b331cad64e5aa7b34a10"
+    },
+    "qcom/sm8250/OnePlus/adsp.b18": {
+      "source": "modem_image",
+      "path": "/image/adsp.b18",
+      "bytes": 116,
+      "sha256": "19a582876fda3a1d848bdfe5e661148ff0755840acab3769c9a40d0003f4dc49"
+    },
+    "qcom/sm8250/OnePlus/adsp.mdt": {
+      "source": "modem_image",
+      "path": "/image/adsp.mdt",
+      "bytes": 8220,
+      "sha256": "c2d4782f1e71f4bc14bc3cbb5be300c7582f8b7d88e11eb87758198c8b9dfcb4"
+    },
+    "qcom/sm8250/OnePlus/adspr.jsn": {
+      "source": "modem_image",
+      "path": "/image/adspr.jsn",
+      "bytes": 403,
+      "sha256": "4781dc9312fa017b0e611c752dae2183c0f205af8300b28417a496dae511b0a5"
+    },
+    "qcom/sm8250/OnePlus/adspua.jsn": {
+      "source": "modem_image",
+      "path": "/image/adspua.jsn",
+      "bytes": 555,
+      "sha256": "d6c6376f53e5449eb4f7b9e5a30679ebc2a9afaad28c13ff171f979e7b1af1f6"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b00": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b00",
+      "bytes": 468,
+      "sha256": "7bc9393b91c8df8331db24588d1ad4a2e8434cb69c04ba0f31018bd20f8c12d9"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b01": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b01",
+      "bytes": 7192,
+      "sha256": "8c19784233b306614f5468a3816205cbb2ec789be6e90dea6c26e5f0f33ced7a"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b02": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b02",
+      "bytes": 235420,
+      "sha256": "0e81bc2154373bdeddcd642f737182e8baa7709ac03c11c42c4376c6c7e818b4"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b03": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b03",
+      "bytes": 105980,
+      "sha256": "81ec99c59793ed83b023794fc8283fd8637b91cf01bfb96ff1fa2102f3c34c83"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b04": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b04",
+      "bytes": 1076,
+      "sha256": "ceb11f87af22fd6f54154295b870d089c4f98a76ff1cd69cfbab193d9857a449"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b05": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b05",
+      "bytes": 2803308,
+      "sha256": "f0e3a47400820150e01f74adc223ba50b38c91de15837c4650c1ba735f856333"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b06": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b06",
+      "bytes": 83426,
+      "sha256": "085ddf5e6d9bef68467fddc5364f912ad061fd8517dfaa891da4f573686cb3b4"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b08": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b08",
+      "bytes": 834688,
+      "sha256": "516fa71a4a9223639febcfb79acdc344502cf1d44cfff6e5fb2dd2efbee5c76b"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b09": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b09",
+      "bytes": 2800,
+      "sha256": "954b8d4837dadf57374119618a5c85bf69ef361ae65655e0e5f5f6e93c5e8413"
+    },
+    "qcom/sm8250/OnePlus/cdsp.b11": {
+      "source": "modem_image",
+      "path": "/image/cdsp.b11",
+      "bytes": 59156,
+      "sha256": "12124e23ac16ae8267870589eb4d24e1a743c14b04d172ed0d81c2d9aaed8f34"
+    },
+    "qcom/sm8250/OnePlus/cdsp.mdt": {
+      "source": "modem_image",
+      "path": "/image/cdsp.mdt",
+      "bytes": 7660,
+      "sha256": "4a952a047d96a9a8758a09dc32be746f88390e3271d655c01860e0edd6dccddd"
+    },
+    "qcom/sm8250/OnePlus/cdspr.jsn": {
+      "source": "modem_image",
+      "path": "/image/cdspr.jsn",
+      "bytes": 403,
+      "sha256": "15e148599165b38f68e62302d63c87caa5f0b164deb81aa419bbb4ecf920bc4b"
+    },
+    "qcom/sm8250/OnePlus/ipa_fws.mbn": {
+      "source": "vendor_image",
+      "path": "/firmware/ipa_fws.elf",
+      "bytes": 37424,
+      "sha256": "af7ebd680d0903ca575618b17df60a7e82021a1e52ebd1af94580d5ac42aa8fa"
+    },
+    "qcom/sm8250/OnePlus/venus.b00": {
+      "source": "modem_image",
+      "path": "/image/venus.b00",
+      "bytes": 692,
+      "sha256": "f386dcd91ad0869655b48cb688ce68cfde25ba354362e0eb631267a1a6585ed5"
+    },
+    "qcom/sm8250/OnePlus/venus.b01": {
+      "source": "modem_image",
+      "path": "/image/venus.b01",
+      "bytes": 7528,
+      "sha256": "8c2b3483ffde47395a7dd610689166a0adf203d659a232016b4ef88f781f58f8"
+    },
+    "qcom/sm8250/OnePlus/venus.b02": {
+      "source": "modem_image",
+      "path": "/image/venus.b02",
+      "bytes": 300,
+      "sha256": "8468bc62cf385ba17a1744f1dd7b409160bcab2383c0874365dbcdde0e07bd8c"
+    },
+    "qcom/sm8250/OnePlus/venus.b03": {
+      "source": "modem_image",
+      "path": "/image/venus.b03",
+      "bytes": 20,
+      "sha256": "5c810efcddb8df1e523c99097d5609a278f722e56b7ce575e5ba1f04726e22f4"
+    },
+    "qcom/sm8250/OnePlus/venus.b04": {
+      "source": "modem_image",
+      "path": "/image/venus.b04",
+      "bytes": 20,
+      "sha256": "3bf87f35af71f1b9b62e9c8b15b5041e1e75a243ea58c574dc649cbc025e505c"
+    },
+    "qcom/sm8250/OnePlus/venus.b05": {
+      "source": "modem_image",
+      "path": "/image/venus.b05",
+      "bytes": 20,
+      "sha256": "7a1b9d5dff73c70276f9b18b6440f9a8d674b446ece36dc3f44dead3da04e5a8"
+    },
+    "qcom/sm8250/OnePlus/venus.b06": {
+      "source": "modem_image",
+      "path": "/image/venus.b06",
+      "bytes": 20,
+      "sha256": "c047e67c4b16a8630345deae029a22c3b245c35df5485e7e172b23a2380a6bd9"
+    },
+    "qcom/sm8250/OnePlus/venus.b07": {
+      "source": "modem_image",
+      "path": "/image/venus.b07",
+      "bytes": 24,
+      "sha256": "1881c2584c0e18865c5f1575905251e46795a98a1cbacb78a5ad4b8448cdfbbc"
+    },
+    "qcom/sm8250/OnePlus/venus.b08": {
+      "source": "modem_image",
+      "path": "/image/venus.b08",
+      "bytes": 16,
+      "sha256": "17b5bbea81099abafc9cf970586f97ee4d198e01dd80a7d63ef129f6407cc808"
+    },
+    "qcom/sm8250/OnePlus/venus.b09": {
+      "source": "modem_image",
+      "path": "/image/venus.b09",
+      "bytes": 885120,
+      "sha256": "925a64a14e66dd13838ff3e0f72e48019e7a2af0b3b1c6820760ec0b4cd806cd"
+    },
+    "qcom/sm8250/OnePlus/venus.b10": {
+      "source": "modem_image",
+      "path": "/image/venus.b10",
+      "bytes": 41488,
+      "sha256": "742ff56c8c97631a2f1e088f4970530b03b2088c30379b053df42d560ea9bf6b"
+    },
+    "qcom/sm8250/OnePlus/venus.b19": {
+      "source": "modem_image",
+      "path": "/image/venus.b19",
+      "bytes": 32,
+      "sha256": "43b09596e1496809aaa964b34c146580f0566c86bc9d7218a1288fd15fb93424"
+    },
+    "qcom/sm8250/OnePlus/venus.mdt": {
+      "source": "modem_image",
+      "path": "/image/venus.mdt",
+      "bytes": 8220,
+      "sha256": "f4a027dc6959d72c2a44cfc8bd5d350bf53442b8651ad97ddaff966515b63f82"
+    }
+  }
+}
