@@ -257,6 +257,43 @@ Keep original inputs and receipts privately. These files are generic factory
 inputs, not substitutes for each handset's calibration or secure state. Their
 extraction does not grant permission to redistribute proprietary payloads.
 
+## Extract fingerprint and audio inputs from resolved Android images
+
+`export-android-inputs` reads ten fixed files from complete, resolved vendor and
+ODM EROFS images. It supplies the directory layout consumed by
+`export-fingerprint` and the AVS file consumed by `export-audio-pd`, replacing
+manual filesystem extraction. It uses the same descriptor, identity, output
+permission and failure-cleanup checks as `export-platform`.
+
+The vendor image is the one pinned above. The ODM image is 186,847,232 bytes,
+SHA-256 `8107b14c4760dc6672cd94df766e39e8421cff3a0cd136725c2949e3160541a5`.
+The output is nine G5 firmware files and the 1,284-byte
+`adsp_avs_config.acdb`, totaling 7,026,228 bytes. These are the same accepted
+payload identities as the existing exporters, not additional firmware versions.
+
+```sh
+python3 oneplus8_oem.py export-android-inputs \
+  --vendor-image owner-firmware/vendor.img \
+  --odm-image owner-firmware/odm.img \
+  --output owner-firmware/android-inputs
+python3 oneplus8_oem.py export-fingerprint \
+  --odm-root owner-firmware/android-inputs/odm \
+  --output owner-firmware/fingerprint
+python3 oneplus8_oem.py export-audio-pd \
+  --dsp-image owner-firmware/dsp_b.img \
+  --avs-config owner-firmware/android-inputs/vendor/etc/acdbdata/adsp_avs_config.acdb \
+  --output owner-firmware/audio-pd
+```
+
+This does not resolve raw `super`, sparse images or Android snapshots. Full
+input hashes reject an unknown base/snapshot view instead of treating it as the
+installed filesystem. Obtaining the resolved image remains a separate step.
+No whole directory is walked or exported. Factory fingerprint calibration must
+come from the same handset; Android templates, credentials and private state
+are not imported. Keep Android available while its remaining hardware comparison
+and calibration work is useful; completing these exports alone is not a reason
+to erase it.
+
 ## Verify the tools
 
 ```sh
@@ -277,6 +314,8 @@ after write failure. Adjacent private state and other sensor firmware stay unrea
 Platform tests use real FAT and EROFS images, verify the actual extraction path
 allowlist, and exercise bad source/output identities, missing payloads, FIFO
 sources, changed sources, destination escapes and preservation of existing data.
+Resolved Android input tests also pass the output through the existing
+fingerprint exporter and check the production AVS/G5 manifest identities.
 
 ## Before automating a bootloader replacement
 

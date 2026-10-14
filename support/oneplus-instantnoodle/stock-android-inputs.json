@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "sources": {
+    "vendor_image": {
+      "bytes": 960290816,
+      "sha256": "7dccb4a4f114f6f6c465e9011ce9d0b9eb5cae35e3fe39b196e97136c1a8af3d"
+    },
+    "odm_image": {
+      "bytes": 186847232,
+      "sha256": "8107b14c4760dc6672cd94df766e39e8421cff3a0cd136725c2949e3160541a5"
+    }
+  },
+  "files": {
+    "odm/vendor/firmware/gfp9608.b00": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.b00",
+      "bytes": 512,
+      "sha256": "664896cd164fc2a9c8909c59aa17eb3bf8f7194694e26336e1f7891e378f55b1"
+    },
+    "odm/vendor/firmware/gfp9608.b01": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.b01",
+      "bytes": 6952,
+      "sha256": "b0d5bb1877e3ea2ec650a9630012d72cd06e149e85b070761628f3b47fe9cd24"
+    },
+    "odm/vendor/firmware/gfp9608.b02": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.b02",
+      "bytes": 4280488,
+      "sha256": "4dedf02f6be970a2689bf6206ff1f9454df33d6d7ddda0fa52aea3b688e12eaa"
+    },
+    "odm/vendor/firmware/gfp9608.b03": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.b03",
+      "bytes": 201,
+      "sha256": "5ffb356430768b54d6ed360fb28f7c13a3dcf4ba3a8d245b3d53992aadec8dbc"
+    },
+    "odm/vendor/firmware/gfp9608.b04": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.b04",
+      "bytes": 2612220,
+      "sha256": "0bbc03b62e9e0b09760c7db390fbc0b3deb68bdde0b7b82e8e81b0949a8149f3"
+    },
+    "odm/vendor/firmware/gfp9608.b05": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.b05",
+      "bytes": 1376,
+      "sha256": "8d1f52e42a6b82055969c7a2239dc295dc8adf36d0ea9332fabca9332ac8bfef"
+    },
+    "odm/vendor/firmware/gfp9608.b06": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.b06",
+      "bytes": 336,
+      "sha256": "b484979b5b269dd1882c43d5518489f84ee26ae068c185819837ddba0cb90c61"
+    },
+    "odm/vendor/firmware/gfp9608.b07": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.b07",
+      "bytes": 115395,
+      "sha256": "117ad202b8812a8886b4c6bde24a091a1853cb11e70e575dcef7895e619c5371"
+    },
+    "odm/vendor/firmware/gfp9608.mdt": {
+      "source": "odm_image",
+      "path": "/vendor/firmware/gfp9608.mdt",
+      "bytes": 7464,
+      "sha256": "2b8b1be47ec0929074b6511370db9b6ae655093acbc33ebbfa625d1e3499bfff"
+    },
+    "vendor/etc/acdbdata/adsp_avs_config.acdb": {
+      "source": "vendor_image",
+      "path": "/etc/acdbdata/adsp_avs_config.acdb",
+      "bytes": 1284,
+      "sha256": "6f8111f6894a4ec59450a3ca170dcace5043f5a5c63ecb11b567a74a9c42ec90"
+    }
+  }
+}

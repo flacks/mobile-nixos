@@ -443,23 +443,78 @@ def export_platform(inputs, destination, manifest_path):
             1024 * 1024 * 1024,
             r"/image/(?:(?:adsp|cdsp|venus)\.(?:mdt|b[0-9]{2})|"
             r"(?:adspr|adspua|cdspr)\.jsn|qca6390/(?:amss20\.bin|m3\.bin|bdwlan\.elf))",
+            "mtype",
         ),
         "bluetooth_image": (
             8 * 1024 * 1024,
             r"/image/(?:htbtfw20\.tlv|htnv20\.bin)",
+            "mtype",
         ),
         "vendor_image": (
             2 * 1024 * 1024 * 1024,
             r"/firmware/(?:a650_gmu\.bin|a650_sqe\.fw|a650_zap\.elf|ipa_fws\.elf)",
+            "dump.erofs",
         ),
     }
+    return export_images(
+        inputs,
+        destination,
+        manifest,
+        rules,
+        "firmware",
+        ("qcom", "qca", "ath11k"),
+        "sm8250-platform-acquisition",
+    )
+
+
+def export_android_inputs(inputs, destination, manifest_path):
+    """Acquire generic inputs from complete resolved vendor and ODM images."""
+    manifest = json.loads(manifest_path.read_text())
+    expected = {
+        "vendor/etc/acdbdata/adsp_avs_config.acdb",
+        "odm/vendor/firmware/gfp9608.mdt",
+        *(f"odm/vendor/firmware/gfp9608.b{i:02}" for i in range(8)),
+    }
+    if set(manifest.get("files", {})) != expected:
+        raise ProbeError("Incomplete Android input manifest")
+    for name, entry in manifest["files"].items():
+        source, path = name.split("/", 1)
+        if entry["source"] != source + "_image" or entry["path"] != "/" + path:
+            raise ProbeError("Invalid Android input mapping")
+    rules = {
+        "vendor_image": (
+            2 * 1024**3,
+            r"/etc/acdbdata/adsp_avs_config\.acdb",
+            "dump.erofs",
+        ),
+        "odm_image": (
+            1024**3,
+            r"/vendor/firmware/gfp9608\.(?:mdt|b0[0-7])",
+            "dump.erofs",
+        ),
+    }
+    return export_images(
+        inputs,
+        destination,
+        manifest,
+        rules,
+        None,
+        ("odm", "vendor"),
+        "android-generic-input-acquisition",
+    )
+
+
+def export_images(
+    inputs, destination, manifest, rules, root_name, top_directories, component
+):
+    """Extract checked paths from held, digest-pinned filesystem images."""
     if (
         manifest.get("schema") != 1
         or set(manifest.get("sources", {})) != set(rules)
         or set(inputs) != set(rules)
         or not 0 < len(manifest.get("files", {})) <= 128
     ):
-        raise ProbeError("Unsupported platform manifest")
+        raise ProbeError("Unsupported image export manifest")
     files = manifest["files"]
     for name, entry in files.items():
         relative = Path(name)
@@ -469,13 +524,13 @@ def export_platform(inputs, destination, manifest_path):
             or relative.is_absolute()
             or ".." in relative.parts
             or str(relative) != name
-            or relative.parts[0] not in ("qcom", "qca", "ath11k")
+            or relative.parts[0] not in top_directories
             or source not in rules
             or not re.fullmatch(rules[source][1], entry["path"])
             or not 0 < entry["bytes"] <= 64 * 1024 * 1024
         ):
-            raise ProbeError("Invalid platform export path or size")
-    readers = {name: shutil.which(name) for name in ("mtype", "dump.erofs")}
+            raise ProbeError("Invalid image export path or size")
+    readers = {rule[2]: shutil.which(rule[2]) for rule in rules.values()}
     if not all(readers.values()):
         raise ProbeError("Install mtools and erofs-utils before exporting")
     created = False
@@ -489,12 +544,13 @@ def export_platform(inputs, destination, manifest_path):
         try:
             destination.mkdir(mode=0o700)
             created = True
-            root = destination / "firmware"
-            root.mkdir(mode=0o700)
+            root = destination / root_name if root_name else destination
+            if root_name:
+                root.mkdir(mode=0o700)
             for name, entry in files.items():
                 fd = descriptors[entry["source"]]
                 image = f"/proc/self/fd/{fd}"
-                if entry["source"] == "vendor_image":
+                if rules[entry["source"]][2] == "dump.erofs":
                     command = [
                         readers["dump.erofs"],
                         "--cat",
@@ -520,23 +576,23 @@ def export_platform(inputs, destination, manifest_path):
                         check=False,
                     )
                 if result.returncode != 0 or target.stat().st_size != entry["bytes"]:
-                    raise ProbeError("Platform extraction failed")
+                    raise ProbeError("Image extraction failed")
                 with target.open("rb") as stream:
                     if (
                         hashlib.file_digest(stream, "sha256").hexdigest()
                         != entry["sha256"]
                     ):
-                        raise ProbeError("Platform output identity mismatch")
+                        raise ProbeError("Image output identity mismatch")
             for key, fd in descriptors.items():
                 expected = manifest["sources"][key]
                 info = os.fstat(fd)
                 if (
                     stat.S_ISREG(info.st_mode) and info.st_size != expected["bytes"]
                 ) or digest_fd(fd, expected["bytes"]) != expected["sha256"]:
-                    raise ProbeError("Platform source changed during export")
+                    raise ProbeError("Image source changed during export")
             receipt = {
                 "schema": 1,
-                "component": "sm8250-platform-acquisition",
+                "component": component,
                 "device_writes": False,
                 "private_state_exported": False,
                 "runtime_substitution_qualified": False,
@@ -593,6 +649,13 @@ def main():
     platform.add_argument(
         "--output", type=Path, required=True, help="new private directory"
     )
+    android_inputs = commands.add_parser(
+        "export-android-inputs",
+        help="extract G5 and AVS inputs from resolved EROFS images",
+    )
+    android_inputs.add_argument("--vendor-image", type=Path, required=True)
+    android_inputs.add_argument("--odm-image", type=Path, required=True)
+    android_inputs.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "probe":
@@ -614,6 +677,12 @@ def main():
                 },
                 args.output,
                 manifest,
+            )
+        elif args.command == "export-android-inputs":
+            result = export_android_inputs(
+                {name: getattr(args, name) for name in ("vendor_image", "odm_image")},
+                args.output,
+                Path(__file__).with_name("stock-android-inputs.json"),
             )
         else:
             manifest = Path(__file__).with_name("stock-firmware.json")
