@@ -197,8 +197,6 @@ in
         DRM_PANEL_ORIENTATION_QUIRKS = lib.mkForce yes;
         DRM_SCHED = lib.mkForce yes;
         IP6_NF_IPTABLES = lib.mkForce module;
-        # Unavailable with Linux 7.1's non-legacy xtables dependency graph.
-        IP6_NF_RAW = lib.mkForce no;
         MEDIA_TUNER = lib.mkForce yes;
         NETFILTER_XT_MATCH_HASHLIMIT = lib.mkForce module;
         NETFILTER_XT_MATCH_PHYSDEV = lib.mkForce module;
