@@ -1,0 +1,124 @@
+From: OnePlus 8 Mobile NixOS maintainers
+Subject: [PATCH] power: sequencing: qcom-wcn: power optional QCA6390 Bluetooth ASD
+
+Some QCA6390 boards use a separate Bluetooth ASD supply. On OnePlus 8,
+stock firmware votes for PM8150 L16, but the mainline supply graph leaves
+it disabled. Bluetooth works nearby yet loses media packets at short
+range. A bounded same-position test improves range with L16 enabled and
+restores the cutouts when the vote is removed.
+
+Acquire this supply optionally for QCA6390, preserving deferred probe and
+other errors. Enable it before BT_EN and release it after BT_EN is cleared,
+so WLAN alone does not keep the Bluetooth-only supply powered. Use the
+stock 10 mA consumer load; keep voltage selection in the board constraints.
+Other QCA6390 boards without VDDASD retain their existing sequence, and
+WCN6750 continues using its existing required bulk VDDASD supply.
+
+Wire OnePlus 8 to its existing regulator at 3.024-3.304 V, and fix
+the stale fingerprint comment. No firmware or RF calibration changes
+are involved.
+
+---
+diff --git a/drivers/power/sequencing/pwrseq-qcom-wcn.c b/drivers/power/sequencing/pwrseq-qcom-wcn.c
+--- a/drivers/power/sequencing/pwrseq-qcom-wcn.c
++++ b/drivers/power/sequencing/pwrseq-qcom-wcn.c
+@@ -25,6 +25,7 @@
+ 	unsigned int gpio_enable_delay_ms;
+ 	const struct pwrseq_target_data **targets;
+ 	bool has_vddio; /* separate VDD IO regulator */
++	bool has_bt_vddasd; /* optional Bluetooth ASD supply */
+ 	int (*match)(struct pwrseq_device *pwrseq, struct device *dev);
+ };
+ 
+@@ -34,6 +35,7 @@
+ 	const struct pwrseq_qcom_wcn_pdata *pdata;
+ 	struct regulator_bulk_data *regs;
+ 	struct regulator *vddio;
++	struct regulator *bt_vddasd;
+ 	struct gpio_desc *bt_gpio;
+ 	struct gpio_desc *wlan_gpio;
+ 	struct gpio_desc *xo_clk_gpio;
+@@ -167,6 +169,13 @@
+ static int pwrseq_qcom_wcn_bt_enable(struct pwrseq_device *pwrseq)
+ {
+ 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
++	int ret;
++
++	if (ctx->bt_vddasd) {
++		ret = regulator_enable(ctx->bt_vddasd);
++		if (ret)
++			return ret;
++	}
+ 
+ 	pwrseq_qcom_wcn_ensure_gpio_delay(ctx);
+ 	gpiod_set_value_cansleep(ctx->bt_gpio, 1);
+@@ -178,8 +187,20 @@
+ static int pwrseq_qcom_wcn_bt_disable(struct pwrseq_device *pwrseq)
+ {
+ 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
++	int ret;
+ 
+ 	gpiod_set_value_cansleep(ctx->bt_gpio, 0);
++
++	if (ctx->bt_vddasd) {
++		ret = regulator_disable(ctx->bt_vddasd);
++		if (ret) {
++			/* The core retains the enabled unit on failure. */
++			pwrseq_qcom_wcn_ensure_gpio_delay(ctx);
++			gpiod_set_value_cansleep(ctx->bt_gpio, 1);
++			ctx->last_gpio_enable_jf = jiffies;
++			return ret;
++		}
++	}
+ 
+ 	return 0;
+ }
+@@ -324,6 +345,7 @@
+ 	.pwup_delay_ms = 60,
+ 	.gpio_enable_delay_ms = 100,
+ 	.targets = pwrseq_qcom_wcn_targets,
++	.has_bt_vddasd = true,
+ };
+ 
+ static const char *const pwrseq_wcn3990_vregs[] = {
+@@ -490,6 +512,20 @@
+ 		ctx->vddio = devm_regulator_get(dev, "vddio");
+ 		if (IS_ERR(ctx->vddio))
+ 			return dev_err_probe(dev, PTR_ERR(ctx->vddio), "Failed to get VDDIO\n");
++	}
++
++	if (ctx->pdata->has_bt_vddasd) {
++		ctx->bt_vddasd = devm_regulator_get_optional(dev, "vddasd");
++		if (IS_ERR(ctx->bt_vddasd)) {
++			ret = PTR_ERR(ctx->bt_vddasd);
++			if (ret != -ENODEV)
++				return dev_err_probe(dev, ret, "Failed to get VDDASD\n");
++			ctx->bt_vddasd = NULL;
++		} else {
++			ret = regulator_set_load(ctx->bt_vddasd, 10000);
++			if (ret)
++				return dev_err_probe(dev, ret, "Failed to set VDDASD load\n");
++		}
+ 	}
+ 
+ 	ctx->bt_gpio = devm_gpiod_get_optional(dev, "bt-enable", GPIOD_OUT_LOW);
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -122,6 +122,7 @@
+ 		pinctrl-names = "default";
+ 		pinctrl-0 = <&bt_en_state>, <&wlan_en_state>;
+ 
++		vddasd-supply = <&vreg_l16a_2p7>;
+ 		vddaon-supply = <&vreg_s6a_0p95>;
+ 		vddpmu-supply = <&vreg_s2f_0p95>;
+ 		vddrfa0p95-supply = <&vreg_s2f_0p95>;
+@@ -587,7 +588,7 @@
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+-		/* Fingerprint reader power (goodix_fp) */
++		/* Bluetooth ASD supply */
+ 		vreg_l16a_2p7: ldo16 {
+ 			regulator-name = "vreg_l16a_2p7";
+ 			regulator-min-microvolt = <3024000>;

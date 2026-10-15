@@ -40,6 +40,7 @@ kernelBuilder (
     patches = [
       ./patches/0001-arm64-dts-qcom-add-OnePlus-8-support.patch
       ./patches/0097-arm64-dts-qcom-instantnoodle-reserve-secure-memory.patch
+      ./patches/0098-power-sequencing-qca6390-bluetooth-asd.patch
       ./patches/0002-drm-panel-add-Samsung-AMB655UV01-support.patch
       ./patches/0003-ASoC-codecs-add-TFA9872-and-TFA9874-support.patch
       ./patches/0004-power-supply-qcom-smbx-add-pm8150b-smb5.patch
