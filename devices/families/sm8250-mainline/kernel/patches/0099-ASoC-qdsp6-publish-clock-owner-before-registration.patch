@@ -1,0 +1,42 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] ASoC: qdsp6: publish clock owner before registration
+
+Clock registration can synchronously reparent and prepare an orphaned
+consumer.  The Q6DSP prepare callbacks retrieve the clock controller through
+the device's driver data, but q6dsp_clock_dev_probe() currently publishes that
+pointer only after all clocks and the provider have been registered.
+
+On an AudioPD restart this leaves the callback dereferencing NULL while
+registering the replacement clocks.  Publish the fully initialized controller
+before the first clock registration so synchronous prepare callbacks see valid
+state.  The allocation is device-managed, so early publication does not change
+the failure cleanup lifetime.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+--- a/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
++++ b/sound/soc/qcom/qdsp6/q6dsp-lpass-clocks.c
+@@ -145,6 +145,8 @@ int q6dsp_clock_dev_probe(struct platform_device *pdev)
+ 	cc->desc = desc;
+ 	cc->dev = dev;
+ 	q6dsp_clks = desc->clks;
++	/* Clock registration may synchronously prepare orphan consumers. */
++	dev_set_drvdata(dev, cc);
+ 
+ 	for (i = 0; i < desc->num_clks; i++) {
+ 		unsigned int id = q6dsp_clks[i].clk_id;
+@@ -178,8 +180,6 @@ int q6dsp_clock_dev_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	dev_set_drvdata(dev, cc);
+-
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(q6dsp_clock_dev_probe);
+-- 
+2.51.0
