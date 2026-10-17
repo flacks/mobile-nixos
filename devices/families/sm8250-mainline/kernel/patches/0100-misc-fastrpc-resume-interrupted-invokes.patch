@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jean Lucas <jean@4ray.co>
+Date: Fri, 16 Oct 2026 21:02:00 -0400
+Subject: [PATCH] misc: fastrpc: resume signal-interrupted invokes
+
+FastRPC currently leaves an in-flight context in the pending list when an
+interruptible completion wait returns -ERESTARTSYS.  A restarted ioctl then
+allocates a second context and sends the same invocation to the DSP again.
+This can deadlock a protection-domain thread which is waiting for a reverse
+RPC response to the first invocation.
+
+Keep the successfully sent context pending and identify it by the task's pid
+object, handle, scalar description and argument descriptors.  A matching
+retry resumes the existing completion wait without resending the message.
+Own a copy of the argument descriptors for the full context lifetime because
+the ioctl frees its temporary array after every interrupted attempt.
+
+An -ERESTARTSYS returned by rpmsg_send() is not resumable because the send did
+not complete successfully.  Track wait interruption separately so this path
+still releases the context normally.  On file close, release the invoker
+reference for any abandoned interrupted context; the already-held DSP worker
+reference keeps the context and its buffers valid for a late response.
+
+Link: https://lore.kernel.org/all/20261002-anandu-fastrpc-interrupted-invoke-v3-v3-1-31e90439d079@oss.qualcomm.com/
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+ drivers/misc/fastrpc.c | 91 ++++++++++++++++++++++++++++++------------
+ 1 file changed, 66 insertions(+), 25 deletions(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 0f32c18c1c3e..bcb0351ef380 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -14,6 +14,7 @@
+ #include <linux/of_address.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
++#include <linux/pid.h>
+ #include <linux/sort.h>
+ #include <linux/of_platform.h>
+ #include <linux/rpmsg.h>
+@@ -233,6 +234,9 @@ struct fastrpc_invoke_ctx {
+ 	int pid;
+ 	int client_id;
+ 	u32 sc;
++	u32 handle;
++	struct pid *thread;
++	bool interrupted;
+ 	u32 *crc;
+ 	u64 ctxid;
+ 	u64 msg_sz;
+@@ -280,7 +284,6 @@ struct fastrpc_channel_ctx {
+ 	struct fastrpc_device *secure_fdevice;
+ 	struct fastrpc_device *fdevice;
+ 	struct fastrpc_buf *remote_heap;
+-	struct list_head invoke_interrupted_mmaps;
+ 	bool secure;
+ 	bool unsigned_support;
+ 	u64 dma_mask;
+@@ -570,6 +573,8 @@ static void fastrpc_context_free(struct kref *ref)
+ 
+ 	kfree(ctx->maps);
+ 	kfree(ctx->olaps);
++	kfree(ctx->args);
++	put_pid(ctx->thread);
+ 	kfree(ctx);
+ 
+ 	/* Release the reference taken in fastrpc_context_alloc() */
+@@ -595,6 +600,30 @@ static void fastrpc_context_put_wq(struct work_struct *work)
+ 	fastrpc_context_put(ctx);
+ }
+ 
++/* The invoker reference keeps a parked context alive until retry or close. */
++static struct fastrpc_invoke_ctx *fastrpc_context_restore_interrupted(
++		struct fastrpc_user *fl, u32 handle, u32 sc,
++		struct fastrpc_invoke_args *args)
++{
++	struct fastrpc_invoke_ctx *ctx, *found = NULL;
++
++	spin_lock(&fl->lock);
++	list_for_each_entry(ctx, &fl->pending, node) {
++		if (!ctx->interrupted || ctx->thread != task_pid(current) ||
++		    ctx->handle != handle || ctx->sc != sc)
++			continue;
++		if (ctx->nscalars &&
++		    memcmp(ctx->args, args, ctx->nscalars * sizeof(*args)))
++			continue;
++		ctx->interrupted = false;
++		found = ctx;
++		break;
++	}
++	spin_unlock(&fl->lock);
++
++	return found;
++}
++
+ #define CMP(aa, bb) ((aa) == (bb) ? 0 : (aa) < (bb) ? -1 : 1)
+ static int olaps_cmp(const void *a, const void *b)
+ {
+@@ -675,7 +704,14 @@ static struct fastrpc_invoke_ctx *fastrpc_context_alloc(
+ 			kfree(ctx);
+ 			return ERR_PTR(-ENOMEM);
+ 		}
+-		ctx->args = args;
++		/* A restarted ioctl has already freed its temporary argument array. */
++		ctx->args = kmemdup(args, ctx->nscalars * sizeof(*args), GFP_KERNEL);
++		if (!ctx->args) {
++			kfree(ctx->olaps);
++			kfree(ctx->maps);
++			kfree(ctx);
++			return ERR_PTR(-ENOMEM);
++		}
+ 		fastrpc_get_buff_overlaps(ctx);
+ 	}
+ 
+@@ -687,6 +723,8 @@ static struct fastrpc_invoke_ctx *fastrpc_context_alloc(
+ 	ctx->sc = sc;
+ 	ctx->retval = -1;
+ 	ctx->pid = current->pid;
++	/* A numeric TID may be reused while an interrupted context remains. */
++	ctx->thread = get_pid(task_pid(current));
+ 	ctx->client_id = user->client_id;
+ 	ctx->cctx = cctx;
+ 	init_completion(&ctx->work);
+@@ -717,6 +755,8 @@ err_idr:
+ 	fastrpc_channel_ctx_put(cctx);
+ 	kfree(ctx->maps);
+ 	kfree(ctx->olaps);
++	kfree(ctx->args);
++	put_pid(ctx->thread);
+ 	kfree(ctx);
+ 
+ 	return ERR_PTR(ret);
+@@ -1244,8 +1284,7 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 				   struct fastrpc_invoke_args *args)
+ {
+ 	struct fastrpc_invoke_ctx *ctx = NULL;
+-	struct fastrpc_buf *buf, *b;
+-
++	bool interrupted = false;
+ 	int err = 0;
+ 
+ 	if (!fl->sctx)
+@@ -1259,9 +1298,15 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 		return -EPERM;
+ 	}
+ 
++	if (!kernel)
++		ctx = fastrpc_context_restore_interrupted(fl, handle, sc, args);
++	if (ctx)
++		goto wait;
++
+ 	ctx = fastrpc_context_alloc(fl, kernel, sc, args);
+ 	if (IS_ERR(ctx))
+ 		return PTR_ERR(ctx);
++	ctx->handle = handle;
+ 
+ 	err = fastrpc_get_args(kernel, ctx);
+ 	if (err)
+@@ -1274,11 +1319,13 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 	if (err)
+ 		goto bail;
+ 
++wait:
+ 	if (kernel) {
+ 		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
+ 			err = -ETIMEDOUT;
+ 	} else {
+ 		err = wait_for_completion_interruptible(&ctx->work);
++		interrupted = err == -ERESTARTSYS;
+ 	}
+ 
+ 	if (err)
+@@ -1297,21 +1344,17 @@ static int fastrpc_internal_invoke(struct fastrpc_user *fl,  u32 kernel,
+ 		goto bail;
+ 
+ bail:
+-	if (err != -ERESTARTSYS && err != -ETIMEDOUT) {
+-		/* We are done with this compute context */
++	if (interrupted) {
++		/* Only a successfully sent request can be resumed at its wait. */
+ 		spin_lock(&fl->lock);
+-		list_del(&ctx->node);
++		ctx->interrupted = true;
+ 		spin_unlock(&fl->lock);
+-		fastrpc_context_put(ctx);
+-	}
+-
+-	if (err == -ERESTARTSYS) {
++	} else if (err != -ETIMEDOUT) {
++		/* We are done with this compute context. */
+ 		spin_lock(&fl->lock);
+-		list_for_each_entry_safe(buf, b, &fl->mmaps, node) {
+-			list_del(&buf->node);
+-			list_add_tail(&buf->node, &fl->cctx->invoke_interrupted_mmaps);
+-		}
++		list_del_init(&ctx->node);
+ 		spin_unlock(&fl->lock);
++		fastrpc_context_put(ctx);
+ 	}
+ 
+ 	if (err)
+@@ -1628,6 +1671,8 @@ static int fastrpc_device_release(struct inode *inode, struct file *file)
+ {
+ 	struct fastrpc_user *fl = (struct fastrpc_user *)file->private_data;
+ 	struct fastrpc_channel_ctx *cctx = fl->cctx;
++	struct fastrpc_invoke_ctx *ctx, *next;
++	LIST_HEAD(interrupted);
+ 	unsigned long flags;
+ 
+ 	fastrpc_release_current_dsp_process(fl);
+@@ -1636,6 +1681,21 @@ static int fastrpc_device_release(struct inode *inode, struct file *file)
+ 	list_del(&fl->user);
+ 	spin_unlock_irqrestore(&cctx->lock, flags);
+ 
++	/* No ioctl holds this file now. Release abandoned invoker references
++	 * outside fl->lock, since freeing a context may release mapped buffers.
++	 * A late DSP response still owns its separate reference.
++	 */
++	spin_lock(&fl->lock);
++	list_for_each_entry_safe(ctx, next, &fl->pending, node) {
++		if (ctx->interrupted)
++			list_move_tail(&ctx->node, &interrupted);
++	}
++	spin_unlock(&fl->lock);
++	list_for_each_entry_safe(ctx, next, &interrupted, node) {
++		list_del_init(&ctx->node);
++		fastrpc_context_put(ctx);
++	}
++
+ 	fastrpc_session_free(cctx, fl->sctx);
+ 	file->private_data = NULL;
+ 	/* Release the reference taken in fastrpc_device_open */
+@@ -2469,7 +2529,6 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
+ 	rdev->dma_mask = &data->dma_mask;
+ 	dma_set_mask_and_coherent(rdev, DMA_BIT_MASK(32));
+ 	INIT_LIST_HEAD(&data->users);
+-	INIT_LIST_HEAD(&data->invoke_interrupted_mmaps);
+ 	spin_lock_init(&data->lock);
+ 	idr_init(&data->ctx_idr);
+ 	data->domain_id = domain_id;
+@@ -2508,7 +2567,6 @@
+ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
+ {
+ 	struct fastrpc_channel_ctx *cctx = dev_get_drvdata(&rpdev->dev);
+-	struct fastrpc_buf *buf, *b;
+ 	struct fastrpc_user *user;
+ 	unsigned long flags;
+ 
+@@ -2525,9 +2583,6 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
+ 	if (cctx->secure_fdevice)
+ 		misc_deregister(&cctx->secure_fdevice->miscdev);
+ 
+-	list_for_each_entry_safe(buf, b, &cctx->invoke_interrupted_mmaps, node)
+-		list_del(&buf->node);
+-
+ 	if (cctx->remote_heap)
+ 		fastrpc_buf_free(cctx->remote_heap);
+ 
+-- 
+2.51.0
