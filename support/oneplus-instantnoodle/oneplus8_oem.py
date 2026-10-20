@@ -12,6 +12,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
@@ -467,6 +468,86 @@ def export_platform(inputs, destination, manifest_path):
     )
 
 
+def export_voice_calibration(image, destination, manifest_path):
+    """Reproduce the accepted private voice table archive from fixed stock ACDB."""
+    from voice_calibration import build
+
+    manifest = json.loads(manifest_path.read_text())
+    names = {"Global_cal.acdb", "Speaker_cal.acdb"}
+    headers = {
+        f"oneplus8-voice-{kind}-data.h" for kind in ("stream", "device", "processor")
+    }
+    if (
+        set(manifest.get("files", {})) != names
+        or set(manifest.get("headers", {})) != headers
+        or manifest.get("archive", {}).get("name")
+        != "oneplus8-voice-calibration-v1.tar.xz"
+    ):
+        raise ProbeError("Unsupported voice calibration manifest")
+    for name, entry in manifest["files"].items():
+        if entry["source"] != "odm_image" or entry["path"] != "/etc/acdbdata/" + name:
+            raise ProbeError("Invalid ACDB source path")
+    with tempfile.TemporaryDirectory(prefix="oneplus8-acdb-") as temporary:
+        source = Path(temporary) / "inputs"
+        export_images(
+            {"odm_image": image},
+            source,
+            manifest,
+            {
+                "odm_image": (
+                    1024**3,
+                    r"/etc/acdbdata/(?:Global|Speaker)_cal\.acdb",
+                    "dump.erofs",
+                )
+            },
+            None,
+            tuple(names),
+            "voice-acdb-source-acquisition",
+        )
+        generated, archive = build(
+            {name: (source / name).read_bytes() for name in names}
+        )
+    generated[manifest["archive"]["name"]] = archive
+    outputs = {
+        **manifest["headers"],
+        manifest["archive"]["name"]: {
+            key: manifest["archive"][key] for key in ("bytes", "sha256")
+        },
+    }
+    for name, data in generated.items():
+        if (
+            len(data) != outputs[name]["bytes"]
+            or hashlib.sha256(data).hexdigest() != outputs[name]["sha256"]
+        ):
+            raise ProbeError("Generated calibration identity mismatch")
+    created = False
+    try:
+        destination.mkdir(mode=0o700)
+        created = True
+        for name, data in generated.items():
+            with (destination / name).open("xb") as stream:
+                os.fchmod(stream.fileno(), 0o400)
+                stream.write(data)
+        receipt = {
+            "schema": 1,
+            "component": "voice-calibration-owner-export",
+            "device_writes": False,
+            "runtime_substitution_qualified": False,
+            "sources": manifest["sources"],
+            "inputs": manifest["files"],
+            "headers": manifest["headers"],
+            "archive": manifest["archive"],
+        }
+        with (destination / "manifest.json").open("x") as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            stream.write(json.dumps(receipt, indent=2) + "\n")
+        return receipt
+    except BaseException:
+        if created:
+            shutil.rmtree(destination)
+        raise
+
+
 def export_modem_runtime(image, destination, manifest_path):
     """Reproduce the RF module and four generic MCFG indices from stock FAT."""
     manifest = json.loads(manifest_path.read_text())
@@ -718,6 +799,12 @@ def main():
     )
     runtime.add_argument("--modem-image", type=Path, required=True)
     runtime.add_argument("--output", type=Path, required=True)
+    voice = commands.add_parser(
+        "export-voice-calibration",
+        help="regenerate accepted private voice table headers and archive",
+    )
+    voice.add_argument("--odm-image", type=Path, required=True)
+    voice.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "probe":
@@ -736,6 +823,12 @@ def main():
                 args.modem_image,
                 args.output,
                 Path(__file__).with_name("stock-modem-runtime.json"),
+            )
+        elif args.command == "export-voice-calibration":
+            result = export_voice_calibration(
+                args.odm_image,
+                args.output,
+                Path(__file__).with_name("stock-voice-calibration.json"),
             )
         elif args.command == "export-audio-pd":
             manifest = Path(__file__).with_name("stock-audio-pd.json")

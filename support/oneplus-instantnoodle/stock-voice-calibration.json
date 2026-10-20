@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "sources": {
+    "odm_image": {
+      "bytes": 198942720,
+      "sha256": "33da4cef023e93e4fff0035256917037c6c896bc419af2c95c7dbfdb83413f08"
+    }
+  },
+  "files": {
+    "Global_cal.acdb": {
+      "source": "odm_image",
+      "path": "/etc/acdbdata/Global_cal.acdb",
+      "bytes": 41381,
+      "sha256": "5790cbe9fb7d6bcd3b3cd4a56b683e4d7eb36bb17a384a62a58acc0d9f2f5f30"
+    },
+    "Speaker_cal.acdb": {
+      "source": "odm_image",
+      "path": "/etc/acdbdata/Speaker_cal.acdb",
+      "bytes": 735617,
+      "sha256": "544770094667f11d68eaa9b9bb40ca999e1275b761a299f88b75be7f4ad2b7cd"
+    }
+  },
+  "headers": {
+    "oneplus8-voice-stream-data.h": {
+      "bytes": 8611,
+      "sha256": "a4d9de46244117155d56ed736b008eba7df29a472912dbec79a76bfe5d51b7eb"
+    },
+    "oneplus8-voice-device-data.h": {
+      "bytes": 6510,
+      "sha256": "331ce73200271337d7b3720680b8860476c4489ece78cf7bba70f64957304659"
+    },
+    "oneplus8-voice-processor-data.h": {
+      "bytes": 229863,
+      "sha256": "c489b0fa915a1f42184ee8ae77c8d31e8583203dacb34b737460da1360e38983"
+    }
+  },
+  "archive": {
+    "name": "oneplus8-voice-calibration-v1.tar.xz",
+    "bytes": 7880,
+    "sha256": "6a55ad2215c4518acd606ebccf73cf0b12611830d0eed8901aca5acf274a0e85"
+  }
+}

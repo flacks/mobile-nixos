@@ -188,8 +188,52 @@ Keep the receipt with the output and check it before provisioning: an abrupt
 termination can leave an incomplete directory. Unknown sources fail closed,
 and an existing destination is never overwritten.
 
-These are AudioPD runtime files, not the separate voice topology/calibration
-tables or this handset's microphone, sensor or fingerprint private state.
+These are AudioPD runtime files. The separate factory voice tables are covered
+below; this handset's microphone, sensor and fingerprint private state are not.
+
+## Regenerate the accepted factory voice table archive
+
+`export-voice-calibration` reads only `/etc/acdbdata/Global_cal.acdb` and
+`/etc/acdbdata/Speaker_cal.acdb` from the complete resolved ODM image pinned in
+`stock-voice-calibration.json` (198,942,720 bytes, SHA-256
+`33da4cef023e93e4fff0035256917037c6c896bc419af2c95c7dbfdb83413f08`).
+Use the output of `acquire-android-images` for the qualified snapshot layout:
+
+```sh
+oneplus8-owner-tools export-voice-calibration \
+  --odm-image owner-firmware/android-images/odm.img \
+  --output owner-firmware/voice-calibration
+nix-store --add-fixed sha256 \
+  owner-firmware/voice-calibration/oneplus8-voice-calibration-v1.tar.xz
+```
+
+The command regenerates the three accepted stream/device/processor C headers
+and their deterministic private archive. It preserves the current CVD 1.1
+serializer, TX 11 / RX 15 device configuration, 48 kHz processor lookup keys,
+fixed column definitions, formatting, USTAR metadata and XZ settings. Complete
+source files, generated headers and archive are independently digest-pinned.
+The resulting 7,880-byte archive has SHA-256
+`6a55ad2215c4518acd606ebccf73cf0b12611830d0eed8901aca5acf274a0e85`,
+matching the existing voice module's `requireFile` input exactly. The legacy
+header comments are retained only for this byte identity; their historical
+handset label is not a device-selection or private-calibration mechanism.
+
+The output contains only three read-only headers, the archive and its completion
+receipt in a private directory. Raw ACDB files stay in a temporary private tree
+and are removed on exit. Unknown source versions, unsupported compressed ACDB,
+offloaded parameters, malformed references and mismatched generated identities
+fail closed before publication. Existing output directories are preserved and
+handled write failures remove only newly created output. No firmware/table bytes
+are included in this repository or the workstation package.
+
+These are the qualified model's generic factory tables, not EFS/NV, a subscriber
+profile or per-handset microphone/sensor/fingerprint calibration. No Android
+runtime delta is merged, no DSP registration occurs and nothing is installed on
+a phone. A new device or changed factory version still needs runtime
+qualification; this export does not authorize substituting unknown calibration.
+Keep output private and outside the source tree; owner extraction does not
+confer redistribution rights. Other hardware's private provisioning remains
+separate.
 
 ## Export the qualified Goodix G5 trusted application
 
