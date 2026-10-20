@@ -467,9 +467,59 @@ def export_platform(inputs, destination, manifest_path):
     )
 
 
+def export_modem_runtime(image, destination, manifest_path):
+    """Reproduce the RF module and four generic MCFG indices from stock FAT."""
+    manifest = json.loads(manifest_path.read_text())
+    paths = {"firmware.bin": "/image/modem_pr/so/662_0_0.mbn"}
+    for kind in ("hw", "sw"):
+        for suffix in ("dig", "txt"):
+            name = f"mbn_{kind}.{suffix}"
+            paths[name] = f"/image/modem_pr/mcfg/configs/mcfg_{kind}/{name}"
+    if set(manifest.get("files", {})) != set(paths):
+        raise ProbeError("Incomplete runtime manifest")
+    for name, entry in manifest["files"].items():
+        if entry["source"] != "modem_image" or entry["path"] != paths[name]:
+            raise ProbeError("Invalid runtime source path")
+    return export_images(
+        {"modem_image": image},
+        destination,
+        manifest,
+        {"modem_image": (1024**3, r"/image/modem_pr/.*", "mtype")},
+        None,
+        tuple(paths),
+        "sdx55-modem-runtime-acquisition",
+    )
+
+
 def export_android_inputs(inputs, destination, manifest_path):
     """Acquire generic inputs from complete resolved vendor and ODM images."""
     manifest = json.loads(manifest_path.read_text())
+    variants = [manifest["sources"], *manifest.get("source_variants", [])]
+    if len(variants) > 8 or set(inputs) != {"vendor_image", "odm_image"}:
+        raise ProbeError("Invalid Android image variants")
+    with ExitStack() as stack:
+        sizes = {}
+        for key, path in inputs.items():
+            fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK)
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            if stat.S_ISBLK(info.st_mode):
+                sizes[key], _ = geometry(fd, 2 * 1024**3)
+            elif stat.S_ISREG(info.st_mode):
+                sizes[key] = info.st_size
+            else:
+                raise ProbeError("Unsupported Android source")
+        matches = [
+            variant
+            for variant in variants
+            if set(variant) == set(inputs)
+            and all(variant[key]["bytes"] == sizes[key] for key in inputs)
+        ]
+    if len(matches) != 1:
+        raise ProbeError("Unknown or ambiguous Android image set")
+    # Size selects the source set; export_images still verifies complete hashes
+    # on held read-only descriptors before creating any output.
+    manifest["sources"] = matches[0]
     expected = {
         "vendor/etc/acdbdata/adsp_avs_config.acdb",
         "odm/vendor/firmware/gfp9608.mdt",
@@ -656,10 +706,37 @@ def main():
     android_inputs.add_argument("--vendor-image", type=Path, required=True)
     android_inputs.add_argument("--odm-image", type=Path, required=True)
     android_inputs.add_argument("--output", type=Path, required=True)
+    logical = commands.add_parser(
+        "acquire-android-images",
+        help="materialize qualified embedded Android snapshots offline",
+    )
+    logical.add_argument("--super-image", type=Path, required=True)
+    logical.add_argument("--slot", choices=("a", "b"), required=True)
+    logical.add_argument("--output", type=Path, required=True)
+    runtime = commands.add_parser(
+        "export-modem-runtime", help="export stock RF module and generic MCFG indices"
+    )
+    runtime.add_argument("--modem-image", type=Path, required=True)
+    runtime.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "probe":
             result = probe()
+        elif args.command == "acquire-android-images":
+            from android_snapshots import acquire
+
+            result = acquire(
+                args.super_image,
+                args.slot,
+                args.output,
+                Path(__file__).with_name("stock-android-logical.json"),
+            )
+        elif args.command == "export-modem-runtime":
+            result = export_modem_runtime(
+                args.modem_image,
+                args.output,
+                Path(__file__).with_name("stock-modem-runtime.json"),
+            )
         elif args.command == "export-audio-pd":
             manifest = Path(__file__).with_name("stock-audio-pd.json")
             result = export_audio_pd(

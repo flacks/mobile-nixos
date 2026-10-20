@@ -119,14 +119,36 @@ partition and checked against the manifest.
 
 This is **not yet all firmware required for the complete port**. AudioPD, G5
 fingerprint and stock platform inputs have separate exporters below. Runtime
-selection of the stock platform versions, modem runtime configuration and
-per-device camera/sensor/audio calibration still need complete provisioning
-recipes. Acquisition of Android logical images also remains incomplete. The
+selection of the stock platform versions and per-device camera/sensor/audio
+calibration still need complete provisioning recipes. Logical-image acquisition is limited to the pinned embedded-snapshot layout below. The
 [Android-independence inventory](ANDROID-INDEPENDENCE.md) distinguishes current
 runtime ownership from these installation gaps. Private calibration and
 subscriber state must remain separate from generic firmware. Never collect `modemst1`, `modemst2`,
 `fsg`, `fsc`, `persist`, QCN/NV or dumps into a public firmware bundle. Owner
 extraction does not establish redistribution permission for proprietary files.
+
+## Export the generic modem runtime inputs
+
+`export-modem-runtime` reads the same pinned 536,870,912-byte stock `modem_b`
+FAT image used by `export`. It reproduces five accepted runtime files totaling
+620,597 bytes: the RF module `/image/modem_pr/so/662_0_0.mbn` (output name
+`firmware.bin`) and `mbn_hw.{dig,txt}` / `mbn_sw.{dig,txt}` under the corresponding
+`/image/modem_pr/mcfg/configs/mcfg_{hw,sw}` directories.
+
+```sh
+oneplus8-owner-tools export-modem-runtime \
+  --modem-image owner-firmware/modem_b.img \
+  --output owner-firmware/modem-runtime
+```
+
+Every source/output identity and the exact five FAT paths are pinned in
+`stock-modem-runtime.json`. This reproduces all five working runtime payloads
+from stock rather than depending on a development backup. The files are generic
+RF code and MCFG indices; EFS/NV, subscriber configuration, credentials and
+handset calibration remain outside this allowlist. The command preserves sources
+and existing destinations, uses private directories/read-only payloads and emits
+its completion receipt only after rechecking the source. It does not install
+runtime state, replace firmware or export other MCFG payloads.
 
 ## Export the qualified AudioPD voice files
 
@@ -138,8 +160,8 @@ and the 1,284-byte vendor AVS configuration with SHA-256
 The configuration's original path is
 `/vendor/etc/acdbdata/adsp_avs_config.acdb`. Preserve the actual file from the
 owner's matching vendor image; an ODM symlink to it is not its contents.
-Automated acquisition of vendor logical extents and Android snapshot handling
-is still pending; this command takes an already acquired configuration file.
+`acquire-android-images` handles the pinned embedded persistent-snapshot layout
+below; `export-android-inputs` then obtains this configuration file.
 
 ```sh
 umask 077
@@ -200,9 +222,9 @@ They must not be added to the generic firmware bundle. Existing Linux templates,
 Gatekeeper credentials and secure storage are separate state as well; no Android
 enrollments or credentials are imported by this exporter.
 
-The supplied ODM tree is an acquisition prerequisite. Raw `super`/logical-volume
-and snapshot-aware extraction remains a separate installer task, not something
-this file-copy command claims to perform. The accepted blobs stay owner-supplied
+The supplied ODM tree is an acquisition prerequisite. The separate
+`acquire-android-images` and `export-android-inputs` commands cover the qualified
+logical/snapshot layout. The accepted blobs stay owner-supplied
 and are not committed to this repository or automatically installed on a phone.
 
 ## Acquire stock GPU, DSP, Wi-Fi and Bluetooth inputs
@@ -257,6 +279,53 @@ Keep original inputs and receipts privately. These files are generic factory
 inputs, not substitutes for each handset's calibration or secure state. Their
 extraction does not grant permission to redistribute proprietary payloads.
 
+## Acquire logical vendor/ODM images and embedded snapshots
+
+`acquire-android-images` runs offline on a workstation. It uses AOSP `lpdump`
+and `lpunpack` to read only the selected vendor/ODM and their `-cow` logical
+volumes from an owner-supplied regular `super` image. A Python reader applies
+the observed Linux persistent COW v1 format with 4 KiB chunks. It creates no
+mounts or device-mapper mappings and never merges or modifies Android state.
+
+First acquire a quiescent raw `super` image privately through an already trusted
+privileged connection, for example while Linux is running and Android is not:
+
+```sh
+umask 077
+mkdir owner-firmware
+ssh phone 'sudo dd if=/dev/disk/by-partlabel/super bs=1048576 status=none' \
+  > owner-firmware/super.img
+oneplus8-owner-tools acquire-android-images \
+  --super-image owner-firmware/super.img --slot b \
+  --output owner-firmware/android-images
+```
+
+Keep the raw image private: it can include unrelated volumes and private data.
+The tool neither hashes the whole `super` nor exports its other partitions.
+The image must remain unchanged during acquisition. Slot selection is explicit;
+`b` uses metadata slot 1 and the `vendor_b`/`odm_b` names. This is not automatic
+selection of Android's active slot. Sparse Android images, split physical super
+devices, missing COW volumes, userspace/compressed COW formats and overlays stored
+outside `super` are unsupported. Do not remove snapshot files or treat a rejected
+view as a valid base image; obtain a supported resolved image separately.
+
+Both output images must match the full size and SHA-256 pins in
+`stock-android-logical.json`. The qualified B images acquired on 2026-10-19 are
+963,878,912 bytes (vendor) and 198,942,720 bytes (ODM). Their persistent COW stores
+were valid and empty; this establishes no changed blocks in those stores,
+not a universal Android update/merge-state assessment. Synthetic tests also cover
+nonempty stores and the boundary between exception metadata areas. Unknown output
+hashes fail closed, including an apparently valid base view missing required data.
+
+Output contains private read-only `vendor.img`/`odm.img` files and a receipt.
+Existing destinations are refused, handled failures remove partial output, and
+an interrupted directory without its completion receipt is not accepted output.
+This is owner acquisition, not a firmware replacement or partition-removal step.
+The optional workstation package includes `android-tools`; phone closures do not.
+
+Format references: [AOSP logical partition tools](https://android.googlesource.com/platform/system/core/+/refs/heads/main/fs_mgr/liblp/)
+and [Linux persistent snapshot format](https://github.com/torvalds/linux/blob/v6.18/drivers/md/dm-snap-persistent.c).
+
 ## Extract fingerprint and audio inputs from resolved Android images
 
 `export-android-inputs` reads ten fixed files from complete, resolved vendor and
@@ -265,8 +334,12 @@ ODM EROFS images. It supplies the directory layout consumed by
 manual filesystem extraction. It uses the same descriptor, identity, output
 permission and failure-cleanup checks as `export-platform`.
 
-The vendor image is the one pinned above. The ODM image is 186,847,232 bytes,
+The original vendor image is the one pinned above. Its ODM image is 186,847,232 bytes,
 SHA-256 `8107b14c4760dc6672cd94df766e39e8421cff3a0cd136725c2949e3160541a5`.
+The command also accepts the paired newer images from `acquire-android-images`;
+their complete identities are an explicit alternate source set in the manifest.
+Mixing source sets or accepting an unknown revision is unsupported. All ten
+payload pins are unchanged between the accepted sets.
 The output is nine G5 firmware files and the 1,284-byte
 `adsp_avs_config.acdb`, totaling 7,026,228 bytes. These are the same accepted
 payload identities as the existing exporters, not additional firmware versions.
@@ -285,7 +358,8 @@ python3 oneplus8_oem.py export-audio-pd \
   --output owner-firmware/audio-pd
 ```
 
-This does not resolve raw `super`, sparse images or Android snapshots. Full
+This file exporter does not itself resolve `super` or snapshots; use the
+separate acquisition command for the supported layout. Full
 input hashes reject an unknown base/snapshot view instead of treating it as the
 installed filesystem. Obtaining the resolved image remains a separate step.
 No whole directory is walked or exported. Factory fingerprint calibration must
@@ -304,7 +378,7 @@ The suite checks variant selection with identical firmware, unknown/conflicting
 identity, filtering of private arguments, the one-byte FRP read, and real FAT
 extraction with adjacent private EFS data. It also checks wrong source/payload
 digests, refusal to overwrite existing data, and output-path containment. Install
-`mtools`, `e2fsprogs` and `erofs-utils` to run the filesystem tests rather than
+`mtools`, `e2fsprogs`, `erofs-utils` and `android-tools` to run all tests rather than
 skipping them. Use `python3 -m unittest discover -v` to include the platform tests.
 AudioPD tests also cover source changes during extraction, nonblocking rejection
 of FIFO inputs, missing ext4 files, and provisioner-compatible permissions.

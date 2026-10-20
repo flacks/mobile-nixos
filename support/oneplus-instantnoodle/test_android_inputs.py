@@ -99,6 +99,16 @@ class AndroidInputs(unittest.TestCase):
             self.export()
         self.assertFalse(self.output.exists())
 
+    def test_explicit_alternate_image_set_retains_the_same_payload_pins(self):
+        self.manifest["source_variants"] = [dict(self.manifest["sources"])]
+        self.manifest["sources"] = {
+            key: {"bytes": entry["bytes"] + 4096, "sha256": "0" * 64}
+            for key, entry in self.manifest["sources"].items()
+        }
+        receipt = self.export()
+        self.assertEqual(receipt["sources"], self.manifest["source_variants"][0])
+        self.assertEqual(receipt["files"], self.manifest["files"])
+
     def test_private_path_is_rejected_before_extraction(self):
         self.manifest["files"]["odm/vendor/firmware/gfp9608.mdt"][
             "path"

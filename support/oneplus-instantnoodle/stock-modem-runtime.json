@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "sources": {
+    "modem_image": {
+      "bytes": 536870912,
+      "sha256": "37c8b68992f843f5eecf7b488b25cc56a4c45b6a17e31eb521d870af612a7227"
+    }
+  },
+  "files": {
+    "firmware.bin": {
+      "source": "modem_image",
+      "path": "/image/modem_pr/so/662_0_0.mbn",
+      "sha256": "dd00d2422751b0cdbdfb67428c45f70254c43c6e013fda10bc2731cd87b35148",
+      "bytes": 605940
+    },
+    "mbn_hw.dig": {
+      "source": "modem_image",
+      "path": "/image/modem_pr/mcfg/configs/mcfg_hw/mbn_hw.dig",
+      "sha256": "5df6e0e2761359d30a8275058e299fcc0381534545f55cf43e41983f5d4c9456",
+      "bytes": 32
+    },
+    "mbn_hw.txt": {
+      "source": "modem_image",
+      "path": "/image/modem_pr/mcfg/configs/mcfg_hw/mbn_hw.txt",
+      "sha256": "c5c18ad12df17f8184d3242826adeb8fa6b4dfd79f2ca6f2255abacf805c3ae5",
+      "bytes": 610
+    },
+    "mbn_sw.dig": {
+      "source": "modem_image",
+      "path": "/image/modem_pr/mcfg/configs/mcfg_sw/mbn_sw.dig",
+      "sha256": "8f5c0a9b035fab8baccf02978628c600a791de3044c5b305e127f09e34f5981d",
+      "bytes": 32
+    },
+    "mbn_sw.txt": {
+      "source": "modem_image",
+      "path": "/image/modem_pr/mcfg/configs/mcfg_sw/mbn_sw.txt",
+      "sha256": "33ace312e376bb1ff55cd39828f325952fc29556101a309e137c05b9e4ffe967",
+      "bytes": 13983
+    }
+  }
+}

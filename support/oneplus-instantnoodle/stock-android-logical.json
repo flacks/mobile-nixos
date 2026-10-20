@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "sources": {
+    "vendor_image": {
+      "bytes": 963878912,
+      "sha256": "feb6d5db5c30a5f95f78ea98d3e200b5e78766a91964349a1156cebd4276f2b7"
+    },
+    "odm_image": {
+      "bytes": 198942720,
+      "sha256": "33da4cef023e93e4fff0035256917037c6c896bc419af2c95c7dbfdb83413f08"
+    }
+  }
+}
