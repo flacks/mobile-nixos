@@ -235,6 +235,63 @@ Keep output private and outside the source tree; owner extraction does not
 confer redistribution rights. Other hardware's private provisioning remains
 separate.
 
+## Export each handset's private sensor state
+
+`export-sensors` produces the two archives consumed by the shared
+`oneplus8-provision-sensors` command. It accepts a **regular, offline 32 MiB
+persist image from the handset being provisioned** and one of the qualified
+resolved vendor images. It does not mount or modify either image. A persist
+filesystem needing journal replay or repair is rejected; do not bypass this by
+editing its clean-state flags.
+
+```sh
+oneplus8-owner-tools export-sensors \
+  --persist-image /private/this-phone/persist.img \
+  --vendor-image /private/this-phone/android-images/vendor.img \
+  --output /private/this-phone/sensor-bundle
+```
+
+Use `acquire-android-images` for the supported stock vendor snapshot layout.
+`stock-sensors.json` pins the complete accepted vendor images and the exact
+588-byte `/etc/sensors/sns_reg_config` file. The persist image is intentionally
+not pinned to another handset: its private receipt records its complete digest
+and every exported file's digest. Input descriptors remain read-only, and source
+identity checks reject changes during extraction.
+
+Only these persist paths are read for file contents:
+
+- regular direct children of `/sensors/registry/registry`;
+- `/sensors/registry/sns_reg_version`;
+- `/engineermode/cali_coe`.
+
+The reader resolves each directory component by inode and rejects links,
+nested registry directories, unsafe names, missing configuration and excessive
+file counts/sizes. Empty registry files are preserved. It never performs a
+recursive dump of persist. The new private output directory contains only
+`sensor-registry.tar.gz`, `sensor-config.tar.gz` and `manifest.json`; all files
+are mode 0600 in a mode 0700 directory. Existing output is refused, and handled
+failures remove only newly created output. The console reports counts/status;
+per-handset file and image digests stay in the private receipt.
+
+Keep the bundle and original backup associated with that same handset. The
+receipt identifies the input image; it does not establish physical ownership or
+allow substitution from a different phone. Private sensor calibration never
+belongs in a public manifest, source repository or generic firmware package.
+
+For a new installation on the **same** handset, the existing provisioner takes:
+
+```sh
+sudo oneplus8-provision-sensors \
+  /private/this-phone/sensor-bundle/sensor-registry.tar.gz \
+  /private/this-phone/sensor-bundle/sensor-config.tar.gz
+```
+
+The exporter itself does not provision anything. Existing private runtime state
+must be preserved; the provisioner refuses to replace it. New-installation and
+runtime qualification, fingerprint credentials/calibration and camera EEPROM
+acquisition remain separate work. Retain Android and recovery while those
+remaining gates are open.
+
 ## Export the qualified Goodix G5 trusted application
 
 `export-fingerprint` accepts an owner's already extracted ODM directory. Its

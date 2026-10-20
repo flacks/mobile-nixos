@@ -11,7 +11,7 @@
 
 stdenvNoCC.mkDerivation {
   pname = "oneplus8-owner-tools";
-  version = "0.7";
+  version = "0.8";
 
   src = lib.fileset.toSource {
     root = ./.;
@@ -25,6 +25,9 @@ stdenvNoCC.mkDerivation {
       ./stock-android-logical.json
       ./test_modem_runtime_export.py
       ./stock-modem-runtime.json
+      ./test_sensor_export.py
+      ./sensor_export.py
+      ./stock-sensors.json
       ./test_voice_calibration.py
       ./stock-voice-calibration.json
       ./voice_calibration/__init__.py
@@ -59,7 +62,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/share/oneplus8-owner-tools"
-    cp oneplus8_oem.py android_snapshots.py stock-android-logical.json stock-modem-runtime.json stock-voice-calibration.json \
+    cp oneplus8_oem.py android_snapshots.py sensor_export.py stock-sensors.json stock-android-logical.json stock-modem-runtime.json stock-voice-calibration.json \
       stock-firmware.json stock-audio-pd.json stock-fingerprint.json stock-platform.json stock-android-inputs.json \
       README.md ANDROID-INDEPENDENCE.md \
       "$out/share/oneplus8-owner-tools/"

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "vendor_images": [
+    {
+      "bytes": 960290816,
+      "sha256": "7dccb4a4f114f6f6c465e9011ce9d0b9eb5cae35e3fe39b196e97136c1a8af3d"
+    },
+    {
+      "bytes": 963878912,
+      "sha256": "feb6d5db5c30a5f95f78ea98d3e200b5e78766a91964349a1156cebd4276f2b7"
+    }
+  ],
+  "sensor_config": {
+    "bytes": 588,
+    "sha256": "b79b9f40f8d73f77d5cb3bfc1b47936e47f2da760dc80da3311db239faa266f0"
+  }
+}

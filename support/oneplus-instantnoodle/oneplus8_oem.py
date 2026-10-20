@@ -468,6 +468,50 @@ def export_platform(inputs, destination, manifest_path):
     )
 
 
+def export_sensor_state(persist, vendor, destination, manifest_path):
+    """Export this handset's sensor inputs; keep private identities in its receipt."""
+    from sensor_export import export as export_sensors
+
+    manifest = json.loads(manifest_path.read_text())
+    if (
+        manifest.get("schema") != 1
+        or not 1 <= len(manifest.get("vendor_images", [])) <= 8
+    ):
+        raise ProbeError("Unsupported sensor manifest")
+    candidates = [
+        entry
+        for entry in manifest["vendor_images"]
+        if entry["bytes"] == vendor.stat().st_size
+    ]
+    if len(candidates) != 1:
+        raise ProbeError("Unsupported vendor image")
+    selected = {
+        "schema": 1,
+        "sources": {"vendor_image": candidates[0]},
+        "files": {
+            "sns_reg_config": {
+                "source": "vendor_image",
+                "path": "/etc/sensors/sns_reg_config",
+                **manifest["sensor_config"],
+            }
+        },
+    }
+    with tempfile.TemporaryDirectory(prefix="oneplus8-sensor-config-") as temporary:
+        source = Path(temporary) / "config"
+        receipt = export_images(
+            {"vendor_image": vendor},
+            source,
+            selected,
+            {"vendor_image": (1024**3, r"/etc/sensors/sns_reg_config", "dump.erofs")},
+            None,
+            ("sns_reg_config",),
+            "sensor-stock-configuration",
+        )
+        return export_sensors(
+            persist, source / "sns_reg_config", destination, receipt["sources"]
+        )
+
+
 def export_voice_calibration(image, destination, manifest_path):
     """Reproduce the accepted private voice table archive from fixed stock ACDB."""
     from voice_calibration import build
@@ -805,6 +849,13 @@ def main():
     )
     voice.add_argument("--odm-image", type=Path, required=True)
     voice.add_argument("--output", type=Path, required=True)
+    sensors = commands.add_parser(
+        "export-sensors",
+        help="export this handset's private sensor registry and configuration",
+    )
+    sensors.add_argument("--persist-image", type=Path, required=True)
+    sensors.add_argument("--vendor-image", type=Path, required=True)
+    sensors.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
         if args.command == "probe":
@@ -823,6 +874,13 @@ def main():
                 args.modem_image,
                 args.output,
                 Path(__file__).with_name("stock-modem-runtime.json"),
+            )
+        elif args.command == "export-sensors":
+            result = export_sensor_state(
+                args.persist_image,
+                args.vendor_image,
+                args.output,
+                Path(__file__).with_name("stock-sensors.json"),
             )
         elif args.command == "export-voice-calibration":
             result = export_voice_calibration(
