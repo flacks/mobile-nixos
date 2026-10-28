@@ -58,6 +58,10 @@ Host fixtures compile the actual function bodies with synthetic hardware peers.
 Run `python3 -B test.py <exact-patched-kernel-source> --sanitize`. They cover reset
 ordering/failures, admission and lock contention, configuration masking, bounded
 epoch validation, callback/MMIO quarantine and the existing ten recovery cases.
+The registration fixture also passes the actual MHI driver initializer through
+`__pci_register_driver` before checking enabled, disabled and generic-device
+visibility. PCI copies its own `dev_groups` field into the embedded device driver;
+setting only `driver.dev_groups` loses the attributes during registration.
 Models do not prove electrical behavior, hardware reset completion or absence of
 all races; independent full-source review and a separately approved exact hardware
 packet are required before executing on a phone.

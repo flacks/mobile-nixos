@@ -25,20 +25,34 @@ def main():
     source = (args.source / "drivers/pci/controller/dwc/pcie-qcom.c").read_text()
     names = ["qcom_pcie_retained_cycle"]
     code = "\n\n".join(function(source, name) for name in names)
-    fixture = Path(__file__).with_suffix(".c").read_text().replace("/* CONTROLLER CODE */", code)
     with tempfile.TemporaryDirectory(prefix="retained-", dir=os.environ.get("NIX_BUILD_TOP")) as work:
         c = Path(work) / "test.c"
         exe = Path(work) / "test"
-        c.write_text(fixture)
         command = shlex.split(os.environ.get("HOST_CC", "cc")) + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter", str(c), "-o", str(exe)]
         if args.sanitize:
             command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        mhi = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
+        pci = (args.source / "drivers/pci/pci-driver.c").read_text()
+        start = mhi.index("static DEVICE_ATTR(retained_diagnostic_once,")
+        end = mhi.index("\n};", mhi.index("retained_diagnostic_groups[]", start)) + 3
+        registration = mhi[start:end]
+        start = mhi.index("static struct pci_driver mhi_pci_driver = {")
+        end = mhi.index("\n};", start) + 3
+        registration += "\n\n" + mhi[start:end]
+        fixture = Path(__file__).with_name("registration.c").read_text()
+        fixture = fixture.replace("/* ATTRIBUTE REGISTRATION */", registration)
+        fixture = fixture.replace("/* PCI REGISTRATION */", function(pci, "__pci_register_driver"))
+        c.write_text(fixture)
+        subprocess.run(command, check=True)
+        for case in ["embedded", "disabled", "generic"]:
+            subprocess.run([str(exe), case], check=True, timeout=10)
+        print("PASS: 3 PCI registration/attribute visibility cases")
+        c.write_text(Path(__file__).with_suffix(".c").read_text().replace("/* CONTROLLER CODE */", code))
         subprocess.run(command, check=True)
         cases = ["success", "wrong-id", "unexpected-master", "repeat", "perst", "init", "phy", "phy-off", "sid-readback", "root", "sid", "setup", "link", "config"]
         for case in cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print(f"PASS: {len(cases)} controller cases")
-        mhi = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
         names = ["mhi_pci_retained_child", "mhi_pci_retained_offline", "mhi_pci_retained_restore", "mhi_pci_retained_epoch"]
         code = "\n\n".join(function(mhi, name) for name in names)
         c.write_text(Path(__file__).with_name("mhi.c").read_text().replace("/* MHI CODE */", code))

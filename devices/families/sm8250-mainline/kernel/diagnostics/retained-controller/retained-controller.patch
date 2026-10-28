@@ -633,7 +633,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	.shutdown	= mhi_pci_shutdown,
  	.err_handler	= &mhi_pci_err_handler,
  	.driver.pm	= &mhi_pci_pm_ops,
-+	.driver.dev_groups = retained_diagnostic_groups,
++	.dev_groups = retained_diagnostic_groups,
  	.sriov_configure = pci_sriov_configure_simple,
  };
  module_pci_driver(mhi_pci_driver);
