@@ -4,8 +4,10 @@ Author: Jean Lucas <jean@4ray.co>.
 
 This optional patch is not imported by a production configuration. It targets the
 OnePlus 8 embedded SDX55 on RC2/domain 2 only. It is a source/build candidate,
-not hardware-qualified recovery. It never prepares MHI contexts, publishes DMA
-addresses, loads firmware, or restores data/IMS/voice. The modem remains unavailable
+not hardware-qualified recovery. Its original no-DMA mode never prepares MHI
+contexts, publishes DMA addresses, loads firmware, or restores data/IMS/voice.
+The separately gated cold BHI mode below permits one boot-image DMA transfer.
+The modem remains unavailable
 until reboot after a consumed attempt. Existing PCI/MSI/IOMMU objects and mailbox
 mappings are retained; no remove/rescan or PMIC reset is performed.
 
@@ -180,3 +182,58 @@ invalid reads, SYSERR and incomplete READY predicates. An exact ordered IO
 trace comparison against the previous epoch implementation verifies identical
 reads, writes, values and delays across19 synthetic epoch scenarios. These
 fixtures qualify attribution and operation invariance, not hardware recovery.
+
+## Cold BHI bootstrap (default off; source/build candidate)
+
+The cold-v5 hardware trace identified a RESET-clear timeout in PBL, before any
+READY poll. Normal PBL startup loads its signed image through BHI before READY.
+That requires DMA, outside the old diagnostic's contract. The exact ROM reason
+for holding RESET remains unproven; this is not a reason to lengthen READY waits.
+
+A separate `retained_bootstrap` option requires both existing diagnostic and
+immutable cold-probe-hold options. It exposes `retained_bootstrap_once`, hiding
+the old no-DMA attribute. Its separate result never claims `no_dma_rearm=1`.
+The shared admission also requires a successful cold hold and retained ownership;
+an offline formerly active transport is insufficient. The fixed normal SBL image
+must match the read-only `retained_bhi_size` and `retained_bhi_digest` parameters.
+Image verification precedes the controller effect; missing or mismatched images
+do not consume the hardware attempt. The feature is not enabled by a Nix module.
+
+After the retained controller cycle, the helper validates the full context-base
+register extent through 0x70 and BHI_STATUS, requires PBL with clear RESET and
+pristine BHI transfer state, and clears/readbacks old context addresses. It never
+issues an unconditional MHI reset. The built-in QCOM controller then owns a
+non-devres coherent copy of the image, an extra default-domain user, and group/
+endpoint references. Its allocation remains mapped until reboot after any
+possible publication, including success and all ambiguous failures. The original
+PCI devices, DMA domain and pre-existing mailbox mappings are preserved.
+
+Ordinary MHI MMIO callbacks remain blocked and public PCI configuration accesses
+are fenced during the controller-owned, one-shot MASTER grant. Only that private
+operation can enable/revoke MASTER. The helper submits one BHI transfer, accepts
+only explicit success, then waits boundedly for SBL and READY. It does not create
+MHI contexts/clients, request M0, enable IRQs, run Mission firmware or restore
+modem services. Both success and failure revoke MASTER and assert PERST; failed
+readbacks remain unknown, while the buffer/domain keeper is retained. A revoked
+MASTER readback and a PERST/configuration fence are separately reported.
+
+Stages are 1 image, 2 controller, 3 endpoint restore, 4 geometry/cold registers,
+5 buffer, 6 MASTER grant, 7 transfer, 8 SBL/READY, and 9 completed quarantine.
+Unreached BHI status/EE values use U32_MAX. The helper polls each transfer/READY
+stage at most 200 times, sleeping 10–12 ms between unsuccessful samples. Refusal
+does not consume an attempt until the existing controller effect is attempted.
+No error triggers a retry or an implicit whole-phone reboot.
+
+The extra default-domain APIs are not exported, so the keeper is implemented in
+built-in QCOM; module-controller builds refuse the operation. The optional build
+helper requires PCIE_QCOM and the SHA-256 library built in. Group/device/module
+references do not make physical deletion safe: administrative unbind/removal,
+host-driver teardown and domain reassignment remain outside the diagnostic
+contract. Normal consumed MHI callbacks remain quarantined; normal reboot is the
+return path. Source/native success does not qualify actual BHI DMA or recovery.
+
+Actual-C fixtures cover keeper votes and publication lifetime, grant/revoke
+ambiguity, full register bounds, stale addresses, exact transfer completion,
+timeouts/errors, image identity and the separate cold-only admission/interface.
+These extend the prior diagnostic fixtures and still require independent exact
+source review plus a separately approved image before any phone execution.

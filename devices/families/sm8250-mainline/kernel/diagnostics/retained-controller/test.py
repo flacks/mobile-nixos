@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 
 
@@ -76,9 +77,9 @@ def main():
         fixture = fixture.replace("/* PCI REGISTRATION */", function(pci, "__pci_register_driver"))
         c.write_text(fixture)
         subprocess.run(command, check=True)
-        for case in ["embedded", "disabled", "generic"]:
+        for case in ["embedded", "disabled", "generic", "bootstrap", "bootstrap-no-hold", "bootstrap-generic"]:
             subprocess.run([str(exe), case], check=True, timeout=10)
-        print("PASS: 3 PCI registration/attribute visibility cases")
+        print("PASS: 6 PCI registration/attribute visibility cases")
         c.write_text(Path(__file__).with_suffix(".c").read_text().replace("/* CONTROLLER CODE */", code))
         subprocess.run(command, check=True)
         cases = ["success", "wrong-id", "unexpected-master", "repeat", "perst", "init", "phy", "phy-off", "sid-readback", "root", "sid", "setup", "link", "config"]
@@ -95,7 +96,7 @@ def main():
         for case in cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print(f"PASS: {len(cases)} MHI cases")
-        code = "\n\n".join(function(mhi, name) for name in ["mhi_pci_retained_run", "retained_diagnostic_once_store"])
+        code = "\n\n".join(function(mhi, name) for name in ["mhi_pci_retained_run", "mhi_pci_retained_store", "retained_diagnostic_once_store", "retained_bootstrap_once_store"])
         c.write_text(Path(__file__).with_name("entry.c").read_text().replace("/* ENTRY CODE */", code))
         subprocess.run(command, check=True)
         cases = ["success", "disabled", "no-cap", "bad-command", "wrong-board", "wrong-host", "wrong-device", "removed", "extra-endpoint", "wrong-domain", "wrong-rc", "domain-null", "domain-change", "active", "no-baseline", "bad-pm", "pending-transition", "pending-worker", "worker-restarted", "repeat", "controller-refusal", "cold-controller-refusal", "controller-failure", "restore-failure", "epoch-failure", "abort-failure", "late-master"]
@@ -117,6 +118,11 @@ def main():
         c.write_text(Path(__file__).with_name("fences.c").read_text().replace("/* FENCES CODE */", code))
         subprocess.run(command, check=True)
         subprocess.run([str(exe)], check=True, timeout=10)
+        bootstrap = [sys.executable, "-B", str(Path(__file__).with_name("test-bootstrap.py")), str(args.source)]
+        if args.sanitize:
+            bootstrap += ["--sanitize"]
+        for mode in [[], ["--transfer-only"], ["--run-only"], ["--admission-only"]]:
+            subprocess.run(bootstrap + mode, check=True)
 
 if __name__ == "__main__":
     main()

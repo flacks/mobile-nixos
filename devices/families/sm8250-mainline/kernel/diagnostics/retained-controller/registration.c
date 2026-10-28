@@ -30,6 +30,7 @@ struct pci_driver {
 };
 struct mhi_pci_device { const void *info; };
 static bool retained_diagnostic;
+static bool retained_bootstrap,retained_probe_hold;
 static int mhi_embedded_sdx55_info, generic_info, pci_bus_type;
 static struct device *kobj_to_dev(struct kobject *k) { return k->dev; }
 static void *dev_get_drvdata(struct device *dev) { return dev->driver_data; }
@@ -58,14 +59,18 @@ int main(int argc, char **argv)
 	umode_t visible = 0;
 	unsigned int count = 0;
 	const struct attribute_group **groups;
-	bool enabled_embedded;
+	bool enabled_embedded, bootstrap;
 
 	if (argc != 2)
 		return 2;
 	retained_diagnostic = strcmp(argv[1], "disabled") != 0;
-	if (strcmp(argv[1], "generic") != 0)
+	bootstrap = !strncmp(argv[1], "bootstrap", 9);
+	retained_bootstrap = retained_probe_hold = bootstrap;
+	if (!strcmp(argv[1], "bootstrap-no-hold"))
+		retained_probe_hold = false;
+	if (strcmp(argv[1], "generic") && strcmp(argv[1], "bootstrap-generic"))
 		p.info = &mhi_embedded_sdx55_info;
-	enabled_embedded = !strcmp(argv[1], "embedded");
+	enabled_embedded = !strcmp(argv[1], "embedded") || !strcmp(argv[1], "bootstrap");
 	if (__pci_register_driver(&mhi_pci_driver, NULL, "fixture"))
 		return 3;
 	groups = mhi_pci_driver.driver.dev_groups;
@@ -73,7 +78,7 @@ int main(int argc, char **argv)
 		for (; *groups; ++groups)
 			for (struct attribute **a = (*groups)->attrs; *a; ++a) {
 				umode_t mode = (*groups)->is_visible(&kobj, *a, 0);
-				if (mode && !strcmp((*a)->name, "retained_diagnostic_once")) {
+				if (mode && !strcmp((*a)->name, bootstrap ? "retained_bootstrap_once" : "retained_diagnostic_once")) {
 					visible = mode;
 					++count;
 				}

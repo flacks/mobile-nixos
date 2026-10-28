@@ -31,10 +31,11 @@ struct pci_dev { struct device dev; struct pci_bus *bus; unsigned vendor,device,
 struct pci_host_bridge { struct { struct device *parent; } dev; };
 struct iommu_domain { int type; };
 struct mhi_device { struct device dev; };
-struct mhi_controller { struct device *cntrl_dev; struct mhi_device *mhi_dev; int irq[1],pm_mutex,transition_lock,st_worker;struct list_head transition_list; };
-struct mhi_pci_device {struct mhi_controller mhi_cntrl; void *info,*pci_state; bool retained_owned,retained_reset_seen,retained_ready_seen;int retained_mmio_lock,retained_result,retained_abort_result;unsigned retained_phase;unsigned long status;int health_check_timer,recovery_work;};
+struct mhi_controller { struct device *cntrl_dev; struct mhi_device *mhi_dev; bool diagnostic_probe_hold;int irq[1],pm_mutex,transition_lock,st_worker;struct list_head transition_list; };
+struct mhi_pci_device {struct mhi_controller mhi_cntrl; void *info,*pci_state; bool retained_owned,retained_reset_seen,retained_ready_seen,probe_held;int retained_mmio_lock,retained_result,retained_abort_result;unsigned retained_phase;unsigned long status;int health_check_timer,recovery_work;};
 struct device_attribute {};
 static bool retained_diagnostic=true,retained_diagnostic_consumed;
+static bool retained_bootstrap,retained_probe_hold;
 static int retained_diagnostic_lock,mhi_embedded_sdx55_info;
 static struct device host={.id=0,.registered=true};
 static struct pci_dev root={.dev={.id=1,.registered=true}},ep={.dev={.id=2,.registered=true}};
@@ -105,11 +106,24 @@ static int pci_read_config_word(struct pci_dev *p,int where,u16 *c) {*c=is("late
 static void dev_info(struct device *d,const char *fmt,...) {}
 static int test_bit(unsigned b,const unsigned long *s) {return !!(*s&(1UL<<b));}
 static void mod_timer(int *t,unsigned time) {}
+static int mhi_pci_retained_run(struct mhi_pci_device *p,bool *attempted);
+static unsigned bootstrap_runs;
+static int mhi_pci_retained_bootstrap_run(struct mhi_pci_device *p,bool *attempted)
+{ bootstrap_runs++;return mhi_pci_retained_run(p,attempted); }
 /* ENTRY CODE */
 int main(int argc,char **argv) {
  struct mhi_device md={0};struct mhi_pci_device p={.info=&mhi_embedded_sdx55_info,.pci_state=&ep,.mhi_cntrl={.cntrl_dev=&ep.dev,.mhi_dev=&md,.transition_list={.empty=true}}};
  struct device_driver driver={.name="qcom-pcie"};ssize_t ret;bool consumed;
- assert(argc==2);testcase=argv[1];host.driver=&driver;ep.dev.data=&p;ep.bus=&bus;root.bus=&rbus;ep.vendor=0x17cb;ep.device=0x0306;
+ assert(argc==2);bool bootstrap=!strncmp(argv[1],"bootstrap-",10);testcase=argv[1]+(bootstrap?10:0);host.driver=&driver;ep.dev.data=&p;ep.bus=&bus;root.bus=&rbus;ep.vendor=0x17cb;ep.device=0x0306;
+ if(bootstrap){
+  retained_bootstrap=retained_probe_hold=p.probe_held=p.mhi_cntrl.diagnostic_probe_hold=true;
+  p.retained_owned=true;
+  if(is("no-flag"))retained_bootstrap=false;
+  if(is("no-hold"))retained_probe_hold=false;
+  if(is("no-provenance"))p.probe_held=false;
+  if(is("no-core-hold"))p.mhi_cntrl.diagnostic_probe_hold=false;
+  if(is("no-owner"))p.retained_owned=false;
+ }
  if(is("disabled"))retained_diagnostic=false;
  if(is("no-cap"))cap=false;
  if(is("wrong-board"))board=false;
@@ -127,9 +141,9 @@ int main(int argc,char **argv) {
  if(is("restore-failure"))err_restore=-EIO;
  if(is("epoch-failure")||is("abort-failure"))err_epoch=-ETIMEDOUT;
  if(is("cold-controller-refusal")){p.retained_owned=true;holds=3;irqs=4;module_refs=1;}
- ret=retained_diagnostic_once_store(&ep.dev,NULL,is("bad-command")?"2":"1",1);
+ ret=bootstrap?retained_bootstrap_once_store(&ep.dev,NULL,is("bad-command")?"2":"1",1):retained_diagnostic_once_store(&ep.dev,NULL,is("bad-command")?"2":"1",1);
  consumed=is("success")||is("controller-failure")||is("restore-failure")||is("epoch-failure")||is("abort-failure")||is("late-master");
- assert(effects==(unsigned)consumed);assert(p.retained_owned==(consumed||is("cold-controller-refusal")));assert(irqs==(is("cold-controller-refusal")?4U:(unsigned)consumed)&&module_refs==(is("cold-controller-refusal")?1U:(unsigned)consumed));
+ assert(effects==(unsigned)consumed);assert(p.retained_owned==(consumed||is("cold-controller-refusal")||(bootstrap&&!is("no-owner"))));assert(irqs==(is("cold-controller-refusal")?4U:(unsigned)consumed)&&module_refs==(is("cold-controller-refusal")?1U:(unsigned)consumed));
  assert(disabled==(consumed?3U:0U)&&holds==(is("cold-controller-refusal")?3U:consumed?3U:0U));assert(!wakes);
  for(int i=0;i<7;i++)assert(!locks[i]);
  if(consumed){assert(retained_diagnostic_consumed);assert((ret==1)==is("success"));}
@@ -137,5 +151,6 @@ int main(int argc,char **argv) {
  if(is("worker-restarted"))assert(worker_restores==1);
  if(is("abort-failure"))assert(p.retained_abort_result==-EIO);
  if(is("controller-refusal"))assert(p.retained_result==-EINVAL);
+ assert(bootstrap_runs==(unsigned)(bootstrap&&is("success")));
  printf("PASS: entry-%s\n",testcase);return 0;
 }

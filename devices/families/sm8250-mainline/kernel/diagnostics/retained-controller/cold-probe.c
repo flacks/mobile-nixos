@@ -54,6 +54,7 @@ static const struct mhi_pci_dev_info mhi_embedded_sdx55_info={.name="embedded",.
 static const struct mhi_pci_dev_info mhi_qcom_qdu100_info={.name="qdu100"};
 static int qdu100_sahara_fw;
 static bool retained_diagnostic=true,retained_probe_hold=true,retained_diagnostic_consumed;
+static bool retained_bootstrap;
 static int retained_diagnostic_lock;
 static struct device_driver driver={.name="qcom-pcie"};
 static struct device host={.id=0,.registered=true,.driver=&driver};

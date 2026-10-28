@@ -35,5 +35,7 @@ kernel.overrideAttrs (old: {
   '';
   postConfigure = (old.postConfigure or "") + ''
     cmp "$buildRoot/.config" ${kernel}/build.config
+    grep -qx 'CONFIG_PCIE_QCOM=y' "$buildRoot/.config"
+    grep -qx 'CONFIG_CRYPTO_LIB_SHA256=y' "$buildRoot/.config"
   '';
 })
