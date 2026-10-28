@@ -159,7 +159,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	ret = mhi_device_get_sync(mhi_cntrl->mhi_dev);
  	if (ret) {
  		dev_err(mhi_cntrl->cntrl_dev, "Failed to wakeup the device\n");
-@@ -1600,6 +1668,323 @@
+@@ -1600,6 +1668,328 @@
  
  	return ret;
  }
@@ -271,6 +271,10 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
 +	u16 command;
 +	int ret;
 +
++	mhi_pdev->retained_reset_seen = false;
++	mhi_pdev->retained_ready_seen = false;
++	mhi_pdev->retained_result = -EINPROGRESS;
++	mhi_pdev->retained_abort_result = -ENODATA;
 +	/* Drain all MHI callback MMIO before any controller resource is touched. */
 +	raw_spin_lock_irqsave(&mhi_pdev->retained_mmio_lock, flags);
 +	WRITE_ONCE(mhi_pdev->retained_owned, true);
@@ -280,6 +284,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
 +	mhi_pdev->retained_phase = 1;
 +	ret = qcom_pcie_retained_diagnostic(pdev, attempted);
 +	if (!*attempted) {
++		mhi_pdev->retained_result = ret;
 +		module_put(THIS_MODULE);
 +		enable_irq(c->irq[0]);
 +		raw_spin_lock_irqsave(&mhi_pdev->retained_mmio_lock, flags);
@@ -483,7 +488,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  
  static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
  {
-@@ -1610,6 +1995,9 @@
+@@ -1610,6 +2000,9 @@
  	unsigned int dma_data_width;
  	int err;
  
@@ -493,7 +498,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
  
  	/* mhi_pdev.mhi_cntrl must be zero-initialized */
-@@ -1617,6 +2005,7 @@
+@@ -1617,6 +2010,7 @@
  	if (!mhi_pdev)
  		return -ENOMEM;
  
@@ -501,7 +506,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
  	mhi_pdev->info = info;
  	if (info->poll_events)
-@@ -1757,7 +2146,7 @@
+@@ -1757,7 +2151,7 @@
  	if (pci_pme_capable(pdev, PCI_D3hot))
  		pm_runtime_get_noresume(&pdev->dev);
  
@@ -510,7 +515,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  		mhi_soc_reset(mhi_cntrl);
  
  	mhi_unregister_controller(mhi_cntrl);
-@@ -1781,6 +2170,9 @@
+@@ -1781,6 +2175,9 @@
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
@@ -520,7 +525,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  
  	dev_info(&pdev->dev, "reset\n");
  
-@@ -1806,6 +2198,9 @@
+@@ -1806,6 +2203,9 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -530,7 +535,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  
  	/* Restore initial known working PCI state */
  	pci_load_saved_state(pdev, mhi_pdev->pci_state);
-@@ -1846,6 +2241,9 @@
+@@ -1846,6 +2246,9 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -540,7 +545,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	dev_err(&pdev->dev, "PCI error detected, state = %u\n", state);
  	mhi_pci_poll_stop(mhi_pdev);
  
-@@ -1868,6 +2266,11 @@
+@@ -1868,6 +2271,11 @@
  
  static pci_ers_result_t mhi_pci_slot_reset(struct pci_dev *pdev)
  {
@@ -552,7 +557,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	if (pci_enable_device(pdev)) {
  		dev_err(&pdev->dev, "Cannot re-enable PCI device after reset.\n");
  		return PCI_ERS_RESULT_DISCONNECT;
-@@ -1879,6 +2282,9 @@
+@@ -1879,6 +2287,9 @@
  static void mhi_pci_io_resume(struct pci_dev *pdev)
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
@@ -562,7 +567,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  
  	dev_err(&pdev->dev, "PCI slot reset done\n");
  
-@@ -1899,6 +2305,9 @@
+@@ -1899,6 +2310,9 @@
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -572,7 +577,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  
  	if (test_and_set_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
  		return 0;
-@@ -1935,6 +2344,9 @@
+@@ -1935,6 +2349,9 @@
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -582,7 +587,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  
  	if (!test_and_clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
  		return 0;
-@@ -2086,6 +2498,11 @@
+@@ -2086,6 +2503,11 @@
  {
  	int ret;
  
@@ -594,7 +599,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	pm_runtime_disable(dev);
  	if (mhi_pci_fast_link_on(to_pci_dev(dev)))
  		ret = mhi_pci_fast_suspend(dev);
-@@ -2102,6 +2519,9 @@
+@@ -2102,6 +2524,9 @@
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  	int ret;
  
@@ -604,7 +609,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	/* Depending the platform, device may have lost power (d3cold), we need
  	 * to resume it now to check its state and recover when necessary.
  	 */
-@@ -2118,6 +2538,9 @@
+@@ -2118,6 +2543,9 @@
  {
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
@@ -614,7 +619,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  
  	/* We want to stop all operations, hibernation does not guarantee that
  	 * device will be in the same state as before freezing, especially if
-@@ -2138,6 +2561,9 @@
+@@ -2138,6 +2566,9 @@
  {
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  
@@ -624,7 +629,7 @@ Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
  	/* Reinitialize the device */
  	queue_work(system_long_wq, &mhi_pdev->recovery_work);
  
-@@ -2164,6 +2590,7 @@
+@@ -2164,6 +2595,7 @@
  	.shutdown	= mhi_pci_shutdown,
  	.err_handler	= &mhi_pci_err_handler,
  	.driver.pm	= &mhi_pci_pm_ops,

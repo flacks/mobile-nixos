@@ -135,5 +135,6 @@ int main(int argc,char **argv) {
  else assert(ret<0);
  if(is("worker-restarted"))assert(worker_restores==1);
  if(is("abort-failure"))assert(p.retained_abort_result==-EIO);
+ if(is("controller-refusal"))assert(p.retained_result==-EINVAL);
  printf("PASS: entry-%s\n",testcase);return 0;
 }
