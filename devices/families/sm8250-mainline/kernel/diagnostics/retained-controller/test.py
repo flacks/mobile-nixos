@@ -121,7 +121,7 @@ def main():
         bootstrap = [sys.executable, "-B", str(Path(__file__).with_name("test-bootstrap.py")), str(args.source)]
         if args.sanitize:
             bootstrap += ["--sanitize"]
-        for mode in [[], ["--transfer-only"], ["--run-only"], ["--admission-only"]]:
+        for mode in [[], ["--transfer-only"], ["--run-only"], ["--admission-only"], ["--composed-only"]]:
             subprocess.run(bootstrap + mode, check=True)
 
 if __name__ == "__main__":

@@ -76,8 +76,17 @@ static void dma_free_coherent(struct device *d,size_t n,void *image,dma_addr_t a
 static void qcom_pcie_retained_gate_config(struct qcom_pcie *p,bool block) { fenced=block; }
 static void *map_bus(struct pci_bus *b,unsigned devfn,int offset)
 { assert(offset==PCI_COMMAND);return is("map-failure")?NULL:&command; }
+#ifdef BOOTSTRAP_COMPOSED
+static void composed_before_master(void);
+#endif
 static void writew(u16 value,void *address)
-{ assert(fenced&&address==&command);private_writes++;if(!(is("enable-ignored")&&(value&PCI_COMMAND_MASTER))&&!(is("revoke-ignored")&&!(value&PCI_COMMAND_MASTER)))command=value; }
+{
+ assert(fenced&&address==&command);
+#ifdef BOOTSTRAP_COMPOSED
+ if(value&PCI_COMMAND_MASTER)composed_before_master();
+#endif
+ private_writes++;if(!(is("enable-ignored")&&(value&PCI_COMMAND_MASTER))&&!(is("revoke-ignored")&&!(value&PCI_COMMAND_MASTER)))command=value;
+}
 static int qcom_pcie_retained_read_config(struct qcom_pcie *p,int offset,int size,u32 *value)
 {
  assert(fenced&&offset==PCI_COMMAND&&size==2);
@@ -85,6 +94,7 @@ static int qcom_pcie_retained_read_config(struct qcom_pcie *p,int offset,int siz
  *value=command;return 0;
 }
 /* CONTROLLER BOOTSTRAP CODE */
+#ifndef BOOTSTRAP_COMPOSED
 int main(int argc,char **argv)
 {
  static const unsigned char image[64]={1,2,3};
@@ -124,3 +134,4 @@ int main(int argc,char **argv)
 done:
  printf("PASS: controller-bootstrap-%s\n",testcase);return 0;
 }
+#endif

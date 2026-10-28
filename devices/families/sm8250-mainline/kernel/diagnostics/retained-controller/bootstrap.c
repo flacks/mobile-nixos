@@ -12,6 +12,7 @@ typedef uint64_t dma_addr_t;
 #define U32_MAX UINT32_MAX
 #define MHIREGLEN 0
 #define BHIOFF 0x28
+#define BHIEOFF 0x2c
 #define MHICTRL 0x38
 #define MHISTATUS 0x48
 #define MHICTRL_RESET_MASK 2
@@ -19,6 +20,7 @@ typedef uint64_t dma_addr_t;
 #define MHISTATUS_READY_MASK 1
 #define MHISTATUS_MHISTATE_MASK 0xff00
 #define MHI_STATE_READY 1
+#define MHI_STATE_RESET 0
 #define BHI_IMGADDR_LOW 0x08
 #define BHI_IMGADDR_HIGH 0x0c
 #define BHI_IMGSIZE 0x10
@@ -30,6 +32,17 @@ typedef uint64_t dma_addr_t;
 #define BHI_STATUS_SUCCESS 2
 #define BHI_STATUS_ERROR 3
 #define BHI_TXDB_SEQNUM_BMSK 0x3fffffff
+#define BHIE_TXVECADDR_LOW_OFFS 0x2c
+#define BHIE_TXVECADDR_HIGH_OFFS 0x30
+#define BHIE_TXVECSIZE_OFFS 0x34
+#define BHIE_TXVECDB_OFFS 0x3c
+#define BHIE_TXVECSTATUS_OFFS 0x44
+#define BHIE_RXVECADDR_LOW_OFFS 0x60
+#define BHIE_RXVECADDR_HIGH_OFFS 0x64
+#define BHIE_RXVECSIZE_OFFS 0x68
+#define BHIE_RXVECDB_OFFS 0x70
+#define BHIE_RXVECSTATUS_OFFS 0x78
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define CCABAP_LOWER 0x58
 #define CCABAP_HIGHER 0x5c
 #define ECABAP_LOWER 0x60
@@ -41,8 +54,10 @@ typedef uint64_t dma_addr_t;
 #define MHI_RANDOM_U32_NONZERO(m) 7U
 #define upper_32_bits(n) ((u32)((n)>>32))
 #define lower_32_bits(n) ((u32)(n))
+#ifndef BOOTSTRAP_COMPOSED
 struct device { int unused; };
 struct pci_dev { struct device dev; };
+#endif
 struct mhi_controller { void *regs; size_t reg_len; struct device *cntrl_dev; };
 struct firmware { const unsigned char *data; size_t size; };
 struct mhi_pci_device {
@@ -53,18 +68,37 @@ struct mhi_pci_device {
  u32 retained_bhi_status,retained_bhi_ee;
 };
 static u32 registers[2048];
+#ifndef BOOTSTRAP_COMPOSED
 static struct pci_dev endpoint;
 static const char *testcase;
-static unsigned preparations,grants,doorbells,context_zeroes,other_writes;
+#endif
+static unsigned grants,doorbells,context_zeroes,other_writes;
+#ifndef BOOTSTRAP_COMPOSED
+static unsigned preparations;
+#endif
+static unsigned metadata_writes,metadata_reads,bhie_reads;
+static bool initial_status_read;
+static const u32 bhie_offsets[]={0x2c,0x30,0x34,0x3c,0x44,0x60,0x64,0x68,0x70,0x78};
+#ifndef BOOTSTRAP_COMPOSED
+static const char *bhie_cases[]={"stale-BHIE-tx-low","stale-BHIE-tx-high","stale-BHIE-tx-size","stale-BHIE-tx-doorbell","stale-BHIE-tx-status","stale-BHIE-rx-low","stale-BHIE-rx-high","stale-BHIE-rx-size","stale-BHIE-rx-doorbell","stale-BHIE-rx-status"};
+#endif
+static const u32 metadata_offsets[]={BHI_INTVEC,BHI_STATUS,BHI_IMGADDR_HIGH,BHI_IMGADDR_LOW,BHI_IMGSIZE};
 static bool dma_enabled;
 static bool dma_ordered;
 #define dma_wmb() (dma_ordered=true)
+#ifndef BOOTSTRAP_COMPOSED
 static bool is(const char *s) { return !strcmp(testcase,s); }
+#endif
 static struct pci_dev *to_pci_dev(struct device *d) { return &endpoint; }
 static u32 readl(void *address)
 {
  size_t offset=(char *)address-(char *)registers;
  assert(offset<sizeof(registers)&&!(offset&3));
+ if(!doorbells&&offset==MHISTATUS)initial_status_read=true;
+ for(unsigned i=0;i<ARRAY_SIZE(bhie_offsets);i++)
+  if(offset==0x800+bhie_offsets[i])bhie_reads|=1U<<i;
+ for(unsigned i=0;i<ARRAY_SIZE(metadata_offsets);i++)
+  if(offset==0x400+metadata_offsets[i]&&(metadata_writes&(1U<<i)))metadata_reads|=1U<<i;
  if(doorbells){
   if(offset==0x400+BHI_STATUS){
    if(is("transfer-timeout"))return 0;
@@ -81,35 +115,69 @@ static void writel(u32 value,void *address)
  size_t offset=(char *)address-(char *)registers;
  assert(offset<sizeof(registers)&&!(offset&3));
  assert(offset!=MHICTRL);
+ assert(offset<0x800||offset>=0x800+BHIE_RXVECSTATUS_OFFS+4);
  if(offset>=CCABAP_LOWER&&offset<=CRCBAP_HIGHER){
   assert(!value&&!grants);context_zeroes++;
   if(is("stale-context"))return;
  }else if(offset==0x400+BHI_IMGTXDB){
   assert(dma_enabled&&dma_ordered&&value==7&&context_zeroes==6);doorbells++;
+#ifdef BOOTSTRAP_COMPOSED
+  assert(command&PCI_COMMAND_MASTER);
+#endif
  }else other_writes++;
- if(is("metadata-ignored")&&offset==0x400+BHI_IMGSIZE)return;
+ for(unsigned i=0;i<ARRAY_SIZE(metadata_offsets);i++)
+  if(offset==0x400+metadata_offsets[i]){metadata_writes|=1U<<i;metadata_reads&=~(1U<<i);}
+ if((is("metadata-ignored")&&offset==0x400+BHI_IMGSIZE)||
+    (is("partial-address")&&offset==0x400+BHI_IMGADDR_LOW))return;
  registers[offset/4]=value;
 }
 static void usleep_range(unsigned low,unsigned high) { assert(low==10000&&high==12000); }
+static void composed_before_master(void)
+{
+ assert(initial_status_read&&bhie_reads==0x3ff&&context_zeroes==6);
+ /* MASTER cannot be granted until every BHI metadata write was read back. */
+ assert(metadata_writes==0x1f&&metadata_reads==0x1f);
+ assert(registers[(0x400+BHI_INTVEC)/4]==0&&registers[(0x400+BHI_STATUS)/4]==0);
+ assert(registers[(0x400+BHI_IMGADDR_HIGH)/4]==0&&registers[(0x400+BHI_IMGADDR_LOW)/4]==0x22000000);
+ assert(registers[(0x400+BHI_IMGSIZE)/4]==64);
+ grants++;dma_enabled=true;
+}
+#ifndef BOOTSTRAP_COMPOSED
 static int qcom_pcie_retained_bhi_prepare(struct pci_dev *p,const void *data,size_t size,dma_addr_t *dma)
-{ preparations++;if(is("buffer-failure"))return -ENOMEM;*dma=is("dma-range")?UINT64_C(0x100000000):0x22000000;return 0; }
+{ assert(initial_status_read&&bhie_reads==0x3ff);preparations++;if(is("buffer-failure"))return -ENOMEM;*dma=is("dma-range")?UINT64_C(0x100000000):0x22000000;return 0; }
 static int qcom_pcie_retained_bhi_dma(struct pci_dev *p,bool enable)
-{ assert(enable);grants++;if(is("grant-failure"))return -EIO;dma_enabled=true;return 0; }
+{ assert(enable&&preparations==1);composed_before_master();if(is("grant-failure"))return -EIO;return 0; }
+#endif
 /* BOOTSTRAP TRANSFER CODE */
+#ifndef BOOTSTRAP_COMPOSED
 int main(int argc,char **argv)
 {
  static const unsigned char image[64]={1};struct firmware fw={image,sizeof(image)};
  struct mhi_pci_device p={.mhi_cntrl={.regs=registers,.reg_len=sizeof(registers),.cntrl_dev=&endpoint.dev}};
- assert(argc==2);testcase=argv[1];registers[MHIREGLEN/4]=0x100;registers[BHIOFF/4]=0x400;
+ assert(argc==2);testcase=argv[1];registers[MHIREGLEN/4]=0x100;registers[BHIOFF/4]=0x400;registers[BHIEOFF/4]=0x800;
  for(unsigned offset=CCABAP_LOWER;offset<=CRCBAP_HIGHER;offset+=4)registers[offset/4]=0x4444;
  if(is("short-BAR"))p.mhi_cntrl.reg_len=CRCBAP_HIGHER;
  if(is("short-registers"))registers[MHIREGLEN/4]=CRCBAP_HIGHER;
  if(is("bad-BHI"))registers[BHIOFF/4]=sizeof(registers)-BHI_STATUS;
  if(is("unaligned-BHI"))registers[BHIOFF/4]=0x401;
+ if(is("BHI-inside-registers"))registers[MHIREGLEN/4]=0x500;
+ if(is("bad-BHIE"))registers[BHIEOFF/4]=sizeof(registers)-BHIE_RXVECSTATUS_OFFS;
+ if(is("unaligned-BHIE"))registers[BHIEOFF/4]=0x801;
+ if(is("absent-BHIE"))registers[BHIEOFF/4]=0;
+ if(is("overlap-BHIE"))registers[BHIEOFF/4]=0x400;
+ if(is("BHIE-inside-registers")){registers[MHIREGLEN/4]=0x200;registers[BHIEOFF/4]=0x100;}
+ if(is("short-BHIE-window"))p.mhi_cntrl.reg_len=0x74;
  if(is("wrong-EE"))registers[(0x400+BHI_EXECENV)/4]=2;
  if(is("pre-reset"))registers[MHICTRL/4]=MHICTRL_RESET_MASK;
+ if(is("pre-invalid-status"))registers[MHISTATUS/4]=U32_MAX;
+ if(is("pre-syserr"))registers[MHISTATUS/4]=MHISTATUS_SYSERR_MASK;
+ if(is("pre-ready-bit"))registers[MHISTATUS/4]=MHISTATUS_READY_MASK;
+ if(is("pre-ready-state"))registers[MHISTATUS/4]=MHI_STATE_READY<<8;
+ if(is("pre-M0"))registers[MHISTATUS/4]=2U<<8;
  if(is("stale-status"))registers[(0x400+BHI_STATUS)/4]=3U<<30;
  if(is("stale-doorbell"))registers[(0x400+BHI_IMGTXDB)/4]=1;
+ for(unsigned i=0;i<ARRAY_SIZE(bhie_offsets);i++)
+  if(is(bhie_cases[i]))registers[(0x800+bhie_offsets[i])/4]=1;
  int ret=mhi_pci_retained_bhi_transfer(&p,&fw);
  assert((ret==0)==is("success"));
  assert(doorbells<=1&&preparations<=1&&grants<=1);
@@ -117,6 +185,8 @@ int main(int argc,char **argv)
  if(is("transfer-timeout"))assert(p.retained_bhi_polls==200&&!p.retained_ready_seen);
  if(is("ready-timeout"))assert(p.retained_ready_polls==200&&p.retained_bhi_complete);
  if(is("stale-context")||is("pre-reset")||is("stale-status")||is("stale-doorbell"))assert(!preparations&&!grants&&!doorbells);
+ if(!strncmp(testcase,"stale-BHIE",10)||!strncmp(testcase,"pre-",4)||strstr(testcase,"BHIE")||is("BHI-inside-registers"))assert(!preparations&&!grants&&!doorbells&&!context_zeroes&&!other_writes);
  if(is("grant-failure"))assert(p.retained_bhi_prepared&&p.retained_bhi_grant_attempted&&!doorbells);
  printf("PASS: BHI-transfer-%s\n",testcase);return 0;
 }
+#endif

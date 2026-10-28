@@ -200,8 +200,12 @@ Image verification precedes the controller effect; missing or mismatched images
 do not consume the hardware attempt. The feature is not enabled by a Nix module.
 
 After the retained controller cycle, the helper validates the full context-base
-register extent through 0x70 and BHI_STATUS, requires PBL with clear RESET and
-pristine BHI transfer state, and clears/readbacks old context addresses. It never
+register extent through 0x70, BHI_STATUS and BHIE_RXVECSTATUS, including aligned,
+bounded, non-overlapping register banks. It requires PBL with clear RESET, no
+invalid/SYSERR/premature READY state, and pristine BHI/BHIE transfer state. Every
+BHIE TX/RX address, size, doorbell and status must be zero; unexplained prior DMA
+state is refused rather than cleared. It clears/readbacks old context addresses
+and reads back every BHI image/interrupt metadata write before MASTER. It never
 issues an unconditional MHI reset. The built-in QCOM controller then owns a
 non-devres coherent copy of the image, an extra default-domain user, and group/
 endpoint references. Its allocation remains mapped until reboot after any
@@ -235,5 +239,9 @@ return path. Source/native success does not qualify actual BHI DMA or recovery.
 Actual-C fixtures cover keeper votes and publication lifetime, grant/revoke
 ambiguity, full register bounds, stale addresses, exact transfer completion,
 timeouts/errors, image identity and the separate cold-only admission/interface.
+One composed fixture runs the actual transfer and controller keeper/grant/revoke
+against a single device/domain/register model, including partial address writes
+and ambiguous enable/revoke. Mutations that grant MASTER before metadata
+readbacks or bypass initial BHIE/MHI status refusal must fail.
 These extend the prior diagnostic fixtures and still require independent exact
 source review plus a separately approved image before any phone execution.
