@@ -159,3 +159,24 @@ wakeup retention and held child rejection, and retains all resource/IRQ cleanup
 checks. The test failed against the prior patch with one wakeup source and one
 child after registration. This fixes that source-level integration defect; a
 new independently approved artifact is still required for hardware qualification.
+
+## Epoch completion attribution
+
+The approved cold-v4 trial passed cold hold, the retained controller resource
+cycle and endpoint configuration restoration, then returned phase3/-ETIMEDOUT
+with RESET observed and READY unseen. That result does not distinguish a stuck
+RESET bit from a missing READY transition. Normal return and services recovered.
+
+The default-off epoch diagnostic now emits exactly one `[retained-epoch]`
+completion record with its stage, return code, RESET-clear/READY poll counts
+and the last control/status/EE values already sampled. Unread fields remain
+U32_MAX, which must not be interpreted as valid register values. The stage
+distinguishes geometry/EE/control/acknowledgement errors, RESET-clear wait,
+READY wait and successful completion. There are no extra hardware reads,
+writes, polling iterations or delays; the sysfs result schema is unchanged.
+
+Actual-C fixtures distinguish both timeout loops, last-allowed-poll success,
+invalid reads, SYSERR and incomplete READY predicates. An exact ordered IO
+trace comparison against the previous epoch implementation verifies identical
+reads, writes, values and delays across19 synthetic epoch scenarios. These
+fixtures qualify attribution and operation invariance, not hardware recovery.

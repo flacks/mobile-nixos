@@ -91,7 +91,7 @@ def main():
         subprocess.run(command, check=True)
         cases = ["offline-" + s for s in ["clean", "started", "suspended", "context", "bhi", "bhie", "fbc", "rddm", "fast", "pm", "wake", "packets", "child"]]
         cases += ["restore-" + s for s in ["ok", "load", "master", "bar"]]
-        cases += ["epoch-" + s for s in ["ok", "length", "register-length", "offset", "unaligned", "old-amss", "reset-timeout", "ready-timeout", "ignored", "control"]]
+        cases += ["epoch-" + s for s in ["ok", "length", "register-length", "offset", "unaligned", "old-amss", "reset-timeout", "ready-timeout", "ignored", "control", "pre-control", "pre-reset", "reset-read", "status-read", "syserr", "wrong-state", "no-ready-flag", "last-polls", "pbl"]]
         for case in cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print(f"PASS: {len(cases)} MHI cases")
