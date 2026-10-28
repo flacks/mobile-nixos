@@ -40,7 +40,9 @@ def main():
         attrs = init[init.index("static struct attribute *mhi_dev_attrs[]"):init.index("/* MHI protocol requires")]
         if "static umode_t mhi_dev_attr_visible(" in init:
             attrs = function(init, "mhi_dev_attr_visible") + "\n" + attrs
-        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* ATTRIBUTE CODE */", attrs))
+        header = (args.source / "include/linux/mhi.h").read_text()
+        device_macro = next(line for line in header.splitlines() if line.startswith("#define to_mhi_device("))
+        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro))
         subprocess.run(command + ["-Wno-sign-compare"], check=True)
         for case in ["irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
             subprocess.run([str(exe), case], check=True, timeout=10)

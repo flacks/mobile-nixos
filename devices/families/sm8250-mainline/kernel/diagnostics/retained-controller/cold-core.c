@@ -105,7 +105,8 @@ struct device_attribute {struct attribute attr;};
 struct attribute_group {struct attribute **attrs;umode_t (*is_visible)(struct kobject*,struct attribute*,int);};
 static struct device_attribute dev_attr_serial_number={.attr={0444}},dev_attr_oem_pk_hash={.attr={0444}},dev_attr_soc_reset={.attr={0200}};
 static struct device *kobj_to_dev(struct kobject *k){return k->dev;}
-static struct mhi_device *to_mhi_device(struct device *d){return (void*)((char*)d - offsetof(struct mhi_device,dev));}
+#define container_of(ptr,type,member) ((type*)((char*)(ptr)-offsetof(type,member)))
+/* MHI DEVICE MACRO */
 #define ATTRIBUTE_GROUPS(name) static const struct attribute_group name##_group={.attrs=name##_attrs};static const struct attribute_group *name##_groups[]={&name##_group,NULL}
 static unsigned requests,irq_depth,irq_owners;
 static bool request_failure;
