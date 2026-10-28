@@ -114,3 +114,25 @@ device-add failure disables the held controller's wakeup source before its devic
 reference is dropped. The ordinary-controller failure path is unchanged. The PCI
 fixture also executes real IRQ-vector/array setup and injects its allocation
 failures; managed resource teardown itself remains the existing PCI-core owner.
+
+## Cold-probe failure attribution
+
+The first approved cold-hold trial reached PCI enablement but returned `-EIO`
+before publishing a held controller. No diagnostic reset was attempted; the
+normal image and modem/data/IMS/voice services were restored. That error alone
+does not identify which admission or setup check failed.
+
+The source now reports one `[retained-cold-probe] stage=... result=...` message
+for a failed hold after its diagnostic serial lock was acquired. Stage labels
+distinguish admission/PM votes, the initial command check, claim, IRQ setup,
+saved-state creation/copy, registration, and the final offline/domain/command
+checks. Logging occurs after releasing the additional lifetime/sleep locks;
+normal and successful probes do not emit this message. This adds no register
+reads and changes no guard, return code, resource ownership or retry policy.
+It is an attribution aid, not a recovery fix or hardware qualification.
+
+Actual-C fixtures require distinct stage and errno reports at equal-errno
+failure leaves, including command faults during claim and after registration.
+They retain the success/normal silence and reverse-unwind assertions. The
+diagnostic additions still require native compilation, independent source
+review and a separately approved packet before another phone trial.

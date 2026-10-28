@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdarg.h>
 typedef uint16_t u16;typedef uint64_t u64;typedef unsigned long dma_addr_t;
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x,y) ((x)=(y))
@@ -66,6 +67,7 @@ static const char *tc;
 static unsigned locks,master_writes,clear_writes,registrations,unregistrations,starts,prepares,timers,polls,module_refs,domain_reads,irq_depth;
 static bool injected;
 static unsigned transport_teardown,power_changes;
+static unsigned command_validations;
 static u16 command=PCI_COMMAND_MASTER|PCI_COMMAND_MEMORY;
 static bool is(const char *s){return !strcmp(tc,s);}
 static bool fail(const char *s){return is(s);}
@@ -115,7 +117,14 @@ static size_t pci_resource_len(struct pci_dev *p,unsigned n){return 4096;}
 static int dma_set_mask_and_coherent(struct device *d,u64 mask){return is("mask")?-EINVAL:0;}
 static void pci_set_master(struct pci_dev *p){master_writes++;p->is_busmaster=true;command|=PCI_COMMAND_MASTER;}
 static void pci_clear_master(struct pci_dev *p){clear_writes++;p->is_busmaster=false;if(!is("master"))command&=~PCI_COMMAND_MASTER;}
-static int pci_read_config_word(struct pci_dev *p,unsigned reg,u16 *v){*v=is("all-ones")?0xffff:command;if(is("late-master")&&registrations&&!injected){injected=true;command|=PCI_COMMAND_MASTER;*v=command;}return is("command-read")?-EIO:0;}
+static int pci_read_config_word(struct pci_dev *p,unsigned reg,u16 *v){
+ command_validations++;*v=is("all-ones")?0xffff:command;
+ if(command_validations==2&&is("claim-master")){command|=PCI_COMMAND_MASTER;*v=command;}
+ if(command_validations==2&&is("claim-all-ones"))*v=0xffff;
+ if(registrations&&is("late-all-ones"))*v=0xffff;
+ if(is("late-master")&&registrations&&!injected){injected=true;command|=PCI_COMMAND_MASTER;*v=command;}
+ return is("command-read")||(command_validations==2&&is("claim-command-read"))||(registrations&&is("late-command-read"))?-EIO:0;
+}
 static int pci_alloc_irq_vectors(struct pci_dev *p,int min,int max,int flags){assert(flags==(PCI_IRQ_MSIX|PCI_IRQ_MSI));return is("vectors")?-ENOMEM:1;}
 static int irq_array[1];
 static void *devm_kcalloc(struct device *d,size_t n,size_t size,int gfp){assert(n==1&&size==sizeof(int));return is("irq-array")?NULL:irq_array;}
@@ -145,7 +154,12 @@ static void pm_runtime_mark_last_busy(struct device *d){}
 static void __module_get(void *m){module_refs++;}
 static void module_put(void *m){assert(module_refs);module_refs--;}
 static void kfree(void *p){assert(p==&saved);}
-static void dev_info(struct device *d,const char *fmt,...){}
+static char probe_log[160];
+static unsigned probe_logs;
+static void dev_info(struct device *d,const char *fmt,...){
+ if(strncmp(fmt,"[retained-cold-probe] stage=",28))return;
+ va_list ap;va_start(ap,fmt);vsnprintf(probe_log,sizeof(probe_log),fmt,ap);va_end(ap);probe_logs++;
+}
 #define dev_err dev_info
 #define dev_warn dev_info
 static void *pci_get_drvdata(struct pci_dev *p){return p->dev.data;}
@@ -178,6 +192,19 @@ int main(int argc,char **argv){
  if(is("transition-endpoint"))ep.dev.power.runtime_status=2;
  if(is("pm-error"))root.dev.power.runtime_error=-EIO;
  (void)retained_diagnostic_lock;int ret=mhi_pci_probe(&ep,&id);
+ const char *expected_stage=NULL;
+ if(is("master")||is("all-ones")||is("command-read"))expected_stage="command-before-claim";
+ if(is("enable")||is("map")||is("mask")||is("claim-master")||is("claim-all-ones")||is("claim-command-read"))expected_stage="claim";
+ if(is("vectors")||is("irq-array"))expected_stage="irqs";
+ if(is("save"))expected_stage="save-state";
+ if(is("store"))expected_stage="save-copy";
+ if(is("registration"))expected_stage="register";
+ if(is("not-offline"))expected_stage="offline";
+ if(is("domain-change"))expected_stage="domain-final";
+ if(is("late-master")||is("late-all-ones")||is("late-command-read"))expected_stage="command-final";
+ if(expected_stage){char expected[160];snprintf(expected,sizeof(expected),"[retained-cold-probe] stage=%s result=%d\n",expected_stage,ret);assert(probe_logs==1);assert(!strcmp(probe_log,expected));}
+ if(is("cold")||is("normal")||is("cold-remove")||is("cold-consumed-remove"))assert(!probe_logs);
+ assert(probe_logs<=1);
  bool removing=is("cold-remove")||is("cold-consumed-remove");bool ok=is("cold")||is("normal")||removing;assert((ret==0)==ok);assert(!locks);
  if(is("normal")){assert(prepares==1&&starts==1&&master_writes==1&&timers==1&&polls==1);return 0;}
  assert(!prepares&&!starts&&!master_writes&&!timers&&!polls&&!wrapper.status);
