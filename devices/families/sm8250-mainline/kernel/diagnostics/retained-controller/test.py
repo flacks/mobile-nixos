@@ -1,6 +1,7 @@
 """Compile actual retained diagnostic functions with synthetic hardware peers."""
 import argparse
 import os
+import re
 from pathlib import Path
 import shlex
 import subprocess
@@ -8,19 +9,18 @@ import tempfile
 
 
 def function(source, name):
-    # Restrict the signature to its final paragraph, not previous functions.
-    pos = source.find(name + "(")
-    if pos < 0:
+    match = re.search(r"(?m)^[A-Za-z_][^;{}]*?\b" + re.escape(name) + r"\([^;{}]*\)\n\{", source)
+    if not match:
         raise SystemExit("FAIL: retained capability missing: " + name)
-    start = source.rfind("\n\n", 0, pos) + 2
-    end = source.index("\n}", pos) + 2
-    return source[start:end]
+    return source[match.start():source.index("\n}", match.end()) + 2]
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("source", type=Path)
     p.add_argument("--sanitize", action="store_true")
+    p.add_argument("--cold-core-only", action="store_true")
+    p.add_argument("--cold-probe-only", action="store_true")
     args = p.parse_args()
     source = (args.source / "drivers/pci/controller/dwc/pcie-qcom.c").read_text()
     names = ["qcom_pcie_retained_cycle"]
@@ -31,7 +31,34 @@ def main():
         command = shlex.split(os.environ.get("HOST_CC", "cc")) + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter", str(c), "-o", str(exe)]
         if args.sanitize:
             command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+        core = (args.source / "drivers/bus/mhi/host/main.c").read_text()
+        init = (args.source / "drivers/bus/mhi/host/init.c").read_text()
+        pm = (args.source / "drivers/bus/mhi/host/pm.c").read_text()
+        cold = "\n\n".join(function(core, n) for n in ["mhi_intvec_handler", "mhi_intvec_threaded_handler", "mhi_irq_handler"])
+        cold += "\n\n" + function(init, "mhi_prepare_for_power_up") + "\n\n" + function(pm, "mhi_async_power_up")
+        cold += "\n\n" + function(init, "mhi_init_irq_setup") + "\n\n" + function(init, "mhi_deinit_free_irq")
+        attrs = init[init.index("static struct attribute *mhi_dev_attrs[]"):init.index("/* MHI protocol requires")]
+        if "static umode_t mhi_dev_attr_visible(" in init:
+            attrs = function(init, "mhi_dev_attr_visible") + "\n" + attrs
+        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* ATTRIBUTE CODE */", attrs))
+        subprocess.run(command + ["-Wno-sign-compare"], check=True)
+        for case in ["irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
+            subprocess.run([str(exe), case], check=True, timeout=10)
+        print("PASS: 12 cold/normal core/registration cases")
+        if args.cold_core_only:
+            return
         mhi = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
+        probe_names = ["mhi_pci_probe_hold_put", "mhi_pci_probe_hold", "mhi_pci_probe", "mhi_pci_remove"]
+        probe = function(mhi, "mhi_pci_claim") + "\n\n"
+        probe += "\n\n".join(function(mhi, n) for n in probe_names if re.search(r"(?m)^static .*\b" + n + r"\(", mhi))
+        c.write_text(Path(__file__).with_name("cold-probe.c").read_text().replace("/* PROBE CODE */", probe))
+        subprocess.run(command, check=True)
+        cases = ["cold", "cold-remove", "cold-consumed-remove", "normal", "disabled", "consumed", "generic", "board", "subsystem", "vf", "wrong-rc", "wrong-host", "removed", "extra-endpoint", "domain-null", "domain-type", "domain-change", "serial", "sleep", "host-lock", "rescan", "root-lock", "inactive-host", "inactive-root", "transition-endpoint", "pm-error", "wrapper", "enable", "map", "mask", "vectors", "save", "store", "registration", "not-offline", "master", "all-ones", "command-read", "late-master"]
+        for case in cases:
+            subprocess.run([str(exe), case], check=True, timeout=10)
+        print(f"PASS: {len(cases)} cold probe/normal/failure cases")
+        if args.cold_probe_only:
+            return
         pci = (args.source / "drivers/pci/pci-driver.c").read_text()
         start = mhi.index("static DEVICE_ATTR(retained_diagnostic_once,")
         end = mhi.index("\n};", mhi.index("retained_diagnostic_groups[]", start)) + 3
@@ -66,7 +93,7 @@ def main():
         code = "\n\n".join(function(mhi, name) for name in ["mhi_pci_retained_run", "retained_diagnostic_once_store"])
         c.write_text(Path(__file__).with_name("entry.c").read_text().replace("/* ENTRY CODE */", code))
         subprocess.run(command, check=True)
-        cases = ["success", "disabled", "no-cap", "bad-command", "wrong-board", "wrong-host", "wrong-device", "removed", "extra-endpoint", "wrong-domain", "wrong-rc", "domain-null", "domain-change", "active", "no-baseline", "bad-pm", "pending-transition", "pending-worker", "worker-restarted", "repeat", "controller-refusal", "controller-failure", "restore-failure", "epoch-failure", "abort-failure", "late-master"]
+        cases = ["success", "disabled", "no-cap", "bad-command", "wrong-board", "wrong-host", "wrong-device", "removed", "extra-endpoint", "wrong-domain", "wrong-rc", "domain-null", "domain-change", "active", "no-baseline", "bad-pm", "pending-transition", "pending-worker", "worker-restarted", "repeat", "controller-refusal", "cold-controller-refusal", "controller-failure", "restore-failure", "epoch-failure", "abort-failure", "late-master"]
         cases += ["lock-" + s for s in ["serial", "sleep", "host", "rescan", "root", "endpoint", "mhi"]]
         for case in cases:
             subprocess.run([str(exe), case], check=True, timeout=10)

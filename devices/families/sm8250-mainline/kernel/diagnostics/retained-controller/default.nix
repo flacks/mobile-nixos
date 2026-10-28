@@ -31,6 +31,7 @@ kernel.overrideAttrs (old: {
     printf '%s\n' 'CFLAGS_main.o += -Werror' >> kernel/power/Makefile
     printf '%s\n' 'CFLAGS_pcie-qcom.o += -Werror' >> drivers/pci/controller/dwc/Makefile
     printf '%s\n' 'CFLAGS_pci_generic.o += -Werror' >> drivers/bus/mhi/host/Makefile
+    printf '%s\n' 'CFLAGS_init.o += -Werror' 'CFLAGS_main.o += -Werror' 'CFLAGS_pm.o += -Werror' >> drivers/bus/mhi/host/Makefile
   '';
   postConfigure = (old.postConfigure or "") + ''
     cmp "$buildRoot/.config" ${kernel}/build.config

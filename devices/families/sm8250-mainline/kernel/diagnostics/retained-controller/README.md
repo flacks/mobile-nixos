@@ -65,3 +65,45 @@ setting only `driver.dev_groups` loses the attributes during registration.
 Models do not prove electrical behavior, hardware reset completion or absence of
 all races; independent full-source review and a separately approved exact hardware
 packet are required before executing on a phone.
+
+## Cold registration hold (source/build candidate)
+
+The additional readonly `mhi_pci_generic.retained_probe_hold` option defaults to
+false and requires `retained_diagnostic`. On the exact OnePlus embedded identity
+it registers only controller metadata, with MASTER clear and an immutable core
+hold preceding IRQ requests. It never prepares/starts MHI, enables bus mastering,
+loads firmware, publishes transfer clients, starts polling or arms health work.
+Held callbacks and prepare/start requests return without touching contexts. Generic
+MHI sysfs controls, EDL and debugfs are omitted for the deliberately unprepared
+controller. Normal controllers keep their existing behavior and controls.
+
+The probe obtains only nonblocking extra lifetime/sleep locks. Runtime-PM votes
+and ACTIVE checks are serialized by each device's power lock; no ancestor resume
+or PM barrier is invoked while child probe ownership is held. Refusal never
+falls through to ordinary startup. Cold-owner references/pin and reset-owner
+references/pin are separate; a reset refused before effect preserves the existing
+cold ownership and every registration-owned IRQ disable count. Readback appends
+`probe_held` and `attempt_consumed`; historical packet parsers remain frozen.
+
+An image using this option must establish first MHI ownership after host binding
+has completed, before any transport/firmware loader. A synchronous child probe
+during host enumeration can encounter already-owned ancestor/global locks and
+will refuse safely. A new controller allocation alone is not proof of cold
+provenance. Runtime rebind of a formerly active modem is not a cold qualification.
+The future image must suppress boot-transfer/debug recovery, runtime/EFS/online,
+ModemManager/IMS and voice owners without overwriting user Cellular/APN policy.
+Observers must not D-Bus-autoactivate those services. No such image is enabled
+or deployed by this optional source patch.
+
+Cold remove/shutdown frees only registered metadata and cold-owner votes; it does
+not run normal transport teardown or release consumed-reset votes. Administrator
+unbind/remove remains outside a running diagnostic's contract. Failed setup
+releases only completed allocations/references and keeps MASTER masked when the
+hardware accepts it; unreadable/stuck hardware is an error, not a proven DMA
+fence. The modem remains unavailable until a separately authorized normal reboot.
+
+The actual-C cold fixtures cover IRQ delivery during shared-vector registration,
+null unpublished controller/context, prepare/start denial, attribute visibility,
+probe/claim failures, reverse unwind and cold/consumed-owner teardown. Host
+fixtures and native compilation do not qualify electrical reset or live mailbox
+retention. No controller reset or DMA rearm has yet been exercised by this work.

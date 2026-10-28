@@ -94,8 +94,8 @@ static void __module_get(void *m) {module_refs++;}
 static void module_put(void *m) {assert(module_refs);module_refs--;}
 static int qcom_pcie_retained_diagnostic(struct pci_dev *p,bool *attempted) {
  for(int i=0;i<7;i++)assert(locks[i]);
- assert(holds==3&&disabled==3&&irqs==1&&module_refs==1);
- if(is("controller-refusal")){*attempted=false;return -EINVAL;}
+ assert(holds==(is("cold-controller-refusal")?6U:3U)&&disabled==3&&irqs==(is("cold-controller-refusal")?5U:1U)&&module_refs==(is("cold-controller-refusal")?2U:1U));
+ if(is("controller-refusal")||is("cold-controller-refusal")){*attempted=false;return -EINVAL;}
  *attempted=true;effects++;return is("controller-failure")?-EIO:0;
 }
 static int qcom_pcie_retained_abort(struct pci_dev *p) {return is("abort-failure")?-EIO:0;}
@@ -126,10 +126,11 @@ int main(int argc,char **argv) {
  if(is("repeat"))retained_diagnostic_consumed=true;
  if(is("restore-failure"))err_restore=-EIO;
  if(is("epoch-failure")||is("abort-failure"))err_epoch=-ETIMEDOUT;
+ if(is("cold-controller-refusal")){p.retained_owned=true;holds=3;irqs=4;module_refs=1;}
  ret=retained_diagnostic_once_store(&ep.dev,NULL,is("bad-command")?"2":"1",1);
  consumed=is("success")||is("controller-failure")||is("restore-failure")||is("epoch-failure")||is("abort-failure")||is("late-master");
- assert(effects==(unsigned)consumed);assert(p.retained_owned==consumed);assert(irqs==(unsigned)consumed&&module_refs==(unsigned)consumed);
- assert(disabled==(consumed?3U:0U)&&holds==(consumed?3U:0U));assert(!wakes);
+ assert(effects==(unsigned)consumed);assert(p.retained_owned==(consumed||is("cold-controller-refusal")));assert(irqs==(is("cold-controller-refusal")?4U:(unsigned)consumed)&&module_refs==(is("cold-controller-refusal")?1U:(unsigned)consumed));
+ assert(disabled==(consumed?3U:0U)&&holds==(is("cold-controller-refusal")?3U:consumed?3U:0U));assert(!wakes);
  for(int i=0;i<7;i++)assert(!locks[i]);
  if(consumed){assert(retained_diagnostic_consumed);assert((ret==1)==is("success"));}
  else assert(ret<0);
