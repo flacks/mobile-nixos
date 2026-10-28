@@ -41,7 +41,8 @@ enum mhi_pm_state {dummy_pm};
 enum mhi_ee_type {MHI_EE_PBL,MHI_EE_SBL,MHI_EE_RDDM,MHI_EE_EDL,MHI_EE_PTHRU,MHI_EE_MAX};
 enum dev_st_transition {DEV_ST_TRANSITION_PBL,DEV_ST_TRANSITION_READY};
 enum {MHI_CB_PENDING_DATA,MHI_CB_EE_RDDM,MHI_CB_FATAL_ERROR};
-struct device {int dummy;int kobj;bool registered,wake;};
+enum child_kind {WAKEUP_CHILD=1,TRANSPORT_CHILD=2,FOREIGN_CHILD=4};
+struct device {int dummy;int kobj;bool registered,wake;unsigned children;const void *bus,*class;};
 struct mhi_controller;
 struct mhi_device {struct device dev;struct mhi_controller *mhi_cntrl;int dev_type,dev_wake;const char *name;};
 struct mhi_ring {void *rp;};
@@ -58,12 +59,27 @@ struct mhi_controller {
  int pm_lock,pm_mutex,state_event,pm_state,db_access;int *irq;int transition_lock,wlock,st_worker,index;struct list_head transition_list;
  struct mhi_cmd *mhi_cmd;struct mhi_chan *mhi_chan;unsigned max_chan;void *hiprio_wq,*map_single,*unmap_single,*debugfs_dentry,*edl_trigger;enum mhi_ee_type ee;
  u32 total_ev_rings,nr_irqs;unsigned long irq_flags;unsigned timeout_ms;size_t reg_len,rddm_size,seg_len;
- char *regs,*bhi,*bhie;void *rddm_image;
+ char *regs,*bhi,*bhie;void *rddm_image,*fbc_image;int dev_wake,pending_pkts;
  void (*wake_get)(struct mhi_controller*,bool);
  void (*wake_put)(struct mhi_controller*,bool);
  void (*wake_toggle)(struct mhi_controller*);
  void (*status_cb)(struct mhi_controller*,int);void *runtime_get,*runtime_put,*read_reg,*write_reg;
 };
+#define MHI_PCI_DEV_STARTED 0
+#define MHI_PCI_DEV_SUSPENDED 1
+struct mhi_pci_device {struct mhi_controller mhi_cntrl;struct {bool active;} fast_state;unsigned long status;};
+static int test_bit(unsigned bit,const unsigned long *status){return !!(*status&(1UL<<bit));}
+static int atomic_read(int *value){return *value;}
+static int mhi_bus_type,wakeup_class,foreign_bus;
+static int device_for_each_child(struct device *parent,void *data,int (*fn)(struct device*,void*)){
+ for(unsigned kind=WAKEUP_CHILD;kind<=FOREIGN_CHILD;kind<<=1){
+  if(!(parent->children&kind))continue;
+  struct device child={.bus=kind==TRANSPORT_CHILD?&mhi_bus_type:kind==FOREIGN_CHILD?&foreign_bus:NULL,
+                       .class=kind==WAKEUP_CHILD?&wakeup_class:NULL};
+  int ret=fn(&child,data);if(ret)return ret;
+ }
+ return 0;
+}
 static unsigned waiter_wakes,mmio,allocations,scheduled,irq_enables,notifications;
 static bool mhi_fast_resume_pending(struct mhi_controller *c){return false;}
 static void wake_up_all(int *q){waiter_wakes++;}
@@ -177,10 +193,15 @@ static struct mhi_device *mhi_alloc_device(struct mhi_controller *c){
 }
 static void dev_set_name(struct device *d,const char *fmt,int index){}
 static const char *dev_name(struct device *d){return "mhi-test";}
-static int device_wakeup_disable(struct device *d){if(d->wake){assert(wake_sources);wake_sources--;d->wake=false;}return 0;}
+static int device_wakeup_disable(struct device *d){
+ if(d->wake){assert(wake_sources);wake_sources--;if(d->registered){assert(d->children&WAKEUP_CHILD);d->children&=~WAKEUP_CHILD;}d->wake=false;}return 0;
+}
 static int device_init_wakeup(struct device *d,bool enable){if(enable){wake_sources++;d->wake=true;return 0;}return device_wakeup_disable(d);}
-static int device_add(struct device *d){if(reg_is("register-device-add"))return -EIO;d->registered=true;return 0;}
-static void device_del(struct device *d){assert(d->registered);d->registered=false;device_wakeup_disable(d);}
+/* dpm_sysfs_add adds a pending wakeup_source as a child during device_add.
+ * Model that device-core boundary, so real registration reaches real offline
+ * admission with the same bookkeeping child as CONFIG_PM_SLEEP=y kernels. */
+static int device_add(struct device *d){if(reg_is("register-device-add"))return -EIO;d->registered=true;if(d->wake)d->children|=WAKEUP_CHILD;return 0;}
+static void device_del(struct device *d){assert(d->registered);device_wakeup_disable(d);d->registered=false;assert(!d->children);}
 static void put_device(struct device *d){assert(!d->registered&&device_objects);device_objects--;free((char*)d - offsetof(struct mhi_device,dev));}
 /* Real macro requires identifier 'dev'; use a typed expression for fixture release. */
 static int sysfs_create_file(void *k,struct attribute *attr){edl_creates++;return 0;}
@@ -189,6 +210,7 @@ static void mhi_create_debugfs(struct mhi_controller *c){debugfs_creates++;c->de
 static void mhi_destroy_debugfs(struct mhi_controller *c){c->debugfs_dentry=NULL;}
 /* ATTRIBUTE CODE */
 /* CORE CODE */
+/* OFFLINE CODE */
 int main(int argc,char **argv){
  int vectors[1]={0};struct mhi_controller c={.irq=vectors,.diagnostic_probe_hold=true,.pm_state=MHI_PM_DISABLE};
  struct mhi_event ev={.mhi_cntrl=&c};
@@ -202,9 +224,22 @@ int main(int argc,char **argv){
   if(reg_is("register-primary-irq"))fail_request=1;
   if(reg_is("register-event-irq"))fail_request=3;
   int ret=mhi_register_controller(&c,&cfg);
-  bool ok=reg_is("register-held")||normal;
+  bool ok=reg_is("register-held")||normal||reg_is("register-held-offline")||reg_is("register-held-transport-child")||reg_is("register-held-foreign-child");
   assert((ret==0)==ok);
-  if(ok){assert(c.mhi_dev&&wake_sources==1&&irq_owners==4&&irq_depth==4);assert(debugfs_creates==(unsigned)normal&&edl_creates==(unsigned)normal);mhi_unregister_controller(&c);assert(edl_removes==(unsigned)normal);}
+  if(ok){
+   struct mhi_pci_device pci={.mhi_cntrl=c};
+   bool injected_child=reg_is("register-held-transport-child")||reg_is("register-held-foreign-child");
+   unsigned kind=reg_is("register-held-transport-child")?TRANSPORT_CHILD:FOREIGN_CHILD;
+   if(injected_child)c.mhi_dev->dev.children|=kind;
+   bool offline=mhi_pci_retained_offline(&pci);
+   if(offline!=(!normal&&!injected_child))fprintf(stderr,"registration-to-offline: case=%s offline=%d wake_sources=%u children=%u\n",reg_case,offline,wake_sources,c.mhi_dev->dev.children);
+   assert(offline==(!normal&&!injected_child));
+   if(injected_child)c.mhi_dev->dev.children&=~kind;
+   assert(c.mhi_dev&&wake_sources==(unsigned)normal&&c.mhi_dev->dev.children==(unsigned)normal&&irq_owners==4&&irq_depth==4);
+   assert(debugfs_creates==(unsigned)normal&&edl_creates==(unsigned)normal);
+   mhi_unregister_controller(&c);assert(edl_removes==(unsigned)normal);
+   assert(!mmio&&!waiter_wakes&&!scheduled&&!allocations&&!irq_enables&&!notifications);
+  }
   if(metadata||device_objects||wake_sources||ida_entries||irq_owners||irq_depth)fprintf(stderr,"registration resources: metadata=%u devices=%u wake=%u ida=%u irq=%u depth=%u\n",metadata,device_objects,wake_sources,ida_entries,irq_owners,irq_depth);
   assert(!metadata&&!device_objects&&!wake_sources&&!ida_entries&&!irq_owners&&!irq_depth);return 0;
  }

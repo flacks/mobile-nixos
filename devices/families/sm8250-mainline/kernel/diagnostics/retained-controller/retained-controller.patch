@@ -32,7 +32,17 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  
  /* MHI protocol requires the transfer ring to be aligned with ring length */
  static int mhi_alloc_aligned_ring(struct mhi_controller *mhi_cntrl,
-@@ -1030,7 +1046,7 @@
+@@ -1023,14 +1039,15 @@
+ 	dev_set_name(&mhi_dev->dev, "mhi%d", mhi_cntrl->index);
+ 	mhi_dev->name = dev_name(&mhi_dev->dev);
+ 
+-	/* Init wakeup source */
+-	device_init_wakeup(&mhi_dev->dev, true);
++	/* An inert held controller must not create a wakeup child. */
++	if (!mhi_cntrl->diagnostic_probe_hold)
++		device_init_wakeup(&mhi_dev->dev, true);
+ 
+ 	ret = device_add(&mhi_dev->dev);
  	if (ret)
  		goto err_release_dev;
  
@@ -41,7 +51,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  		ret = sysfs_create_file(&mhi_dev->dev.kobj, &dev_attr_trigger_edl.attr);
  		if (ret)
  			goto err_release_dev;
-@@ -1038,11 +1054,15 @@
+@@ -1038,7 +1055,8 @@
  
  	mhi_cntrl->mhi_dev = mhi_dev;
  
@@ -51,14 +61,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  
  	return 0;
  
- err_release_dev:
-+	/* Early device_add failures have not reached device_pm_remove(). */
-+	if (mhi_cntrl->diagnostic_probe_hold)
-+		device_wakeup_disable(&mhi_dev->dev);
- 	put_device(&mhi_dev->dev);
- error_setup_irq:
- 	mhi_deinit_free_irq(mhi_cntrl);
-@@ -1069,7 +1089,7 @@
+@@ -1069,7 +1087,7 @@
  	mhi_deinit_free_irq(mhi_cntrl);
  	mhi_destroy_debugfs(mhi_cntrl);
  
@@ -67,7 +70,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  		sysfs_remove_file(&mhi_dev->dev.kobj, &dev_attr_trigger_edl.attr);
  
  	destroy_workqueue(mhi_cntrl->hiprio_wq);
-@@ -1110,9 +1130,13 @@
+@@ -1110,9 +1128,13 @@
  
  int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl)
  {

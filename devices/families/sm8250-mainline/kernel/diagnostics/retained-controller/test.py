@@ -34,6 +34,8 @@ def main():
         core = (args.source / "drivers/bus/mhi/host/main.c").read_text()
         init = (args.source / "drivers/bus/mhi/host/init.c").read_text()
         pm = (args.source / "drivers/bus/mhi/host/pm.c").read_text()
+        mhi = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
+        offline = "\n\n".join(function(mhi, n) for n in ["mhi_pci_retained_child", "mhi_pci_retained_offline"])
         cold = "\n\n".join(function(core, n) for n in ["mhi_intvec_handler", "mhi_intvec_threaded_handler", "mhi_irq_handler"])
         cold += "\n\n" + function(init, "mhi_prepare_for_power_up") + "\n\n" + function(pm, "mhi_async_power_up")
         cold += "\n\n" + function(init, "mhi_init_irq_setup") + "\n\n" + function(init, "mhi_deinit_free_irq")
@@ -43,11 +45,11 @@ def main():
             attrs = function(init, "mhi_dev_attr_visible") + "\n" + attrs
         header = (args.source / "include/linux/mhi.h").read_text()
         device_macro = next(line for line in header.splitlines() if line.startswith("#define to_mhi_device("))
-        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro))
+        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* OFFLINE CODE */", offline).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro))
         subprocess.run(command + ["-Wno-sign-compare"], check=True)
-        for case in ["register-device-add", "register-held", "register-normal", "register-parse", "register-command", "register-workqueue", "register-ida", "register-primary-irq", "register-event-irq", "register-device", "irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
+        for case in ["register-held-offline", "register-held-transport-child", "register-held-foreign-child", "register-device-add", "register-held", "register-normal", "register-parse", "register-command", "register-workqueue", "register-ida", "register-primary-irq", "register-event-irq", "register-device", "irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
             subprocess.run([str(exe), case], check=True, timeout=10)
-        print("PASS: 22 cold/normal core/registration cases")
+        print("PASS: 25 cold/normal core/registration-to-offline cases")
         if args.cold_core_only:
             return
         mhi = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()

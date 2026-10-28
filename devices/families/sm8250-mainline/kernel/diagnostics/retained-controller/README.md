@@ -109,11 +109,11 @@ fixtures and native compilation do not qualify electrical reset or live mailbox
 retention. No controller reset or DMA rearm has yet been exercised by this work.
 
 Registration fault tests execute the real MHI register/unregister functions,
-tracking wakeup sources independently of controller-device memory. An early
-device-add failure disables the held controller's wakeup source before its device
-reference is dropped. The ordinary-controller failure path is unchanged. The PCI
-fixture also executes real IRQ-vector/array setup and injects its allocation
-failures; managed resource teardown itself remains the existing PCI-core owner.
+tracking wakeup sources independently of controller-device memory. Held
+controllers create no wakeup source, including on an early device-add failure.
+The ordinary-controller setup and failure paths are unchanged. The PCI fixture
+also executes real IRQ-vector/array setup and injects its allocation failures;
+managed resource teardown itself remains the existing PCI-core owner.
 
 ## Cold-probe failure attribution
 
@@ -136,3 +136,26 @@ failure leaves, including command faults during claim and after registration.
 They retain the success/normal silence and reverse-unwind assertions. The
 diagnostic additions still require native compilation, independent source
 review and a separately approved packet before another phone trial.
+
+## Wakeup child and strict offline admission
+
+The logging-only cold-v3 hardware trial reported `stage=offline result=-5` after
+successful MHI controller registration. The exact source trace shows that
+`device_init_wakeup(true)` followed by `device_add()` creates a wakeup-class child
+when PM_SLEEP is enabled. The retained offline predicate rejects every child,
+so that normal bookkeeping conflicts with the deliberately empty held controller.
+The trial did not capture each individual offline predicate operand.
+
+An explicitly held controller now skips optional wakeup-source registration,
+consistent with its inert IRQ/power-up/transport contract. Normal controllers
+retain wakeup setup. The all-child rejection predicate is unchanged; transport
+and unexpected child devices still prevent admission. No DMA, firmware, MMIO,
+retry, PM ownership or reset change accompanies this correction.
+
+The core fixture now composes actual registration and actual offline admission,
+modeling the device-add boundary that creates an enabled wakeup-source child.
+It distinguishes wakeup-class, MHI-transport and foreign children, covers normal
+wakeup retention and held child rejection, and retains all resource/IRQ cleanup
+checks. The test failed against the prior patch with one wakeup source and one
+child after registration. This fixes that source-level integration defect; a
+new independently approved artifact is still required for hardware qualification.
