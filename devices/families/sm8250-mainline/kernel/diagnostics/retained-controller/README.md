@@ -107,3 +107,10 @@ null unpublished controller/context, prepare/start denial, attribute visibility,
 probe/claim failures, reverse unwind and cold/consumed-owner teardown. Host
 fixtures and native compilation do not qualify electrical reset or live mailbox
 retention. No controller reset or DMA rearm has yet been exercised by this work.
+
+Registration fault tests execute the real MHI register/unregister functions,
+tracking wakeup sources independently of controller-device memory. An early
+device-add failure disables the held controller's wakeup source before its device
+reference is dropped. The ordinary-controller failure path is unchanged. The PCI
+fixture also executes real IRQ-vector/array setup and injects its allocation
+failures; managed resource teardown itself remains the existing PCI-core owner.

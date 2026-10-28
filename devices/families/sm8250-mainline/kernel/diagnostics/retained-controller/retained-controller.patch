@@ -40,7 +40,7 @@
  		ret = sysfs_create_file(&mhi_dev->dev.kobj, &dev_attr_trigger_edl.attr);
  		if (ret)
  			goto err_release_dev;
-@@ -1038,7 +1054,8 @@
+@@ -1038,11 +1054,15 @@
  
  	mhi_cntrl->mhi_dev = mhi_dev;
  
@@ -50,7 +50,14 @@
  
  	return 0;
  
-@@ -1069,7 +1086,7 @@
+ err_release_dev:
++	/* Early device_add failures have not reached device_pm_remove(). */
++	if (mhi_cntrl->diagnostic_probe_hold)
++		device_wakeup_disable(&mhi_dev->dev);
+ 	put_device(&mhi_dev->dev);
+ error_setup_irq:
+ 	mhi_deinit_free_irq(mhi_cntrl);
+@@ -1069,7 +1089,7 @@
  	mhi_deinit_free_irq(mhi_cntrl);
  	mhi_destroy_debugfs(mhi_cntrl);
  
@@ -59,7 +66,7 @@
  		sysfs_remove_file(&mhi_dev->dev.kobj, &dev_attr_trigger_edl.attr);
  
  	destroy_workqueue(mhi_cntrl->hiprio_wq);
-@@ -1110,9 +1127,13 @@
+@@ -1110,9 +1130,13 @@
  
  int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl)
  {

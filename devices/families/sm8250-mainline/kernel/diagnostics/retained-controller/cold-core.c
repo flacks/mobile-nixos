@@ -7,6 +7,7 @@
 #include <string.h>
 #include <errno.h>
 #include <stddef.h>
+#include <stdlib.h>
 typedef uint32_t u32;
 typedef uint64_t dma_addr_t;
 typedef int irqreturn_t;
@@ -40,25 +41,28 @@ enum mhi_pm_state {dummy_pm};
 enum mhi_ee_type {MHI_EE_PBL,MHI_EE_SBL,MHI_EE_RDDM,MHI_EE_EDL,MHI_EE_PTHRU,MHI_EE_MAX};
 enum dev_st_transition {DEV_ST_TRANSITION_PBL,DEV_ST_TRANSITION_READY};
 enum {MHI_CB_PENDING_DATA,MHI_CB_EE_RDDM,MHI_CB_FATAL_ERROR};
-struct device {int dummy;};
+struct device {int dummy;int kobj;bool registered,wake;};
 struct mhi_controller;
-struct mhi_device {struct device dev;struct mhi_controller *mhi_cntrl;};
+struct mhi_device {struct device dev;struct mhi_controller *mhi_cntrl;int dev_type,dev_wake;const char *name;};
 struct mhi_ring {void *rp;};
 struct mhi_event_ctxt {dma_addr_t rp;};
-struct mhi_chan {struct mhi_device *mhi_dev;};
+struct mhi_chan {struct mhi_device *mhi_dev;int mutex,completion,lock;unsigned er_index,intmod;};
+struct mhi_cmd {int lock;};
+struct list_head {int dummy;};
 struct mhi_controller;
-struct mhi_event {struct mhi_controller *mhi_cntrl;struct mhi_ring ring;unsigned er_index,irq;bool cl_manage,offload_ev;struct mhi_chan *mhi_chan;int task;};
+struct mhi_event {struct mhi_controller *mhi_cntrl;struct mhi_ring ring;unsigned er_index,irq,intmod;int data_type,lock;bool cl_manage,offload_ev;struct mhi_chan *mhi_chan;int task;};
 struct mhi_controller {
- bool diagnostic_probe_hold,embedded_sbl,mission_mode_done,fbc_download;
+ bool diagnostic_probe_hold,embedded_sbl,mission_mode_done,fbc_download,bounce_buf;
  struct mhi_device *mhi_dev; struct mhi_event *mhi_event;struct device *cntrl_dev;
  struct {struct mhi_event_ctxt *er_ctxt;} *mhi_ctxt;
- int pm_lock,pm_mutex,state_event,pm_state,irq[1],db_access;enum mhi_ee_type ee;
+ int pm_lock,pm_mutex,state_event,pm_state,db_access;int *irq;int transition_lock,wlock,st_worker,index;struct list_head transition_list;
+ struct mhi_cmd *mhi_cmd;struct mhi_chan *mhi_chan;unsigned max_chan;void *hiprio_wq,*map_single,*unmap_single,*debugfs_dentry,*edl_trigger;enum mhi_ee_type ee;
  u32 total_ev_rings,nr_irqs;unsigned long irq_flags;unsigned timeout_ms;size_t reg_len,rddm_size,seg_len;
  char *regs,*bhi,*bhie;void *rddm_image;
  void (*wake_get)(struct mhi_controller*,bool);
  void (*wake_put)(struct mhi_controller*,bool);
  void (*wake_toggle)(struct mhi_controller*);
- void (*status_cb)(struct mhi_controller*,int);
+ void (*status_cb)(struct mhi_controller*,int);void *runtime_get,*runtime_put,*read_reg,*write_reg;
 };
 static unsigned waiter_wakes,mmio,allocations,scheduled,irq_enables,notifications;
 static bool mhi_fast_resume_pending(struct mhi_controller *c){return false;}
@@ -103,35 +107,108 @@ struct kobject {struct device *dev;};
 struct attribute {umode_t mode;};
 struct device_attribute {struct attribute attr;};
 struct attribute_group {struct attribute **attrs;umode_t (*is_visible)(struct kobject*,struct attribute*,int);};
-static struct device_attribute dev_attr_serial_number={.attr={0444}},dev_attr_oem_pk_hash={.attr={0444}},dev_attr_soc_reset={.attr={0200}};
+static struct device_attribute dev_attr_serial_number={.attr={0444}},dev_attr_oem_pk_hash={.attr={0444}},dev_attr_soc_reset={.attr={0200}},dev_attr_trigger_edl={.attr={0200}};
 static struct device *kobj_to_dev(struct kobject *k){return k->dev;}
 #define container_of(ptr,type,member) ((type*)((char*)(ptr)-offsetof(type,member)))
 /* MHI DEVICE MACRO */
 #define ATTRIBUTE_GROUPS(name) static const struct attribute_group name##_group={.attrs=name##_attrs};static const struct attribute_group *name##_groups[]={&name##_group,NULL}
 static unsigned requests,irq_depth,irq_owners;
 static bool request_failure;
+static unsigned fail_request;
 irqreturn_t mhi_intvec_handler(int irq,void *data);
 irqreturn_t mhi_intvec_threaded_handler(int irq,void *data);
 irqreturn_t mhi_irq_handler(int irq,void *data);
 static int request_threaded_irq(int irq,irqreturn_t (*top)(int,void*),irqreturn_t (*thread)(int,void*),unsigned long flags,const char *name,void *data){
- assert(flags==(IRQF_SHARED|IRQF_NO_SUSPEND));requests++;irq_owners++;
- if(top(irq,data)==IRQ_WAKE_THREAD){thread(irq,data);}return 0;
+ assert(flags==(IRQF_SHARED|IRQF_NO_SUSPEND));requests++;if(requests==fail_request)return -EIO;irq_owners++;
+ if(((struct mhi_controller*)data)->diagnostic_probe_hold&&top(irq,data)==IRQ_WAKE_THREAD){thread(irq,data);}return 0;
 }
 static int request_irq(int irq,irqreturn_t (*handler)(int,void*),unsigned long flags,const char *name,void *data){
  assert(flags==(IRQF_SHARED|IRQF_NO_SUSPEND));requests++;
- if(request_failure&&requests==3)return -EIO;
- irq_owners++;handler(irq,data);return 0;
+ if((request_failure&&requests==3)||requests==fail_request)return -EIO;
+ irq_owners++;if(((struct mhi_event*)data)->mhi_cntrl->diagnostic_probe_hold)handler(irq,data);return 0;
 }
 static void disable_irq(int irq){irq_depth++;}
 static void free_irq(int irq,void *data){assert(irq_owners);if(--irq_owners==0)irq_depth=0;}
+#define NR_OF_CMD_RINGS 1
+#define WQ_HIGHPRI 1
+#define MHI_ER_CTRL 1
+#define MHI_DEVICE_CONTROLLER 1
+#define GFP_KERNEL 0
+#define IS_ERR(p) ((intptr_t)(p)<0)
+#define PTR_ERR(p) ((intptr_t)(p))
+typedef unsigned long ulong;
+struct mhi_controller_config {int dummy;};
+static int mhi_controller_ida;
+static unsigned metadata,device_objects,wake_sources,ida_entries,debugfs_creates,edl_creates,edl_removes;
+static const char *reg_case;
+static bool reg_is(const char *s){return reg_case&&!strcmp(reg_case,s);}
+static void *meta_alloc(size_t n){metadata++;void *p=calloc(1,n);assert(p);return p;}
+static void kfree(void *p){if(p){assert(metadata);metadata--;free(p);}}
+#define vfree kfree
+static int parse_config(struct mhi_controller *c,const struct mhi_controller_config *cfg){
+ if(reg_is("register-parse"))return -ENOMEM;
+ c->max_chan=1;c->total_ev_rings=3;c->nr_irqs=1;
+ c->mhi_event=meta_alloc(3*sizeof(*c->mhi_event));c->mhi_chan=meta_alloc(sizeof(*c->mhi_chan));return 0;
+}
+static void *cmd_alloc(size_t n){return reg_is("register-command")?NULL:meta_alloc(n);}
+#define kzalloc_objs(obj,n) cmd_alloc(sizeof(obj)*(n))
+#define INIT_LIST_HEAD(p) ((void)(p))
+#define mutex_init(p) (*(p)=0)
+#define rwlock_init(p) (*(p)=0)
+#define spin_lock_init(p) (*(p)=0)
+#define INIT_WORK(p,fn) ((void)(p),(void)(fn))
+#define init_waitqueue_head(p) (*(p)=0)
+#define init_completion(p) (*(p)=0)
+static void mhi_pm_st_worker(void){}
+static void mhi_ctrl_ev_task(ulong data){}
+static void mhi_ev_task(ulong data){}
+static void tasklet_init(int *task,void (*fn)(ulong),ulong data){}
+static void *alloc_ordered_workqueue(const char *name,int flags){return reg_is("register-workqueue")?NULL:meta_alloc(1);}
+static void destroy_workqueue(void *p){kfree(p);}
+static void mhi_map_single_use_bb(void){}
+static void mhi_unmap_single_use_bb(void){}
+static void mhi_map_single_no_bb(void){}
+static void mhi_unmap_single_no_bb(void){}
+static int ida_alloc(int *ida,int gfp){if(reg_is("register-ida"))return -ENOMEM;ida_entries++;return 1;}
+static void ida_free(int *ida,int id){assert(ida_entries);ida_entries--;}
+static struct mhi_device *mhi_alloc_device(struct mhi_controller *c){
+ if(reg_is("register-device"))return (void*)(intptr_t)-ENOMEM;
+ struct mhi_device *d=calloc(1,sizeof(*d));assert(d);d->mhi_cntrl=c;device_objects++;return d;
+}
+static void dev_set_name(struct device *d,const char *fmt,int index){}
+static const char *dev_name(struct device *d){return "mhi-test";}
+static int device_wakeup_disable(struct device *d){if(d->wake){assert(wake_sources);wake_sources--;d->wake=false;}return 0;}
+static int device_init_wakeup(struct device *d,bool enable){if(enable){wake_sources++;d->wake=true;return 0;}return device_wakeup_disable(d);}
+static int device_add(struct device *d){if(reg_is("register-device-add"))return -EIO;d->registered=true;return 0;}
+static void device_del(struct device *d){assert(d->registered);d->registered=false;device_wakeup_disable(d);}
+static void put_device(struct device *d){assert(!d->registered&&device_objects);device_objects--;free((char*)d - offsetof(struct mhi_device,dev));}
+/* Real macro requires identifier 'dev'; use a typed expression for fixture release. */
+static int sysfs_create_file(void *k,struct attribute *attr){edl_creates++;return 0;}
+static void sysfs_remove_file(void *k,struct attribute *attr){edl_removes++;}
+static void mhi_create_debugfs(struct mhi_controller *c){debugfs_creates++;c->debugfs_dentry=(void*)1;}
+static void mhi_destroy_debugfs(struct mhi_controller *c){c->debugfs_dentry=NULL;}
 /* ATTRIBUTE CODE */
 /* CORE CODE */
 int main(int argc,char **argv){
- struct mhi_controller c={.diagnostic_probe_hold=true,.pm_state=MHI_PM_DISABLE};
+ int vectors[1]={0};struct mhi_controller c={.irq=vectors,.diagnostic_probe_hold=true,.pm_state=MHI_PM_DISABLE};
  struct mhi_event ev={.mhi_cntrl=&c};
  struct mhi_device dev={0};
  assert(argc==2);assert(mhi_dev_groups[0]==&mhi_dev_group);
- if(!strcmp(argv[1],"irq-setup")||!strcmp(argv[1],"irq-setup-error")){
+ if(!strncmp(argv[1],"register-",9)){
+  reg_case=argv[1];struct mhi_controller_config cfg={0};
+  c.cntrl_dev=&dev.dev;c.regs=(void*)0x1000;c.reg_len=4096;c.nr_irqs=1;c.edl_trigger=(void*)1;
+  c.runtime_get=(void*)1;c.runtime_put=(void*)1;c.status_cb=(void*)1;c.read_reg=(void*)1;c.write_reg=(void*)1;
+  bool normal=reg_is("register-normal");c.diagnostic_probe_hold=!normal;
+  if(reg_is("register-primary-irq"))fail_request=1;
+  if(reg_is("register-event-irq"))fail_request=3;
+  int ret=mhi_register_controller(&c,&cfg);
+  bool ok=reg_is("register-held")||normal;
+  assert((ret==0)==ok);
+  if(ok){assert(c.mhi_dev&&wake_sources==1&&irq_owners==4&&irq_depth==4);assert(debugfs_creates==(unsigned)normal&&edl_creates==(unsigned)normal);mhi_unregister_controller(&c);assert(edl_removes==(unsigned)normal);}
+  if(metadata||device_objects||wake_sources||ida_entries||irq_owners||irq_depth)fprintf(stderr,"registration resources: metadata=%u devices=%u wake=%u ida=%u irq=%u depth=%u\n",metadata,device_objects,wake_sources,ida_entries,irq_owners,irq_depth);
+  assert(!metadata&&!device_objects&&!wake_sources&&!ida_entries&&!irq_owners&&!irq_depth);return 0;
+ }
+ else if(!strcmp(argv[1],"irq-setup")||!strcmp(argv[1],"irq-setup-error")){
   struct mhi_event events[3]={{.mhi_cntrl=&c},{.mhi_cntrl=&c},{.mhi_cntrl=&c}};
   c.cntrl_dev=&dev.dev;c.total_ev_rings=3;c.nr_irqs=1;c.mhi_event=events;request_failure=!strcmp(argv[1],"irq-setup-error");
   int ret=mhi_init_irq_setup(&c);

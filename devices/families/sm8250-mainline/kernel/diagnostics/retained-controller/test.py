@@ -37,6 +37,7 @@ def main():
         cold = "\n\n".join(function(core, n) for n in ["mhi_intvec_handler", "mhi_intvec_threaded_handler", "mhi_irq_handler"])
         cold += "\n\n" + function(init, "mhi_prepare_for_power_up") + "\n\n" + function(pm, "mhi_async_power_up")
         cold += "\n\n" + function(init, "mhi_init_irq_setup") + "\n\n" + function(init, "mhi_deinit_free_irq")
+        cold += "\n\n" + function(init, "mhi_register_controller") + "\n\n" + function(init, "mhi_unregister_controller")
         attrs = init[init.index("static struct attribute *mhi_dev_attrs[]"):init.index("/* MHI protocol requires")]
         if "static umode_t mhi_dev_attr_visible(" in init:
             attrs = function(init, "mhi_dev_attr_visible") + "\n" + attrs
@@ -44,18 +45,18 @@ def main():
         device_macro = next(line for line in header.splitlines() if line.startswith("#define to_mhi_device("))
         c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro))
         subprocess.run(command + ["-Wno-sign-compare"], check=True)
-        for case in ["irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
+        for case in ["register-device-add", "register-held", "register-normal", "register-parse", "register-command", "register-workqueue", "register-ida", "register-primary-irq", "register-event-irq", "register-device", "irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
             subprocess.run([str(exe), case], check=True, timeout=10)
-        print("PASS: 12 cold/normal core/registration cases")
+        print("PASS: 22 cold/normal core/registration cases")
         if args.cold_core_only:
             return
         mhi = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
         probe_names = ["mhi_pci_probe_hold_put", "mhi_pci_probe_hold", "mhi_pci_probe", "mhi_pci_remove"]
-        probe = function(mhi, "mhi_pci_claim") + "\n\n"
+        probe = function(mhi, "mhi_pci_claim") + "\n\n" + function(mhi, "mhi_pci_get_irqs") + "\n\n"
         probe += "\n\n".join(function(mhi, n) for n in probe_names if re.search(r"(?m)^static .*\b" + n + r"\(", mhi))
         c.write_text(Path(__file__).with_name("cold-probe.c").read_text().replace("/* PROBE CODE */", probe))
         subprocess.run(command, check=True)
-        cases = ["cold", "cold-remove", "cold-consumed-remove", "normal", "disabled", "consumed", "generic", "board", "subsystem", "vf", "wrong-rc", "wrong-host", "removed", "extra-endpoint", "domain-null", "domain-type", "domain-change", "serial", "sleep", "host-lock", "rescan", "root-lock", "inactive-host", "inactive-root", "transition-endpoint", "pm-error", "wrapper", "enable", "map", "mask", "vectors", "save", "store", "registration", "not-offline", "master", "all-ones", "command-read", "late-master"]
+        cases = ["cold", "cold-remove", "cold-consumed-remove", "normal", "disabled", "consumed", "generic", "board", "subsystem", "vf", "wrong-rc", "wrong-host", "removed", "extra-endpoint", "domain-null", "domain-type", "domain-change", "serial", "sleep", "host-lock", "rescan", "root-lock", "inactive-host", "inactive-root", "transition-endpoint", "pm-error", "wrapper", "enable", "map", "mask", "vectors", "irq-array", "save", "store", "registration", "not-offline", "master", "all-ones", "command-read", "late-master"]
         for case in cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print(f"PASS: {len(cases)} cold probe/normal/failure cases")

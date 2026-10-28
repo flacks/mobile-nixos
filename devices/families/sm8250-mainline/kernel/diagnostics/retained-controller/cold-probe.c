@@ -13,6 +13,8 @@ typedef uint16_t u16;typedef uint64_t u64;typedef unsigned long dma_addr_t;
 #define WRITE_ONCE(x,y) ((x)=(y))
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define DMA_BIT_MASK(n) ((1ULL<<(n))-1)
+#define PCI_IRQ_MSIX 1
+#define PCI_IRQ_MSI 2
 #define PCI_COMMAND 4
 #define PCI_COMMAND_MASTER 4
 #define PCI_COMMAND_MEMORY 2
@@ -37,14 +39,16 @@ struct pci_bus {unsigned domain,number;struct list_head devices;};
 struct pci_dev {struct device dev;struct pci_bus *bus;unsigned vendor,device,subsystem_vendor,subsystem_device,devfn;bool is_virtfn,is_busmaster;int current_state;};
 struct pci_host_bridge {struct {struct device *parent;} dev;};
 struct iommu_domain {unsigned type;};
-struct mhi_controller_config {int unused;};
+struct event_config {unsigned irq;};
+struct mhi_controller_config {int num_events;struct event_config *event_cfg;};
 struct mhi_device {struct device dev;};
-struct mhi_controller {struct device *cntrl_dev;void *regs;size_t reg_len;dma_addr_t iova_start,iova_stop;void *fw_image,*edl_image,*sahara_fw;bool embedded_sbl,resume_wake_vote,sfr_support,diagnostic_probe_hold;void *read_reg,*write_reg,*status_cb,*runtime_get,*runtime_put,*edl_trigger,*wake_get,*wake_put,*wake_toggle;unsigned mru;const char *name;int pm_state;};
+struct mhi_controller {struct device *cntrl_dev;void *regs;size_t reg_len;dma_addr_t iova_start,iova_stop;void *fw_image,*edl_image,*sahara_fw;bool embedded_sbl,resume_wake_vote,sfr_support,diagnostic_probe_hold;void *read_reg,*write_reg,*status_cb,*runtime_get,*runtime_put,*edl_trigger,*wake_get,*wake_put,*wake_toggle;unsigned mru;const char *name;int pm_state,nr_irqs;int *irq;};
 struct mhi_pci_dev_info {const char *name;const struct mhi_controller_config *config,*vf_config;unsigned vf_dma_data_width,dma_data_width,bar_num,mru_default;void *fw,*edl,*sahara_fw;bool poll_events,embedded_sbl,reset_on_remove,edl_trigger,sideband_wake,no_m3;};
 struct pci_saved_state {int unused;};
 struct mhi_pci_device {struct mhi_controller mhi_cntrl;const struct mhi_pci_dev_info *info;int retained_mmio_lock,recovery_work,poll_work,health_check_timer;bool reset_on_remove,retained_owned,probe_held,cold_pin;unsigned long status;struct pci_saved_state *pci_state;struct device *cold_pm_devs[3];unsigned cold_pm_held;};
 struct pci_device_id {uintptr_t driver_data;};
-static const struct mhi_controller_config config={0};
+static struct event_config events[3];
+static const struct mhi_controller_config config={.num_events=3,.event_cfg=events};
 static const struct mhi_pci_dev_info mhi_embedded_sdx55_info={.name="embedded",.config=&config,.dma_data_width=32,.no_m3=true,.poll_events=true};
 static const struct mhi_pci_dev_info mhi_qcom_qdu100_info={.name="qdu100"};
 static int qdu100_sahara_fw;
@@ -112,7 +116,10 @@ static int dma_set_mask_and_coherent(struct device *d,u64 mask){return is("mask"
 static void pci_set_master(struct pci_dev *p){master_writes++;p->is_busmaster=true;command|=PCI_COMMAND_MASTER;}
 static void pci_clear_master(struct pci_dev *p){clear_writes++;p->is_busmaster=false;if(!is("master"))command&=~PCI_COMMAND_MASTER;}
 static int pci_read_config_word(struct pci_dev *p,unsigned reg,u16 *v){*v=is("all-ones")?0xffff:command;if(is("late-master")&&registrations&&!injected){injected=true;command|=PCI_COMMAND_MASTER;*v=command;}return is("command-read")?-EIO:0;}
-static int mhi_pci_get_irqs(struct mhi_controller *c,const struct mhi_controller_config *cfg){return is("vectors")?-ENOMEM:0;}
+static int pci_alloc_irq_vectors(struct pci_dev *p,int min,int max,int flags){assert(flags==(PCI_IRQ_MSIX|PCI_IRQ_MSI));return is("vectors")?-ENOMEM:1;}
+static int irq_array[1];
+static void *devm_kcalloc(struct device *d,size_t n,size_t size,int gfp){assert(n==1&&size==sizeof(int));return is("irq-array")?NULL:irq_array;}
+static int pci_irq_vector(struct pci_dev *p,int n){assert(n==0);return 10;}
 static void pci_set_drvdata(struct pci_dev *p,void *d){p->dev.data=d;}
 static int pci_save_state(struct pci_dev *p){return is("save")?-EIO:0;}
 static struct pci_saved_state *pci_store_saved_state(struct pci_dev *p){return is("store")?NULL:&saved;}
@@ -140,6 +147,7 @@ static void module_put(void *m){assert(module_refs);module_refs--;}
 static void kfree(void *p){assert(p==&saved);}
 static void dev_info(struct device *d,const char *fmt,...){}
 #define dev_err dev_info
+#define dev_warn dev_info
 static void *pci_get_drvdata(struct pci_dev *p){return p->dev.data;}
 static void pm_runtime_forbid(struct device *d){transport_teardown++;}
 static void pci_disable_sriov(struct pci_dev *p){transport_teardown++;}
