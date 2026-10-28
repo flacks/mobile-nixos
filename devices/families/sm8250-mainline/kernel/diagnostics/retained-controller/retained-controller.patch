@@ -1,0 +1,1197 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] PCI/MHI: add offline retained-controller diagnostic
+
+Default-off, one-shot diagnostic. No MHI DMA rearm or firmware loading.
+
+--- a/drivers/bus/mhi/host/pci_generic.c
++++ b/drivers/bus/mhi/host/pci_generic.c
+@@ -8,7 +8,11 @@
+  * Copyright (C) 2020 Linaro Ltd <loic.poulain@linaro.org>
+  */
+ 
++#include <linux/capability.h>
+ #include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/iommu.h>
++#include <linux/pci-qcom-retained.h>
+ #include <linux/device.h>
+ #include <linux/mhi.h>
+ #include <linux/module.h>
+@@ -20,6 +24,13 @@
+ #include <linux/timer.h>
+ #include <linux/workqueue.h>
+ #include "internal.h"
++
++/* Source-only experimental interface. Nothing invokes it automatically. */
++static bool retained_diagnostic;
++module_param(retained_diagnostic, bool, 0444);
++MODULE_PARM_DESC(retained_diagnostic, "Enable root-only offline retained controller diagnostic (no DMA rearm)");
++static DEFINE_MUTEX(retained_diagnostic_lock);
++static bool retained_diagnostic_consumed;
+ 
+ #define MHI_PCI_DEFAULT_BAR_NUM 0
+ 
+@@ -1190,25 +1201,60 @@
+ 	const struct mhi_pci_dev_info *info;
+ 	unsigned long status;
+ 	bool reset_on_remove;
++	bool retained_owned;
++	bool retained_reset_seen;
++	bool retained_ready_seen;
++	raw_spinlock_t retained_mmio_lock;
++	unsigned int retained_phase;
++	int retained_result;
++	int retained_abort_result;
+ };
+ 
+ static int mhi_pci_read_reg(struct mhi_controller *mhi_cntrl,
+ 			    void __iomem *addr, u32 *out)
+ {
+-	*out = readl(addr);
+-	return 0;
++	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
++	unsigned long flags;
++	int ret = 0;
++
++	if (!retained_diagnostic) {
++		*out = readl(addr);
++		return 0;
++	}
++	raw_spin_lock_irqsave(&mhi_pdev->retained_mmio_lock, flags);
++	if (mhi_pdev->retained_owned) {
++		*out = U32_MAX;
++		ret = -ESHUTDOWN;
++	} else {
++		*out = readl(addr);
++	}
++	raw_spin_unlock_irqrestore(&mhi_pdev->retained_mmio_lock, flags);
++	return ret;
+ }
+ 
+ static void mhi_pci_write_reg(struct mhi_controller *mhi_cntrl,
+ 			      void __iomem *addr, u32 val)
+ {
+-	writel(val, addr);
++	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
++	unsigned long flags;
++
++	if (!retained_diagnostic) {
++		writel(val, addr);
++		return;
++	}
++	raw_spin_lock_irqsave(&mhi_pdev->retained_mmio_lock, flags);
++	if (!mhi_pdev->retained_owned)
++		writel(val, addr);
++	raw_spin_unlock_irqrestore(&mhi_pdev->retained_mmio_lock, flags);
+ }
+ 
+ static void mhi_pci_status_cb(struct mhi_controller *mhi_cntrl,
+ 			      enum mhi_callback cb)
+ {
+ 	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
++
++	if (READ_ONCE(((struct mhi_pci_device *)pci_get_drvdata(pdev))->retained_owned))
++		return;
+ 
+ 	/* Nothing to do for now */
+ 	switch (cb) {
+@@ -1331,6 +1377,11 @@
+ 
+ static int mhi_pci_runtime_get(struct mhi_controller *mhi_cntrl)
+ {
++	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return -ESHUTDOWN;
++
+ 	/* The runtime_get() MHI callback means:
+ 	 *    Do whatever is requested to leave M3.
+ 	 */
+@@ -1380,6 +1431,9 @@
+ 	int bhi_status_ret = -ENODEV, bhi_errcode_ret = -ENODEV;
+ 	int bhi_errdbg1_ret = -ENODEV, bhi_errdbg2_ret = -ENODEV;
+ 	int bhi_errdbg3_ret = -ENODEV, bhie_txvecstatus_ret = -ENODEV;
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return;
+ 
+ 	if (!test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status) ||
+ 	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
+@@ -1471,6 +1525,9 @@
+ 
+ static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev)
+ {
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return;
++
+ 	if (!mhi_pdev->info->poll_events ||
+ 	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status))
+ 		return;
+@@ -1495,6 +1552,9 @@
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
+ 	int err;
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return;
+ 
+ 	dev_warn(&pdev->dev, "device recovery started\n");
+ 
+@@ -1553,6 +1613,9 @@
+ 							     health_check_timer);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return;
++
+ 	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
+ 			test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
+ 		return;
+@@ -1574,6 +1637,11 @@
+ 	int ret;
+ 	u32 val;
+ 
++	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return -ESHUTDOWN;
++
+ 	ret = mhi_device_get_sync(mhi_cntrl->mhi_dev);
+ 	if (ret) {
+ 		dev_err(mhi_cntrl->cntrl_dev, "Failed to wakeup the device\n");
+@@ -1600,6 +1668,323 @@
+ 
+ 	return ret;
+ }
++
++/* No transfer/client child may survive admission. */
++static int mhi_pci_retained_child(struct device *dev, void *data)
++{
++	return -EBUSY;
++}
++
++static bool mhi_pci_retained_offline(struct mhi_pci_device *mhi_pdev)
++{
++	struct mhi_controller *c = &mhi_pdev->mhi_cntrl;
++
++	return !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) &&
++		!test_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status) &&
++		!mhi_pdev->fast_state.active && !c->mhi_ctxt &&
++		!c->bhi && !c->bhie && !c->fbc_image && !c->rddm_image &&
++		READ_ONCE(c->pm_state) == MHI_PM_DISABLE &&
++		!atomic_read(&c->dev_wake) && !atomic_read(&c->pending_pkts) &&
++		!device_for_each_child(&c->mhi_dev->dev, NULL, mhi_pci_retained_child);
++}
++
++static int mhi_pci_retained_restore(struct mhi_pci_device *mhi_pdev)
++{
++	struct pci_dev *pdev = to_pci_dev(mhi_pdev->mhi_cntrl.cntrl_dev);
++	u32 value;
++	u16 command;
++	int ret, i;
++
++	/* Load into PCI core's working copy; do not edit the saved baseline. */
++	ret = pci_load_saved_state(pdev, mhi_pdev->pci_state);
++	if (ret)
++		return ret;
++	pdev->saved_config_space[PCI_COMMAND / 4] &= ~PCI_COMMAND_MASTER;
++	pci_restore_state(pdev);
++	if (pci_read_config_word(pdev, PCI_COMMAND, &command) ||
++	    command == (u16)~0 || (command & PCI_COMMAND_MASTER) ||
++	    !(command & PCI_COMMAND_MEMORY))
++		return -EIO;
++	pdev->is_busmaster = false;
++	for (i = 0; i < 6; i++) {
++		if (pci_read_config_dword(pdev, PCI_BASE_ADDRESS_0 + 4 * i, &value) ||
++		    value != pdev->saved_config_space[PCI_BASE_ADDRESS_0 / 4 + i])
++			return -EIO;
++	}
++	return 0;
++}
++
++static int mhi_pci_retained_epoch(struct mhi_pci_device *mhi_pdev)
++{
++	struct mhi_controller *c = &mhi_pdev->mhi_cntrl;
++	u32 length, bhi, ee, ctrl, status;
++	unsigned int i;
++
++	/* Fresh, bounded BAR offsets. Never trust cached bhi/ee after reset. */
++	if (c->reg_len < MHISTATUS + sizeof(u32))
++		return -ERANGE;
++	length = readl(c->regs + MHIREGLEN);
++	if (length < MHISTATUS + sizeof(u32) || length > c->reg_len)
++		return -ERANGE;
++	bhi = readl(c->regs + BHIOFF);
++	if (bhi < 0x100 || (bhi & 3) ||
++	    bhi > c->reg_len - (BHI_EXECENV + sizeof(u32)))
++		return -ERANGE;
++	ee = readl(c->regs + bhi + BHI_EXECENV);
++	if (ee != MHI_EE_PBL && ee != MHI_EE_SBL)
++		return -EPROTO;
++	ctrl = readl(c->regs + MHICTRL);
++	if (ctrl == U32_MAX || (ctrl & MHICTRL_RESET_MASK))
++		return -EIO;
++	writel((ctrl & ~MHICTRL_MHISTATE_MASK) | MHICTRL_RESET_MASK,
++	       c->regs + MHICTRL);
++	ctrl = readl(c->regs + MHICTRL);
++	/* Conservative: an unobserved/ignored reset is not an acknowledgement. */
++	if (ctrl == U32_MAX || !(ctrl & MHICTRL_RESET_MASK))
++		return -EIO;
++	mhi_pdev->retained_reset_seen = true;
++	for (i = 0; i < 200; i++) {
++		ctrl = readl(c->regs + MHICTRL);
++		if (ctrl == U32_MAX)
++			return -EIO;
++		if (!(ctrl & MHICTRL_RESET_MASK))
++			break;
++		usleep_range(10000, 12000);
++	}
++	if (i == 200)
++		return -ETIMEDOUT;
++	for (i = 0; i < 200; i++) {
++		status = readl(c->regs + MHISTATUS);
++		if (status == U32_MAX || (status & MHISTATUS_SYSERR_MASK))
++			return -EIO;
++		if ((status & MHISTATUS_READY_MASK) &&
++		    (status & MHISTATUS_MHISTATE_MASK) == (MHI_STATE_READY << 8)) {
++			mhi_pdev->retained_ready_seen = true;
++			return 0;
++		}
++		usleep_range(10000, 12000);
++	}
++	return -ETIMEDOUT;
++}
++
++/* Caller owns system sleep, host/rescan, both PCI devices and pm_mutex. */
++static int mhi_pci_retained_run(struct mhi_pci_device *mhi_pdev, bool *attempted)
++{
++	struct mhi_controller *c = &mhi_pdev->mhi_cntrl;
++	struct pci_dev *pdev = to_pci_dev(c->cntrl_dev);
++	unsigned long flags;
++	u16 command;
++	int ret;
++
++	/* Drain all MHI callback MMIO before any controller resource is touched. */
++	raw_spin_lock_irqsave(&mhi_pdev->retained_mmio_lock, flags);
++	WRITE_ONCE(mhi_pdev->retained_owned, true);
++	raw_spin_unlock_irqrestore(&mhi_pdev->retained_mmio_lock, flags);
++	disable_irq(c->irq[0]);
++	__module_get(THIS_MODULE);
++	mhi_pdev->retained_phase = 1;
++	ret = qcom_pcie_retained_diagnostic(pdev, attempted);
++	if (!*attempted) {
++		module_put(THIS_MODULE);
++		enable_irq(c->irq[0]);
++		raw_spin_lock_irqsave(&mhi_pdev->retained_mmio_lock, flags);
++		WRITE_ONCE(mhi_pdev->retained_owned, false);
++		raw_spin_unlock_irqrestore(&mhi_pdev->retained_mmio_lock, flags);
++		return ret;
++	}
++	/* The module and its qcom dependency stay pinned until reboot. */
++	WRITE_ONCE(retained_diagnostic_consumed, true);
++	if (ret)
++		goto done;
++	mhi_pdev->retained_phase = 2;
++	ret = mhi_pci_retained_restore(mhi_pdev);
++	if (ret)
++		goto abort;
++	mhi_pdev->retained_phase = 3;
++	ret = mhi_pci_retained_epoch(mhi_pdev);
++	if (ret)
++		goto abort;
++	mhi_pdev->retained_phase = 4;
++	if (pci_read_config_word(pdev, PCI_COMMAND, &command) ||
++	    command == (u16)~0 || (command & PCI_COMMAND_MASTER)) {
++		ret = -EIO;
++		goto abort;
++	}
++	pdev->is_busmaster = false;
++	mhi_pdev->retained_phase = 5;
++	goto done;
++abort:
++	mhi_pdev->retained_abort_result = qcom_pcie_retained_abort(pdev);
++done:
++	mhi_pdev->retained_result = ret;
++	dev_info(c->cntrl_dev,
++		 "retained diagnostic: phase=%u result=%d reset_seen=%d ready_seen=%d abort_result=%d; quarantined, no DMA rearm\n",
++		 mhi_pdev->retained_phase, ret, mhi_pdev->retained_reset_seen,
++		 mhi_pdev->retained_ready_seen, mhi_pdev->retained_abort_result);
++	return ret;
++}
++
++static ssize_t retained_diagnostic_once_store(struct device *dev,
++					     struct device_attribute *attr,
++					     const char *buf, size_t count)
++{
++	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
++	struct mhi_controller *c = &mhi_pdev->mhi_cntrl;
++	struct pci_dev *pdev = to_pci_dev(dev), *root;
++	struct pci_host_bridge *bridge;
++	struct iommu_domain *domain;
++	struct device *host, *pm_devs[3];
++	unsigned int sleep_flags, held = 0, i;
++	unsigned long flags;
++	bool attempted = false, pending, workers_settled = false;
++	int ret = -EBUSY;
++
++	if (!retained_diagnostic || !capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	if (!sysfs_streq(buf, "1"))
++		return -EINVAL;
++	if (mhi_pdev->info != &mhi_embedded_sdx55_info ||
++	    !of_machine_is_compatible("oneplus,instantnoodle") ||
++	    pdev->vendor != 0x17cb || pdev->device != 0x0306 || pdev->is_virtfn)
++		return -ENODEV;
++	if (!mutex_trylock(&retained_diagnostic_lock))
++		return -EBUSY;
++	if (READ_ONCE(retained_diagnostic_consumed)) {
++		ret = -EALREADY;
++		goto out_serial;
++	}
++	/* A sysfs callback must never wait behind a suspend or removal. */
++	if (!trylock_system_sleep(&sleep_flags))
++		goto out_serial;
++	bridge = pci_find_host_bridge(pdev->bus);
++	root = pci_upstream_bridge(pdev);
++	host = bridge ? bridge->dev.parent : NULL;
++	if (!host || !root || !device_trylock(host))
++		goto out_sleep;
++	if (!pci_trylock_rescan_remove())
++		goto out_host;
++	if (!pci_dev_trylock(root))
++		goto out_rescan;
++	if (!pci_dev_trylock(pdev))
++		goto out_root;
++	if (!device_is_registered(dev) || !device_is_registered(&root->dev) ||
++	    !host->driver || strcmp(host->driver->name, "qcom-pcie") ||
++	    pci_domain_nr(pdev->bus) != 2 || pdev->bus->number != 1 ||
++	    pdev->devfn || !list_is_singular(&pdev->bus->devices) ||
++	    !list_is_singular(&root->bus->devices)) {
++		ret = -ENODEV;
++		goto out_endpoint;
++	}
++	domain = iommu_get_domain_for_dev(dev);
++	if (!domain || domain->type != IOMMU_DOMAIN_DMA ||
++	    !mhi_pdev->pci_state || !mhi_pci_retained_offline(mhi_pdev))
++		goto out_endpoint;
++	/* No resume request, and no runtime callback can overlap the transaction. */
++	pm_devs[0] = host;
++	pm_devs[1] = &root->dev;
++	pm_devs[2] = dev;
++	for (i = 0; i < ARRAY_SIZE(pm_devs); i++) {
++		pm_runtime_get_noresume(pm_devs[i]);
++		__pm_runtime_disable(pm_devs[i], false);
++		held++;
++		if (READ_ONCE(pm_devs[i]->power.runtime_status) != RPM_ACTIVE)
++			goto out_pm;
++	}
++	/* Recovery's generic PCI reset is a trylock, so it cannot wait on pdev.
++	 * The already-offline check excludes power_down's child removal path.
++	 * No MHI PM/tasklet lock is held while the work is being settled.
++	 */
++	timer_delete_sync(&mhi_pdev->health_check_timer);
++	mhi_pci_poll_stop(mhi_pdev);
++	cancel_work_sync(&mhi_pdev->recovery_work);
++	timer_delete_sync(&mhi_pdev->health_check_timer);
++	mhi_pci_poll_stop(mhi_pdev);
++	workers_settled = true;
++	if (!mutex_trylock(&c->pm_mutex))
++		goto out_pm;
++	spin_lock_irqsave(&c->transition_lock, flags);
++	pending = !list_empty(&c->transition_list);
++	spin_unlock_irqrestore(&c->transition_lock, flags);
++	if (pending || work_busy(&c->st_worker) ||
++	    !mhi_pci_retained_offline(mhi_pdev) ||
++	    iommu_get_domain_for_dev(dev) != domain || pdev->current_state != PCI_D0) {
++		mutex_unlock(&c->pm_mutex);
++		goto out_pm;
++	}
++	pm_stay_awake(&c->mhi_dev->dev);
++	mhi_pdev->retained_abort_result = -ENODATA;
++	ret = mhi_pci_retained_run(mhi_pdev, &attempted);
++	pm_relax(&c->mhi_dev->dev);
++	mutex_unlock(&c->pm_mutex);
++	/* A consumed diagnostic keeps all runtime-PM references/disable votes.
++	 * Both controller and MHI system-sleep callbacks refuse further sleep.
++	 */
++	if (attempted)
++		held = 0;
++out_pm:
++	if (!attempted && workers_settled &&
++	    test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status)) {
++		mod_timer(&mhi_pdev->health_check_timer, jiffies + HEALTH_CHECK_PERIOD);
++		mhi_pci_poll_start(mhi_pdev);
++	}
++	while (held) {
++		struct device *pm_dev = pm_devs[--held];
++
++		pm_runtime_enable(pm_dev);
++		pm_runtime_put_noidle(pm_dev);
++	}
++out_endpoint:
++	pci_dev_unlock(pdev);
++out_root:
++	pci_dev_unlock(root);
++out_rescan:
++	pci_unlock_rescan_remove();
++out_host:
++	device_unlock(host);
++out_sleep:
++	unlock_system_sleep(sleep_flags);
++out_serial:
++	mutex_unlock(&retained_diagnostic_lock);
++	return ret ? ret : (ssize_t)count;
++}
++
++static ssize_t retained_diagnostic_once_show(struct device *dev,
++					    struct device_attribute *attr, char *buf)
++{
++	struct mhi_pci_device *p = dev_get_drvdata(dev);
++	ssize_t ret;
++
++	if (!mutex_trylock(&retained_diagnostic_lock))
++		return -EBUSY;
++	ret = sysfs_emit(buf, "owned=%u phase=%u result=%d reset_seen=%u ready_seen=%u abort_result=%d no_dma_rearm=1\n",
++			p->retained_owned, p->retained_phase, p->retained_result,
++			p->retained_reset_seen, p->retained_ready_seen, p->retained_abort_result);
++	mutex_unlock(&retained_diagnostic_lock);
++	return ret;
++}
++static DEVICE_ATTR(retained_diagnostic_once, 0600,
++		   retained_diagnostic_once_show, retained_diagnostic_once_store);
++
++static umode_t retained_diagnostic_visible(struct kobject *kobj,
++					  struct attribute *attr, int index)
++{
++	struct mhi_pci_device *p = dev_get_drvdata(kobj_to_dev(kobj));
++
++	return retained_diagnostic && p->info == &mhi_embedded_sdx55_info ? 0600 : 0;
++}
++
++static struct attribute *retained_diagnostic_attrs[] = {
++	&dev_attr_retained_diagnostic_once.attr,
++	NULL,
++};
++static const struct attribute_group retained_diagnostic_group = {
++	.attrs = retained_diagnostic_attrs,
++	.is_visible = retained_diagnostic_visible,
++};
++static const struct attribute_group *retained_diagnostic_groups[] = {
++	&retained_diagnostic_group,
++	NULL,
++};
+ 
+ static int mhi_pci_probe(struct pci_dev *pdev, const struct pci_device_id *id)
+ {
+@@ -1610,6 +1995,9 @@
+ 	unsigned int dma_data_width;
+ 	int err;
+ 
++	if (info == &mhi_embedded_sdx55_info && READ_ONCE(retained_diagnostic_consumed))
++		return -ESHUTDOWN;
++
+ 	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
+ 
+ 	/* mhi_pdev.mhi_cntrl must be zero-initialized */
+@@ -1617,6 +2005,7 @@
+ 	if (!mhi_pdev)
+ 		return -ENOMEM;
+ 
++	raw_spin_lock_init(&mhi_pdev->retained_mmio_lock);
+ 	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
+ 	mhi_pdev->info = info;
+ 	if (info->poll_events)
+@@ -1757,7 +2146,7 @@
+ 	if (pci_pme_capable(pdev, PCI_D3hot))
+ 		pm_runtime_get_noresume(&pdev->dev);
+ 
+-	if (mhi_pdev->reset_on_remove)
++	if (mhi_pdev->reset_on_remove && !READ_ONCE(mhi_pdev->retained_owned))
+ 		mhi_soc_reset(mhi_cntrl);
+ 
+ 	mhi_unregister_controller(mhi_cntrl);
+@@ -1781,6 +2170,9 @@
+ {
+ 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return;
+ 
+ 	dev_info(&pdev->dev, "reset\n");
+ 
+@@ -1806,6 +2198,9 @@
+ 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 	int err;
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return;
+ 
+ 	/* Restore initial known working PCI state */
+ 	pci_load_saved_state(pdev, mhi_pdev->pci_state);
+@@ -1846,6 +2241,9 @@
+ 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return PCI_ERS_RESULT_DISCONNECT;
++
+ 	dev_err(&pdev->dev, "PCI error detected, state = %u\n", state);
+ 	mhi_pci_poll_stop(mhi_pdev);
+ 
+@@ -1868,6 +2266,11 @@
+ 
+ static pci_ers_result_t mhi_pci_slot_reset(struct pci_dev *pdev)
+ {
++	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return PCI_ERS_RESULT_DISCONNECT;
++
+ 	if (pci_enable_device(pdev)) {
+ 		dev_err(&pdev->dev, "Cannot re-enable PCI device after reset.\n");
+ 		return PCI_ERS_RESULT_DISCONNECT;
+@@ -1879,6 +2282,9 @@
+ static void mhi_pci_io_resume(struct pci_dev *pdev)
+ {
+ 	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return;
+ 
+ 	dev_err(&pdev->dev, "PCI slot reset done\n");
+ 
+@@ -1899,6 +2305,9 @@
+ 	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 	int err;
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return -EBUSY;
+ 
+ 	if (test_and_set_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
+ 		return 0;
+@@ -1935,6 +2344,9 @@
+ 	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
+ 	int err;
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return -ESHUTDOWN;
+ 
+ 	if (!test_and_clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
+ 		return 0;
+@@ -2086,6 +2498,11 @@
+ {
+ 	int ret;
+ 
++	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return -EBUSY;
++
+ 	pm_runtime_disable(dev);
+ 	if (mhi_pci_fast_link_on(to_pci_dev(dev)))
+ 		ret = mhi_pci_fast_suspend(dev);
+@@ -2102,6 +2519,9 @@
+ 	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+ 	int ret;
+ 
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return -ESHUTDOWN;
++
+ 	/* Depending the platform, device may have lost power (d3cold), we need
+ 	 * to resume it now to check its state and recover when necessary.
+ 	 */
+@@ -2118,6 +2538,9 @@
+ {
+ 	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+ 	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
++
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return -EBUSY;
+ 
+ 	/* We want to stop all operations, hibernation does not guarantee that
+ 	 * device will be in the same state as before freezing, especially if
+@@ -2138,6 +2561,9 @@
+ {
+ 	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
+ 
++	if (READ_ONCE(mhi_pdev->retained_owned))
++		return -ESHUTDOWN;
++
+ 	/* Reinitialize the device */
+ 	queue_work(system_long_wq, &mhi_pdev->recovery_work);
+ 
+@@ -2164,6 +2590,7 @@
+ 	.shutdown	= mhi_pci_shutdown,
+ 	.err_handler	= &mhi_pci_err_handler,
+ 	.driver.pm	= &mhi_pci_pm_ops,
++	.driver.dev_groups = retained_diagnostic_groups,
+ 	.sriov_configure = pci_sriov_configure_simple,
+ };
+ module_pci_driver(mhi_pci_driver);
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -20,6 +20,8 @@
+ #include <linux/kernel.h>
+ #include <linux/limits.h>
+ #include <linux/init.h>
++#include <linux/iommu.h>
++#include <linux/pci-qcom-retained.h>
+ #include <linux/of.h>
+ #include <linux/of_pci.h>
+ #include <linux/pci.h>
+@@ -286,6 +288,16 @@
+ 	struct list_head ports;
+ 	bool suspended;
+ 	bool fast_link_on_active;
++	/* One-shot offline diagnostic: no transport rearm until reboot. */
++	bool retained_owned;
++	bool retained_core_on;
++	bool retained_phy_on;
++	struct pci_dev *retained_root;
++	struct pci_dev *retained_endpoint;
++	struct pci_ops *retained_root_ops;
++	struct pci_ops *retained_endpoint_ops;
++	struct pci_ops retained_safe_ops;
++
+ 	bool use_pm_opp;
+ };
+ 
+@@ -321,6 +333,9 @@
+ {
+ 	struct qcom_pcie *pcie = to_qcom_pcie(pci);
+ 
++	if (READ_ONCE(pcie->retained_owned) && !READ_ONCE(pcie->retained_core_on))
++		return -ESHUTDOWN;
++
+ 	qcom_pcie_common_set_equalization(pci);
+ 
+ 	if (pcie_get_link_speed(pci->max_link_speed) == PCIE_SPEED_16_0GT)
+@@ -336,6 +351,9 @@
+ static void qcom_pcie_stop_link(struct dw_pcie *pci)
+ {
+ 	struct qcom_pcie *pcie = to_qcom_pcie(pci);
++
++	if (READ_ONCE(pcie->retained_owned) && !READ_ONCE(pcie->retained_core_on))
++		return;
+ 
+ 	if (pcie->cfg->ops->ltssm_enable)
+ 		pcie->cfg->ops->ltssm_enable(pcie, false);
+@@ -1269,8 +1287,13 @@
+ 
+ static bool qcom_pcie_link_up(struct dw_pcie *pci)
+ {
+-	u16 offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
+-	u16 val = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
++	struct qcom_pcie *pcie = to_qcom_pcie(pci);
++	u16 offset, val;
++
++	if (READ_ONCE(pcie->retained_owned) && !READ_ONCE(pcie->retained_core_on))
++		return false;
++	offset = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
++	val = readw(pci->dbi_base + offset + PCI_EXP_LNKSTA);
+ 
+ 	dev_dbg(pci->dev, "link check: PCIe capability=%#x LNKSTA=%#x\n", offset, val);
+ 
+@@ -1370,6 +1393,17 @@
+ 	struct qcom_pcie *pcie = to_qcom_pcie(pci);
+ 
+ 	qcom_pcie_perst_assert(pcie);
++	if (READ_ONCE(pcie->retained_owned)) {
++		if (pcie->retained_phy_on) {
++			qcom_pcie_phy_power_off(pcie);
++			pcie->retained_phy_on = false;
++		}
++		if (pcie->retained_core_on) {
++			pcie->cfg->ops->deinit(pcie);
++			pcie->retained_core_on = false;
++		}
++		return;
++	}
+ 
+ 	/* Keep pwrctrl devices across suspend; removal destroys them later. */
+ 	pci_pwrctrl_power_off_devices(pci->dev);
+@@ -1647,7 +1681,7 @@
+ 	return ret;
+ }
+ 
+-static int qcom_pcie_link_transition_count(struct seq_file *s, void *data)
++static int qcom_pcie_link_transition_count_locked(struct seq_file *s, void *data)
+ {
+ 	struct qcom_pcie *pcie = (struct qcom_pcie *)dev_get_drvdata(s->private);
+ 
+@@ -1668,6 +1702,21 @@
+ 
+ 	return 0;
+ }
++static int qcom_pcie_link_transition_count(struct seq_file *s, void *data)
++{
++	struct device *dev = s->private;
++	struct qcom_pcie *pcie;
++	int ret;
++
++	if (!device_trylock(dev))
++		return -EBUSY;
++	pcie = dev_get_drvdata(dev);
++	ret = !pcie || pcie->retained_owned ? -ESHUTDOWN :
++		qcom_pcie_link_transition_count_locked(s, data);
++	device_unlock(dev);
++	return ret;
++}
++
+ 
+ static void qcom_pcie_init_debugfs(struct qcom_pcie *pcie)
+ {
+@@ -2068,6 +2117,335 @@
+ 	return ret;
+ }
+ 
++
++static int qcom_pcie_retained_cfg_read(struct pci_bus *bus, unsigned int devfn,
++				     int where, int size, u32 *value)
++{
++	*value = ~0U;
++	return PCIBIOS_DEVICE_NOT_FOUND;
++}
++
++static int qcom_pcie_retained_cfg_write(struct pci_bus *bus, unsigned int devfn,
++				      int where, int size, u32 value)
++{
++	return PCIBIOS_DEVICE_NOT_FOUND;
++}
++
++static struct pci_ops qcom_pcie_retained_cfg_ops = {
++	.read = qcom_pcie_retained_cfg_read,
++	.write = qcom_pcie_retained_cfg_write,
++};
++
++/* Keep MASTER masked even for later PCI-core configuration writes. */
++static int qcom_pcie_retained_safe_write(struct pci_bus *bus, unsigned int devfn,
++				       int where, int size, u32 value)
++{
++	if (where <= PCI_COMMAND && where + size > PCI_COMMAND)
++		value &= ~(PCI_COMMAND_MASTER << (8 * (PCI_COMMAND - where)));
++	return pci_generic_config_write(bus, devfn, where, size, value);
++}
++
++static void qcom_pcie_retained_gate_config(struct qcom_pcie *pcie, bool block)
++{
++	/* pci_bus_set_ops drains kernel config accesses under the PCI spinlock. */
++	pci_bus_set_ops(pcie->retained_root->bus,
++		       block ? &qcom_pcie_retained_cfg_ops : pcie->retained_root_ops);
++	pci_bus_set_ops(pcie->retained_endpoint->bus,
++		       block ? &qcom_pcie_retained_cfg_ops : &pcie->retained_safe_ops);
++}
++
++static int qcom_pcie_retained_perst(struct qcom_pcie *pcie, bool asserted)
++{
++	struct qcom_pcie_port *port;
++	struct qcom_pcie_perst *perst;
++	unsigned int count = 0;
++	int value;
++
++	if (asserted)
++		qcom_pcie_perst_assert(pcie);
++	else
++		qcom_pcie_perst_deassert(pcie);
++	list_for_each_entry(port, &pcie->ports, list) {
++		list_for_each_entry(perst, &port->perst, list) {
++			count++;
++			value = gpiod_get_value_cansleep(perst->desc);
++			if (value < 0)
++				return value;
++			if (!!value != asserted)
++				return -EIO;
++		}
++	}
++	return count == 1 ? 0 : -EINVAL;
++}
++
++static int qcom_pcie_retained_read_config(struct qcom_pcie *pcie,
++					int offset, int size, u32 *value)
++{
++	struct pci_dev *endpoint = pcie->retained_endpoint;
++	void __iomem *address;
++
++	/* Private read while the public bus ops are fenced. Only non-ECAM DWC. */
++	address = pcie->retained_endpoint_ops->map_bus(endpoint->bus,
++						     endpoint->devfn, offset);
++	if (!address)
++		return -EIO;
++	if (size == 2)
++		*value = readw(address);
++	else if (size == 4)
++		*value = readl(address);
++	else
++		return -EINVAL;
++	return 0;
++}
++
++static int qcom_pcie_retained_restore_root(struct qcom_pcie *pcie)
++{
++	struct pci_dev *root = pcie->retained_root;
++	u32 value;
++
++	/* RC clocks, SID and ATU are ready; child config remains fenced. */
++	pci_bus_set_ops(root->bus, pcie->retained_root_ops);
++	pci_restore_state(root);
++	if (pci_read_config_dword(root, PCI_VENDOR_ID, &value) ||
++	    value != (root->device << 16 | root->vendor))
++		return -EIO;
++	return 0;
++}
++
++static int qcom_pcie_retained_phy_off(struct qcom_pcie *pcie)
++{
++	struct qcom_pcie_port *port;
++
++	/* Admission proved that this controller owns exactly one PHY. */
++	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
++	return phy_power_off(port->phy);
++}
++
++static int qcom_pcie_retained_sid_check(struct qcom_pcie *pcie)
++{
++	u8 table[CRC8_TABLE_SIZE];
++	__be16 bdf = cpu_to_be16(0x100);
++	u8 hash;
++	unsigned int i;
++	u32 expected;
++
++	if (readl(pcie->parf + PARF_BDF_TO_SID_CFG) & BDF_TO_SID_BYPASS)
++		return -EIO;
++	crc8_populate_msb(table, QCOM_PCIE_CRC8_POLYNOMIAL);
++	hash = crc8(table, (u8 *)&bdf, sizeof(bdf), 0);
++	for (i = 0; i < CRC8_TABLE_SIZE; i++) {
++		/* DT admission proves RC SID 0x1d00, endpoint SID 0x1d01. */
++		expected = i == hash ? (0x100 << 16 | 1 << 8) : 0;
++		if (readl(pcie->parf + PARF_BDF_TO_SID_TABLE_N + i * 4) != expected)
++			return -EIO;
++	}
++	return 0;
++}
++
++static void qcom_pcie_retained_root_caps(struct qcom_pcie *pcie)
++{
++	qcom_pcie_clear_aspm_l0s(pcie->pci);
++	dw_pcie_remove_capability(pcie->pci, PCI_CAP_ID_MSIX);
++	dw_pcie_remove_ext_capability(pcie->pci, PCI_EXT_CAP_ID_DPC);
++}
++
++/* Offline diagnostic only. Caller holds all topology and device ownership. */
++static int qcom_pcie_retained_cycle(struct qcom_pcie *pcie)
++{
++	bool release_attempted = false;
++	const char *stage = "assert-reset";
++	int fence_result = -ENODATA;
++	u32 value;
++	int ret;
++
++	if (pcie->retained_owned)
++		return -EALREADY;
++	pcie->retained_owned = true;
++	pcie->retained_core_on = true;
++	pcie->retained_phy_on = true;
++	qcom_pcie_retained_gate_config(pcie, true);
++	ret = qcom_pcie_retained_perst(pcie, true);
++	fence_result = ret;
++	if (ret)
++		goto fail;
++	dw_pcie_stop_link(pcie->pci);
++	stage = "phy-off";
++	ret = qcom_pcie_retained_phy_off(pcie);
++	if (ret)
++		goto fail;
++	pcie->retained_phy_on = false;
++	pcie->cfg->ops->deinit(pcie);
++	pcie->retained_core_on = false;
++	stage = "resource-init";
++	ret = pcie->cfg->ops->init(pcie);
++	if (ret)
++		goto fail;
++	pcie->retained_core_on = true;
++	stage = "phy-on";
++	ret = qcom_pcie_phy_power_on(pcie);
++	if (ret)
++		goto fail;
++	pcie->retained_phy_on = true;
++	if (pcie->cfg->ops->post_init) {
++		stage = "post-init";
++		ret = pcie->cfg->ops->post_init(pcie);
++		if (ret)
++			goto fail;
++	}
++	stage = "sid-program";
++	ret = pcie->cfg->ops->config_sid(pcie);
++	if (ret)
++		goto fail;
++	stage = "sid-readback";
++	ret = qcom_pcie_retained_sid_check(pcie);
++	if (ret)
++		goto fail;
++	qcom_pcie_retained_root_caps(pcie);
++	stage = "root-setup";
++	ret = dw_pcie_setup_rc(&pcie->pci->pp);
++	if (ret)
++		goto fail;
++	stage = "root-restore";
++	ret = qcom_pcie_retained_restore_root(pcie);
++	if (ret)
++		goto fail;
++	stage = "release-reset";
++	release_attempted = true;
++	ret = qcom_pcie_retained_perst(pcie, false);
++	if (ret)
++		goto fail;
++	stage = "link-start";
++	ret = dw_pcie_start_link(pcie->pci);
++	if (ret)
++		goto fail;
++	stage = "link-wait";
++	ret = dw_pcie_wait_for_link(pcie->pci);
++	if (ret)
++		goto fail;
++	stage = "endpoint-id";
++	ret = qcom_pcie_retained_read_config(pcie, PCI_VENDOR_ID, 4, &value);
++	if (ret)
++		goto fail;
++	if (value != 0x030617cb) {
++		ret = -ENODEV;
++		goto fail;
++	}
++	stage = "endpoint-command";
++	ret = qcom_pcie_retained_read_config(pcie, PCI_COMMAND, 2, &value);
++	if (ret)
++		goto fail;
++	if (value & PCI_COMMAND_MASTER) {
++		ret = -EIO;
++		goto fail;
++	}
++	qcom_pcie_retained_gate_config(pcie, false);
++	return 0;
++fail:
++	/* Never re-release reset after an uncertain effect. */
++	qcom_pcie_retained_gate_config(pcie, true);
++	if (release_attempted)
++		fence_result = qcom_pcie_retained_perst(pcie, true);
++	dev_err(pcie->pci->dev, "retained controller phase=%s result=%d PERST_assert_readback=%d; config fenced\n",
++		stage, ret, fence_result);
++	return ret;
++}
++
++
++int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
++{
++	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
++	struct device *host = bridge ? bridge->dev.parent : NULL;
++	struct pci_dev *root = pci_upstream_bridge(endpoint);
++	struct iommu_domain *domain;
++	struct qcom_pcie_port *port;
++	struct qcom_pcie *pcie;
++	u32 map[8], value;
++	int ret;
++
++	*attempted = false;
++	if (!host || !root || !host->driver ||
++	    strcmp(host->driver->name, "qcom-pcie") ||
++	    !of_machine_is_compatible("oneplus,instantnoodle") ||
++	    !of_device_is_compatible(host->of_node, "qcom,pcie-sm8250") ||
++	    pci_domain_nr(endpoint->bus) != 2 || endpoint->bus->number != 1 ||
++	    endpoint->devfn != PCI_DEVFN(0, 0) || endpoint->vendor != 0x17cb ||
++	    endpoint->device != 0x0306)
++		return -ENODEV;
++	device_lock_assert(host);
++	device_lock_assert(&root->dev);
++	device_lock_assert(&endpoint->dev);
++	pcie = dev_get_drvdata(host);
++	if (!pcie || pcie->cfg != &cfg_1_9_0 || pcie->cfg->firmware_managed ||
++	    pcie->pci->dbi_phys_addr != 0x64000000 ||
++	    pcie->pci->pp.bridge != bridge || pcie->pci->pp.ecam_enabled ||
++	    pcie->pci->pp.use_imsi_rx || pcie->pci->pp.cfg0_io_shared || pcie->suspended || pcie->fast_link_on_active ||
++	    !device_is_registered(&endpoint->dev) ||
++	    !device_is_registered(&root->dev) ||
++	    root->bus != bridge->bus ||
++	    !list_is_singular(&endpoint->bus->devices) ||
++	    !list_is_singular(&root->bus->devices) ||
++	    !endpoint->bus->ops->map_bus ||
++	    !list_is_singular(&pcie->ports))
++		return -EINVAL;
++	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
++	if (!list_is_singular(&port->perst))
++		return -EINVAL;
++	if (of_property_count_u32_elems(host->of_node, "iommu-map") != 8 ||
++	    of_property_read_u32_array(host->of_node, "iommu-map", map, 8) ||
++	    map[0] != 0 || map[2] != 0x1d00 || map[3] != 1 ||
++	    map[4] != 0x100 || map[5] != map[1] || map[6] != 0x1d01 || map[7] != 1)
++		return -EINVAL;
++	domain = iommu_get_domain_for_dev(&endpoint->dev);
++	if (!domain || domain->type != IOMMU_DOMAIN_DMA)
++		return -EINVAL;
++	if (pcie->retained_owned)
++		return -EALREADY;
++	if (pci_read_config_dword(root, PCI_VENDOR_ID, &value) ||
++	    value != (root->device << 16 | root->vendor))
++		return -EIO;
++	ret = pci_save_state(root);
++	if (ret)
++		return ret;
++	pcie->retained_root = root;
++	pcie->retained_endpoint = endpoint;
++	pcie->retained_root_ops = root->bus->ops;
++	pcie->retained_endpoint_ops = endpoint->bus->ops;
++	pcie->retained_safe_ops = *endpoint->bus->ops;
++	pcie->retained_safe_ops.write = qcom_pcie_retained_safe_write;
++	*attempted = true;
++	ret = qcom_pcie_retained_cycle(pcie);
++	if (!ret && iommu_get_domain_for_dev(&endpoint->dev) != domain) {
++		qcom_pcie_retained_gate_config(pcie, true);
++		qcom_pcie_retained_perst(pcie, true);
++		ret = -ESHUTDOWN;
++	}
++	dev_info(host, "retained diagnostic: result=%d core_vote=%d phy_vote=%d; no DMA rearm\n",
++		 ret, pcie->retained_core_on, pcie->retained_phy_on);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_retained_diagnostic);
++
++int qcom_pcie_retained_abort(struct pci_dev *endpoint)
++{
++	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
++	struct device *host = bridge ? bridge->dev.parent : NULL;
++	struct qcom_pcie *pcie;
++	int ret;
++
++	if (!host || !host->driver || strcmp(host->driver->name, "qcom-pcie"))
++		return -ENODEV;
++	device_lock_assert(host);
++	device_lock_assert(&endpoint->dev);
++	pcie = dev_get_drvdata(host);
++	if (!pcie || !pcie->retained_owned || pcie->retained_endpoint != endpoint)
++		return -EINVAL;
++	qcom_pcie_retained_gate_config(pcie, true);
++	ret = qcom_pcie_retained_perst(pcie, true);
++	dev_info(host, "retained abort: PERST assertion readback=%d; config fenced\n", ret);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_retained_abort);
++
+ static bool qcom_pcie_fast_link_on(struct qcom_pcie *pcie)
+ {
+ 	struct device *dev = pcie->pci->dev;
+@@ -2116,6 +2494,9 @@
+ 	pcie = dev_get_drvdata(dev);
+ 	if (pcie->cfg->firmware_managed)
+ 		return 0;
++
++	if (READ_ONCE(pcie->retained_owned))
++		return -EBUSY;
+ 
+ 	/* Paired with host-only MHI sleep; ADSP never owns this controller. */
+ 	if (qcom_pcie_fast_link_on(pcie)) {
+@@ -2189,6 +2570,9 @@
+ 	pcie = dev_get_drvdata(dev);
+ 	if (pcie->cfg->firmware_managed)
+ 		return 0;
++
++	if (READ_ONCE(pcie->retained_owned))
++		return -EBUSY;
+ 
+ 	if (pcie->fast_link_on_active) {
+ 		pcie->fast_link_on_active = false;
+--- a/drivers/pci/probe.c
++++ b/drivers/pci/probe.c
+@@ -3520,6 +3520,12 @@
+ }
+ EXPORT_SYMBOL_GPL(pci_lock_rescan_remove);
+ 
++bool pci_trylock_rescan_remove(void)
++{
++	return mutex_trylock(&pci_rescan_remove_lock);
++}
++EXPORT_SYMBOL_GPL(pci_trylock_rescan_remove);
++
+ void pci_unlock_rescan_remove(void)
+ {
+ 	mutex_unlock(&pci_rescan_remove_lock);
+--- /dev/null
++++ b/include/linux/pci-qcom-retained.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_PCI_QCOM_RETAINED_H
++#define _LINUX_PCI_QCOM_RETAINED_H
++#include <linux/errno.h>
++#include <linux/kconfig.h>
++#include <linux/types.h>
++struct pci_dev;
++#if IS_REACHABLE(CONFIG_PCIE_QCOM)
++/* Caller owns system sleep, host, topology, root and endpoint locks. */
++int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted);
++int qcom_pcie_retained_abort(struct pci_dev *endpoint);
++#else
++static inline int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
++{
++	*attempted = false;
++	return -EOPNOTSUPP;
++}
++static inline int qcom_pcie_retained_abort(struct pci_dev *endpoint)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++#endif
+--- a/include/linux/pci.h
++++ b/include/linux/pci.h
+@@ -1540,6 +1540,7 @@
+ /* Functions for PCI Hotplug drivers to use */
+ unsigned int pci_rescan_bus(struct pci_bus *bus);
+ void pci_lock_rescan_remove(void);
++bool pci_trylock_rescan_remove(void);
+ void pci_unlock_rescan_remove(void);
+ 
+ /* Vital Product Data routines */
+--- a/include/linux/suspend.h
++++ b/include/linux/suspend.h
+@@ -481,6 +481,7 @@
+ extern void pm_print_active_wakeup_sources(void);
+ 
+ extern unsigned int lock_system_sleep(void);
++extern bool trylock_system_sleep(unsigned int *flags);
+ extern void unlock_system_sleep(unsigned int);
+ 
+ extern bool pm_sleep_transition_in_progress(void);
+@@ -515,6 +516,11 @@
+ static inline void pm_system_irq_wakeup(unsigned int irq_number) {}
+ 
+ static inline unsigned int lock_system_sleep(void) { return 0; }
++static inline bool trylock_system_sleep(unsigned int *flags)
++{
++	*flags = 0;
++	return true;
++}
+ static inline void unlock_system_sleep(unsigned int flags) {}
+ 
+ static inline bool pm_sleep_transition_in_progress(void) { return false; }
+--- a/kernel/power/main.c
++++ b/kernel/power/main.c
+@@ -72,6 +72,18 @@
+ 	return flags;
+ }
+ EXPORT_SYMBOL_GPL(lock_system_sleep);
++
++bool trylock_system_sleep(unsigned int *flags)
++{
++	*flags = current->flags;
++	current->flags |= PF_NOFREEZE;
++	if (mutex_trylock(&system_transition_mutex))
++		return true;
++	if (!(*flags & PF_NOFREEZE))
++		current->flags &= ~PF_NOFREEZE;
++	return false;
++}
++EXPORT_SYMBOL_GPL(trylock_system_sleep);
+ 
+ void unlock_system_sleep(unsigned int flags)
+ {

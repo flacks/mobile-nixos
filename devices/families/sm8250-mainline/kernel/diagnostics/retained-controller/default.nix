@@ -1,0 +1,38 @@
+# Explicit opt-in build helper; no production module imports this directory.
+{ kernel, lib, python3, buildPackages, expectedKernelDrv }:
+let
+  compilerFlags = builtins.filter (lib.hasPrefix "CC=") kernel.makeFlags;
+  compiler = lib.removePrefix "CC=" (builtins.head compilerFlags);
+  tests = builtins.path {
+    path = ./.;
+    name = "retained-controller-tests";
+    filter = path: type: type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
+  };
+in
+assert kernel.drvPath == expectedKernelDrv;
+assert kernel.system == "aarch64-linux";
+assert builtins.length compilerFlags == 1 && lib.hasInfix "ccache" compiler;
+kernel.overrideAttrs (old: {
+  preConfigure = ''
+    # Fail before Kbuild unless this is native ARM with the persistent cache.
+    test "$(uname -m)" = aarch64
+    test -x ${lib.escapeShellArg compiler}
+    test -d /var/cache/ccache
+    test -w /var/cache/ccache
+    stat -c 'retained build ccache: %a %U %G' /var/cache/ccache
+    ${lib.escapeShellArg compiler} --version
+    CCACHE_DIR=/var/cache/ccache ${buildPackages.ccache}/bin/ccache --show-stats
+  '' + (old.preConfigure or "");
+  postPatch = (old.postPatch or "") + ''
+    patch -p1 --fuzz=0 < ${./retained-controller.patch}
+    HOST_CC=${buildPackages.stdenv.cc}/bin/cc \
+      ${python3}/bin/python3 -B ${tests}/test.py "$PWD"
+    printf '%s\n' 'CFLAGS_probe.o += -Werror' >> drivers/pci/Makefile
+    printf '%s\n' 'CFLAGS_main.o += -Werror' >> kernel/power/Makefile
+    printf '%s\n' 'CFLAGS_pcie-qcom.o += -Werror' >> drivers/pci/controller/dwc/Makefile
+    printf '%s\n' 'CFLAGS_pci_generic.o += -Werror' >> drivers/bus/mhi/host/Makefile
+  '';
+  postConfigure = (old.postConfigure or "") + ''
+    cmp "$buildRoot/.config" ${kernel}/build.config
+  '';
+})
