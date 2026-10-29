@@ -283,3 +283,39 @@ cover each BHIE-dependent mode and preserve the advertised stale-state cases,
 then exercise wrong EE, RESET/SYSERR, stale BHI/context state, allocation and
 metadata failures, transfer/READY errors and ambiguous enable/revoke while
 requiring the original buffer and domain ownership to remain retained.
+
+
+## Optional retained cold transport witness
+
+The additional readonly `retained_transport` parameter defaults to false and
+requires `retained_diagnostic`, `retained_probe_hold` and `retained_bootstrap`.
+It exposes only the root-only `retained_transport_once` action/readback; both
+legacy action aliases are hidden and refused in this mode. Their old readback
+producer bodies remain unchanged when the new mode is disabled.
+
+After the exact signed BHI transfer succeeds, a stack-owned capability admits
+only the original task outside interrupt/softirq context, with the same endpoint,
+BAR and retained IOMMU domain. The core constructs the existing128-channel,
+six-event-ring profile, pins complete allocations, acknowledges each address,
+window and configuration field, primes only software event rings0..3, and
+observes a fresh M0 event through a private ring0 cursor. It does not dispatch
+normal handlers, update public consumers, recycle credits or activate clients.
+Packed producer accesses use aligned32-bit subwords; high halves must stay zero,
+low samples must be valid, stable and monotonic. Observation is bounded to200
+samples and the63 initial credits.
+
+Every successful or partially published operation retains its mappings until
+reboot. One uninterrupted MASTER grant is followed by the inherited revoke and
+PERST abort, including success. The version1 scalar result separates possible
+publication, acknowledged configuration, M0 request, historical event evidence,
+validity masks and current sampled state from the final quarantine. A historical
+M0 result does not mean transport clients are available: they remain unavailable.
+No production configuration selects or invokes this diagnostic. This is source
+and native-build qualification; physical device testing requires its own packet.
+
+`test.py` includes the context, core and PCI integration suites. Synthetic peers
+replace allocation/MMIO/firmware/controller leaves; real extracted context,
+transport, BHI transfer, PCI capability and transaction functions are executed.
+The inherited controller suite separately composes real keeper/grant/revoke
+functions with the BHI transfer. These tests prove host control flow, not device
+DMA ordering or a physical M0 transition.

@@ -27,7 +27,8 @@ struct mhi_pci_device {
  unsigned retained_bhi_stage,retained_bhi_ee,retained_bhi_status;int retained_result,retained_abort_result,retained_bhi_revoke_result;
 };
 static struct pci_dev endpoint;
-static bool retained_diagnostic_consumed;
+static bool retained_diagnostic_consumed,retained_transport;
+static int mhi_pci_retained_transport_run(struct mhi_pci_device *p){abort();return -EIO;}
 static unsigned retained_bhi_size=64,irqs,module_refs,controller_calls,revokes,aborts,requests,releases,hashes;
 static char retained_bhi_digest[65];
 static const char *testcase;

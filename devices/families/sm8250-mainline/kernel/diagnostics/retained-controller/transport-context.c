@@ -37,7 +37,7 @@ static void model_write_once(void *,const void *,size_t);
 #endif
 #define lockdep_assert_held(p) assert(*(p))
 /* EXACT LAYOUTS AND CONSTANTS */
-struct device { int unused; };
+struct device { int unused; void *data; };
 struct db_cfg { unsigned brstmode,pollcfg; bool db_mode; };
 struct mhi_chan {
  bool offload_ch;
@@ -65,6 +65,7 @@ struct mhi_controller {
  bool fbc_download;
  size_t rddm_size,seg_len;
  void *bhi,*bhie,*fbc_image,*rddm_image;
+ void *regs; int irq[1]; const char *fw_image;
  size_t reg_len;
  dma_addr_t iova_start,iova_stop;
 };

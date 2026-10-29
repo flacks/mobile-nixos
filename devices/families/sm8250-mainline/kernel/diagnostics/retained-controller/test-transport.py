@@ -34,6 +34,7 @@ def main():
     p.add_argument('--sanitize', action='store_true')
     p.add_argument('--context-only', action='store_true')
     p.add_argument('--core-only', action='store_true')
+    p.add_argument('--integration-only', action='store_true')
     p.add_argument('--case', action='append')
     args = p.parse_args()
     root = args.source
@@ -50,7 +51,7 @@ def main():
     layouts += '\n' + '\n'.join(macro(internal, n) for n in ['MHI_PM_DISABLE', 'MHI_PM_POR', 'NR_OF_CMD_RINGS', 'CMD_EL_PER_RING', 'PRIMARY_CMD_RING'])
     fixture = Path(__file__).with_name('transport-context.c').read_text()
     fixture = fixture.replace('/* EXACT LAYOUTS AND CONSTANTS */', layouts).replace('/* ACTUAL CONTEXT FUNCTIONS */', code)
-    if args.core_only:
+    if args.core_only or args.integration_only:
         core_path = root / 'drivers/bus/mhi/host/retained.c'
         if not core_path.is_file():
             raise SystemExit('FAIL: missing retained transport capability: mhi_retained_transport')
@@ -75,12 +76,20 @@ def main():
         prefix = fixture[:fixture.index('int main(int argc,char **argv)')]
         core_fixture = Path(__file__).with_name('transport-core.c').read_text()
         core_fixture = core_fixture.replace('/* CORE CONSTANTS AND API */', core_constants + '\n' + api).replace('/* ACTUAL TRANSPORT CORE */', transport)
+        if args.integration_only:
+            pci = (root / 'drivers/bus/mhi/host/pci_generic.c').read_text()
+            cap_start = pci.index('struct mhi_pci_retained_io {')
+            cap = pci[cap_start:pci.index('\n};', cap_start)+3]
+            names = ['mhi_pci_retained_io_check', 'mhi_pci_retained_io_read', 'mhi_pci_retained_io_write', 'mhi_pci_retained_transport_run', 'mhi_pci_retained_bhi_range', 'mhi_pci_retained_bhi_transfer', 'mhi_pci_retained_bootstrap_run', 'retained_transport_once_show', 'mhi_pci_read_reg', 'mhi_pci_write_reg']
+            adapter = Path(__file__).with_name('transport-integration.c').read_text()
+            adapter = adapter.replace('/* EXACT PCI CAPABILITY */', cap).replace('/* EXACT PCI OPERATIONS */', '\n\n'.join(function(pci, n) for n in names))
+            core_fixture = core_fixture[:core_fixture.index('int main(int argc,char **argv)')] + adapter
         fixture = '#define TRANSPORT_CORE_FIXTURE\n' + prefix + core_fixture
     compiler = shlex.split(os.environ.get('HOST_CC', 'cc'))
     # Existing core loops/packed context ABI use these normal kernel allowances.
     flags = ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-address-of-packed-member', '-Wno-sign-compare']
     if args.sanitize:
-        flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
     with tempfile.TemporaryDirectory(prefix='retained-transport-', dir=os.environ.get('NIX_BUILD_TOP')) as d:
         c, exe = Path(d) / 'context.c', Path(d) / 'context'
         c.write_text(fixture)
@@ -107,10 +116,12 @@ def main():
                       'producer-high-first', 'producer-high-middle', 'producer-high-last', 'producer-below', 'producer-outside', 'producer-unaligned-second',
                       'post-reset', 'post-syserr', 'post-EE', 'late-reset', 'late-syserr', 'late-EE',
                       *[f'epoch-read-{epoch}-{word}' for epoch in range(2,5) for word in range(3)]]
-        cases = args.case or (core_cases if args.core_only else ['success', 'no-hold', 'not-embedded', 'active-core', 'old-context', 'already-retained', 'normal-destroy', 'repeat', *['allocation-' + str(i) for i in range(1, 12)]])
+        integration_cases = ['success', 'BHI-fails', 'controller-refuses', 'controller-fails', 'restore-fails', 'core-fails', 'revoke-fails', 'abort-fails', 'replay', 'readback-busy', 'legacy-fences',
+                             *['cap-' + n for n in ['inactive', 'task', 'irq', 'softirq', 'disabled', 'no-bootstrap', 'no-mode', 'no-probe-mode', 'no-consumption', 'no-owner', 'no-provenance', 'no-pin', 'no-core-hold', 'active-core', 'generic', 'endpoint', 'drvdata', 'regs', 'length', 'null-regs', 'domain-null', 'domain-type', 'domain-mismatch', 'captured-domain', 'no-prepared', 'no-grant', 'no-submit', 'no-complete', 'no-ready', 'already-revoked', 'unaligned', 'outside', 'last-overflow', 'valid']]]
+        cases = args.case or (integration_cases if args.integration_only else core_cases if args.core_only else ['success', 'no-hold', 'not-embedded', 'active-core', 'old-context', 'already-retained', 'normal-destroy', 'repeat', *['allocation-' + str(i) for i in range(1, 12)]])
         for n in cases:
             subprocess.run([str(exe), n], check=True, timeout=10)
-        print(f'PASS: {len(cases)} retained {"core" if args.core_only else "context"} cases')
+        print(f'PASS: {len(cases)} retained {"integration" if args.integration_only else "core" if args.core_only else "context"} cases')
 
 
 if __name__ == '__main__':

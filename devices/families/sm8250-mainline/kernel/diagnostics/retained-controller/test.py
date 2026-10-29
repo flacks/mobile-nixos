@@ -31,7 +31,7 @@ def main():
         exe = Path(work) / "test"
         command = shlex.split(os.environ.get("HOST_CC", "cc")) + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter", str(c), "-o", str(exe)]
         if args.sanitize:
-            command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
         core = (args.source / "drivers/bus/mhi/host/main.c").read_text()
         init = (args.source / "drivers/bus/mhi/host/init.c").read_text()
         pm = (args.source / "drivers/bus/mhi/host/pm.c").read_text()
@@ -77,9 +77,9 @@ def main():
         fixture = fixture.replace("/* PCI REGISTRATION */", function(pci, "__pci_register_driver"))
         c.write_text(fixture)
         subprocess.run(command, check=True)
-        for case in ["embedded", "disabled", "generic", "bootstrap", "bootstrap-no-hold", "bootstrap-generic"]:
+        for case in ["embedded", "disabled", "generic", "bootstrap", "bootstrap-no-hold", "bootstrap-generic", "transport", "transport-no-hold", "transport-no-bootstrap", "transport-disabled", "transport-generic"]:
             subprocess.run([str(exe), case], check=True, timeout=10)
-        print("PASS: 6 PCI registration/attribute visibility cases")
+        print("PASS: 11 PCI registration/attribute visibility cases")
         c.write_text(Path(__file__).with_suffix(".c").read_text().replace("/* CONTROLLER CODE */", code))
         subprocess.run(command, check=True)
         cases = ["success", "wrong-id", "unexpected-master", "repeat", "perst", "init", "phy", "phy-off", "sid-readback", "root", "sid", "setup", "link", "config"]
@@ -96,7 +96,7 @@ def main():
         for case in cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print(f"PASS: {len(cases)} MHI cases")
-        code = "\n\n".join(function(mhi, name) for name in ["mhi_pci_retained_run", "mhi_pci_retained_store", "retained_diagnostic_once_store", "retained_bootstrap_once_store"])
+        code = "\n\n".join(function(mhi, name) for name in ["mhi_pci_retained_run", "mhi_pci_retained_store", "retained_diagnostic_once_store", "retained_bootstrap_once_store", "retained_transport_once_store"])
         c.write_text(Path(__file__).with_name("entry.c").read_text().replace("/* ENTRY CODE */", code))
         subprocess.run(command, check=True)
         cases = ["success", "disabled", "no-cap", "bad-command", "wrong-board", "wrong-host", "wrong-device", "removed", "extra-endpoint", "wrong-domain", "wrong-rc", "domain-null", "domain-change", "active", "no-baseline", "bad-pm", "pending-transition", "pending-worker", "worker-restarted", "repeat", "controller-refusal", "cold-controller-refusal", "controller-failure", "restore-failure", "epoch-failure", "abort-failure", "late-master"]
@@ -123,6 +123,13 @@ def main():
             bootstrap += ["--sanitize"]
         for mode in [[], ["--transfer-only"], ["--run-only"], ["--admission-only"], ["--composed-only"]]:
             subprocess.run(bootstrap + mode, check=True)
+
+
+        transport = [sys.executable, "-B", str(Path(__file__).with_name("test-transport.py")), str(args.source)]
+        if args.sanitize:
+            transport += ["--sanitize"]
+        for mode in ["--context-only", "--core-only", "--integration-only"]:
+            subprocess.run(transport + [mode], check=True)
 
 if __name__ == "__main__":
     main()

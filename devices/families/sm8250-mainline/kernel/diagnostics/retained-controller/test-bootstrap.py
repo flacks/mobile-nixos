@@ -28,19 +28,20 @@ def main():
     args = parser.parse_args()
     if args.admission_only:
         pci = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
-        code = "\n\n".join(function(pci, n) for n in ["mhi_pci_retained_run", "mhi_pci_retained_store", "retained_diagnostic_once_store", "retained_bootstrap_once_store"])
+        code = "\n\n".join(function(pci, n) for n in ["mhi_pci_retained_run", "mhi_pci_retained_store", "retained_diagnostic_once_store", "retained_bootstrap_once_store", "retained_transport_once_store"])
         fixture = Path(__file__).with_name("entry.c").read_text().replace("/* ENTRY CODE */", code)
         with tempfile.TemporaryDirectory(prefix="retained-bhi-") as work:
             c, exe = Path(work) / "test.c", Path(work) / "test"
             c.write_text(fixture)
             command = shlex.split(os.environ.get("HOST_CC", "cc")) + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter"]
             if args.sanitize:
-                command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+                command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
             subprocess.run(command + [str(c), "-o", str(exe)], check=True)
             cases = ["bootstrap-success", "bootstrap-no-flag", "bootstrap-no-hold", "bootstrap-no-provenance", "bootstrap-no-core-hold", "bootstrap-no-owner"]
+            cases += ['transport-' + n for n in ['success','no-mode','no-bootstrap','no-cap','no-provenance','no-core-hold','no-owner','legacy-bootstrap','legacy-diagnostic','bad-command','wrong-device','domain-change','active','repeat','controller-refusal','restore-failure',*["lock-"+s for s in ['serial','sleep','host','rescan','root','endpoint','mhi']]]]
             for case in cases:
                 subprocess.run([str(exe), case], check=True, timeout=10)
-            print(f"PASS: {len(cases)} retained bootstrap admission cases")
+            print(f"PASS: {len(cases)} retained bootstrap/transport admission cases")
         return
     if args.run_only:
         pci = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
@@ -51,7 +52,7 @@ def main():
             c.write_text(fixture)
             command = shlex.split(os.environ.get("HOST_CC", "cc")) + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter"]
             if args.sanitize:
-                command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+                command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
             subprocess.run(command + [str(c), "-o", str(exe)], check=True)
             cases = ["success", "unconfigured", "wrong-size", "wrong-digest", "wrong-hash", "missing-image", "controller-refusal", "controller-failure", "restore-failure", "transfer-failure", "revoke-failure", "abort-failure"]
             for case in cases:
@@ -67,7 +68,7 @@ def main():
             c.write_text(fixture)
             command = shlex.split(os.environ.get("HOST_CC", "cc")) + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter"]
             if args.sanitize:
-                command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+                command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
             subprocess.run(command + [str(c), "-o", str(exe)], check=True)
             cases = ["captured-BHI-only", "success", "short-BAR", "short-registers", "oversize-registers", "invalid-registers", "bad-BHI", "unaligned-BHI", "BHI-inside-registers", "bad-BHIE", "invalid-BHIE", "unaligned-BHIE", "absent-BHIE", "absent-BHIE-requires-fbc", "absent-BHIE-requires-rddm", "absent-BHIE-requires-segments", "overlap-BHIE", "BHIE-inside-registers", "short-BHIE-window", "wrong-EE", "pre-reset", "pre-invalid-status", "pre-syserr", "pre-ready-bit", "pre-ready-state", "pre-M0", "stale-status", "stale-doorbell", "stale-BHIE-tx-low", "stale-BHIE-tx-high", "stale-BHIE-tx-size", "stale-BHIE-tx-doorbell", "stale-BHIE-tx-status", "stale-BHIE-rx-low", "stale-BHIE-rx-high", "stale-BHIE-rx-size", "stale-BHIE-rx-doorbell", "stale-BHIE-rx-status", "stale-context", "buffer-failure", "dma-range", "metadata-ignored", "grant-failure", "transfer-timeout", "transfer-invalid", "transfer-error", "transfer-reserved", "unexpected-EE", "ready-timeout", "syserr"]
             cases += ["captured-BHI-only:" + case for case in ["wrong-EE", "pre-reset", "pre-invalid-status", "pre-syserr", "pre-ready-bit", "pre-M0", "stale-status", "stale-doorbell", "stale-context", "buffer-failure", "dma-range", "metadata-ignored", "partial-address", "grant-failure", "transfer-timeout", "transfer-invalid", "transfer-error", "transfer-reserved", "unexpected-EE", "ready-timeout", "syserr"]]
@@ -91,7 +92,7 @@ def main():
         c.write_text(fixture)
         command = shlex.split(os.environ.get("HOST_CC", "cc")) + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter"]
         if args.sanitize:
-            command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
         subprocess.run(command + [str(c), "-o", str(exe)], check=True)
         if args.composed_only:
             cases = ["success", "stale-BHIE", "dma-oom", "partial-address", "metadata-ignored", "enable-ignored", "readback-invalid", "revoke-ignored", "transfer-timeout", "ready-timeout"]
