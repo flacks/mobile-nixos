@@ -336,7 +336,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	ret = mhi_device_get_sync(mhi_cntrl->mhi_dev);
  	if (ret) {
  		dev_err(mhi_cntrl->cntrl_dev, "Failed to wakeup the device\n");
-@@ -1598,6 +1704,806 @@
+@@ -1598,6 +1704,820 @@
  	mhi_cntrl->runtime_put(mhi_cntrl);
  	mhi_device_put(mhi_cntrl->mhi_dev);
  
@@ -464,6 +464,19 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +}
 +
 +/* Dedicated synchronous MMIO while ordinary MHI callbacks remain quarantined. */
++static int mhi_pci_retained_bhi_range(struct mhi_pci_device *p,
++				    const char *guard, u32 sampled,
++				    u32 length, u32 bhi, u32 bhie)
++{
++	/* Mask bits 0/1/2 distinguish cached reads from unsampled zeroes. */
++	dev_info(p->mhi_cntrl.cntrl_dev,
++		 "[retained-bhi-layout] guard=%s bar_bytes=%llu sampled=%#x "
++		 "mhi_reglen=%#x bhi_off=%#x bhie_off=%#x\n",
++		 guard, (unsigned long long)p->mhi_cntrl.reg_len, sampled,
++		 length, bhi, bhie);
++	return -ERANGE;
++}
++
 +static int mhi_pci_retained_bhi_transfer(struct mhi_pci_device *p,
 +					 const struct firmware *firmware)
 +{
@@ -484,22 +497,22 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +
 +	p->retained_bhi_stage = 4;
 +	if (c->reg_len < CRCBAP_HIGHER + sizeof(u32))
-+		return -ERANGE;
++		return mhi_pci_retained_bhi_range(p, "bar-register-window", 0, 0, 0, 0);
 +	length = readl(c->regs + MHIREGLEN);
 +	if (length < CRCBAP_HIGHER + sizeof(u32) || length > c->reg_len)
-+		return -ERANGE;
++		return mhi_pci_retained_bhi_range(p, "mhi-register-length", 1, length, 0, 0);
 +	bhi_offset = readl(c->regs + BHIOFF);
 +	if (bhi_offset < 0x100 || bhi_offset < length || (bhi_offset & 3) ||
 +	    bhi_offset > c->reg_len - (BHI_STATUS + sizeof(u32)))
-+		return -ERANGE;
++		return mhi_pci_retained_bhi_range(p, "bhi-window", 3, length, bhi_offset, 0);
 +	if (c->reg_len < BHIE_RXVECSTATUS_OFFS + sizeof(u32))
-+		return -ERANGE;
++		return mhi_pci_retained_bhi_range(p, "bar-bhie-window", 3, length, bhi_offset, 0);
 +	bhie_offset = readl(c->regs + BHIEOFF);
 +	if (bhie_offset < 0x100 || bhie_offset < length || (bhie_offset & 3) ||
 +	    bhie_offset > c->reg_len - (BHIE_RXVECSTATUS_OFFS + sizeof(u32)) ||
 +	    (bhi_offset < bhie_offset + BHIE_RXVECSTATUS_OFFS + sizeof(u32) &&
 +	     bhie_offset < bhi_offset + BHI_STATUS + sizeof(u32)))
-+		return -ERANGE;
++		return mhi_pci_retained_bhi_range(p, "bhie-window", 7, length, bhi_offset, bhie_offset);
 +	bhi = c->regs + bhi_offset;
 +	bhie = c->regs + bhie_offset;
 +	ee = readl(bhi + BHI_EXECENV);
@@ -691,10 +704,11 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +	p->retained_result = ret;
 +	release_firmware(firmware);
 +	dev_info(c->cntrl_dev,
-+		 "[retained-bhi] stage=%u result=%d submitted=%d complete=%d ee=%#x ready=%d revoke=%d abort=%d; quarantined, buffer retained\n",
++		 "[retained-bhi] stage=%u result=%d submitted=%d complete=%d ee=%#x ready=%d revoke=%d abort=%d; quarantined, buffer_retained=%d\n",
 +		 p->retained_bhi_stage, ret, p->retained_bhi_submitted,
 +		 p->retained_bhi_complete, p->retained_bhi_ee, p->retained_ready_seen,
-+		 p->retained_bhi_revoke_result, p->retained_abort_result);
++		 p->retained_bhi_revoke_result, p->retained_abort_result,
++		 p->retained_bhi_prepared);
 +	return ret;
 +}
 +
@@ -1143,7 +1157,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	return ret;
  }
  
-@@ -1610,6 +2516,14 @@
+@@ -1610,6 +2530,14 @@
  	unsigned int dma_data_width;
  	int err;
  
@@ -1158,7 +1172,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	dev_info(&pdev->dev, "MHI PCI device found: %s\n", info->name);
  
  	/* mhi_pdev.mhi_cntrl must be zero-initialized */
-@@ -1617,6 +2531,7 @@
+@@ -1617,6 +2545,7 @@
  	if (!mhi_pdev)
  		return -ENOMEM;
  
@@ -1166,7 +1180,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	INIT_WORK(&mhi_pdev->recovery_work, mhi_pci_recovery_work);
  	mhi_pdev->info = info;
  	if (info->poll_events)
-@@ -1666,6 +2581,10 @@
+@@ -1666,6 +2595,10 @@
  		mhi_cntrl->wake_toggle = mhi_pci_wake_toggle_nop;
  	}
  
@@ -1177,7 +1191,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	err = mhi_pci_claim(mhi_cntrl, info->bar_num, DMA_BIT_MASK(dma_data_width));
  	if (err)
  		return err;
-@@ -1740,6 +2659,15 @@
+@@ -1740,6 +2673,15 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -1193,7 +1207,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	pm_runtime_forbid(&pdev->dev);
  	pci_disable_sriov(pdev);
  
-@@ -1757,7 +2685,7 @@
+@@ -1757,7 +2699,7 @@
  	if (pci_pme_capable(pdev, PCI_D3hot))
  		pm_runtime_get_noresume(&pdev->dev);
  
@@ -1202,7 +1216,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  		mhi_soc_reset(mhi_cntrl);
  
  	mhi_unregister_controller(mhi_cntrl);
-@@ -1781,6 +2709,9 @@
+@@ -1781,6 +2723,9 @@
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
@@ -1212,7 +1226,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	dev_info(&pdev->dev, "reset\n");
  
-@@ -1806,6 +2737,9 @@
+@@ -1806,6 +2751,9 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -1222,7 +1236,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* Restore initial known working PCI state */
  	pci_load_saved_state(pdev, mhi_pdev->pci_state);
-@@ -1846,6 +2780,9 @@
+@@ -1846,6 +2794,9 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -1232,7 +1246,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	dev_err(&pdev->dev, "PCI error detected, state = %u\n", state);
  	mhi_pci_poll_stop(mhi_pdev);
  
-@@ -1868,6 +2805,11 @@
+@@ -1868,6 +2819,11 @@
  
  static pci_ers_result_t mhi_pci_slot_reset(struct pci_dev *pdev)
  {
@@ -1244,7 +1258,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (pci_enable_device(pdev)) {
  		dev_err(&pdev->dev, "Cannot re-enable PCI device after reset.\n");
  		return PCI_ERS_RESULT_DISCONNECT;
-@@ -1879,6 +2821,9 @@
+@@ -1879,6 +2835,9 @@
  static void mhi_pci_io_resume(struct pci_dev *pdev)
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
@@ -1254,7 +1268,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	dev_err(&pdev->dev, "PCI slot reset done\n");
  
-@@ -1899,6 +2844,9 @@
+@@ -1899,6 +2858,9 @@
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -1264,7 +1278,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (test_and_set_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
  		return 0;
-@@ -1935,6 +2883,9 @@
+@@ -1935,6 +2897,9 @@
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -1274,7 +1288,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (!test_and_clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
  		return 0;
-@@ -2086,6 +3037,11 @@
+@@ -2086,6 +3051,11 @@
  {
  	int ret;
  
@@ -1286,7 +1300,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	pm_runtime_disable(dev);
  	if (mhi_pci_fast_link_on(to_pci_dev(dev)))
  		ret = mhi_pci_fast_suspend(dev);
-@@ -2102,6 +3058,9 @@
+@@ -2102,6 +3072,9 @@
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  	int ret;
  
@@ -1296,7 +1310,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	/* Depending the platform, device may have lost power (d3cold), we need
  	 * to resume it now to check its state and recover when necessary.
  	 */
-@@ -2118,6 +3077,9 @@
+@@ -2118,6 +3091,9 @@
  {
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
@@ -1306,7 +1320,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* We want to stop all operations, hibernation does not guarantee that
  	 * device will be in the same state as before freezing, especially if
-@@ -2138,6 +3100,9 @@
+@@ -2138,6 +3114,9 @@
  {
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
  
@@ -1316,7 +1330,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	/* Reinitialize the device */
  	queue_work(system_long_wq, &mhi_pdev->recovery_work);
  
-@@ -2164,6 +3129,7 @@
+@@ -2164,6 +3143,7 @@
  	.shutdown	= mhi_pci_shutdown,
  	.err_handler	= &mhi_pci_err_handler,
  	.driver.pm	= &mhi_pci_pm_ops,
@@ -2007,6 +2021,7 @@ diff --git a/include/linux/mhi.h b/include/linux/mhi.h
  	bool resume_wake_vote;
  	bool wake_set;
 diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained.h
+new file mode 100644
 --- /dev/null
 +++ b/include/linux/pci-qcom-retained.h
 @@ -0,0 +1,35 @@

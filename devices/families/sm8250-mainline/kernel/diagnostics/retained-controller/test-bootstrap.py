@@ -60,7 +60,7 @@ def main():
         return
     if args.transfer_only:
         pci = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
-        code = function(pci, "mhi_pci_retained_bhi_transfer")
+        code = "\n\n".join(function(pci, n) for n in ["mhi_pci_retained_bhi_range", "mhi_pci_retained_bhi_transfer"])
         fixture = Path(__file__).with_name("bootstrap.c").read_text().replace("/* BOOTSTRAP TRANSFER CODE */", code)
         with tempfile.TemporaryDirectory(prefix="retained-bhi-") as work:
             c, exe = Path(work) / "test.c", Path(work) / "test"
@@ -69,7 +69,7 @@ def main():
             if args.sanitize:
                 command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
             subprocess.run(command + [str(c), "-o", str(exe)], check=True)
-            cases = ["success", "short-BAR", "short-registers", "bad-BHI", "unaligned-BHI", "BHI-inside-registers", "bad-BHIE", "unaligned-BHIE", "absent-BHIE", "overlap-BHIE", "BHIE-inside-registers", "short-BHIE-window", "wrong-EE", "pre-reset", "pre-invalid-status", "pre-syserr", "pre-ready-bit", "pre-ready-state", "pre-M0", "stale-status", "stale-doorbell", "stale-BHIE-tx-low", "stale-BHIE-tx-high", "stale-BHIE-tx-size", "stale-BHIE-tx-doorbell", "stale-BHIE-tx-status", "stale-BHIE-rx-low", "stale-BHIE-rx-high", "stale-BHIE-rx-size", "stale-BHIE-rx-doorbell", "stale-BHIE-rx-status", "stale-context", "buffer-failure", "dma-range", "metadata-ignored", "grant-failure", "transfer-timeout", "transfer-invalid", "transfer-error", "transfer-reserved", "unexpected-EE", "ready-timeout", "syserr"]
+            cases = ["success", "short-BAR", "short-registers", "oversize-registers", "invalid-registers", "bad-BHI", "unaligned-BHI", "BHI-inside-registers", "bad-BHIE", "unaligned-BHIE", "absent-BHIE", "overlap-BHIE", "BHIE-inside-registers", "short-BHIE-window", "wrong-EE", "pre-reset", "pre-invalid-status", "pre-syserr", "pre-ready-bit", "pre-ready-state", "pre-M0", "stale-status", "stale-doorbell", "stale-BHIE-tx-low", "stale-BHIE-tx-high", "stale-BHIE-tx-size", "stale-BHIE-tx-doorbell", "stale-BHIE-tx-status", "stale-BHIE-rx-low", "stale-BHIE-rx-high", "stale-BHIE-rx-size", "stale-BHIE-rx-doorbell", "stale-BHIE-rx-status", "stale-context", "buffer-failure", "dma-range", "metadata-ignored", "grant-failure", "transfer-timeout", "transfer-invalid", "transfer-error", "transfer-reserved", "unexpected-EE", "ready-timeout", "syserr"]
             for case in cases:
                 subprocess.run([str(exe), case], check=True, timeout=10)
             print(f"PASS: {len(cases)} retained bootstrap transfer cases")
@@ -83,7 +83,7 @@ def main():
     fixture = fixture.replace("/* KEEPER STRUCT */", keeper).replace("/* CONTROLLER BOOTSTRAP CODE */", code)
     if args.composed_only:
         pci = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
-        transfer = Path(__file__).with_name("bootstrap.c").read_text().replace("/* BOOTSTRAP TRANSFER CODE */", function(pci, "mhi_pci_retained_bhi_transfer"))
+        transfer = Path(__file__).with_name("bootstrap.c").read_text().replace("/* BOOTSTRAP TRANSFER CODE */", "\n\n".join(function(pci, n) for n in ["mhi_pci_retained_bhi_range", "mhi_pci_retained_bhi_transfer"]))
         fixture = "#define BOOTSTRAP_COMPOSED\n" + fixture + transfer + Path(__file__).with_name("bootstrap-composed.c").read_text()
     with tempfile.TemporaryDirectory(prefix="retained-bhi-", dir=os.environ.get("NIX_BUILD_TOP")) as work:
         c, exe = Path(work) / "test.c", Path(work) / "test"

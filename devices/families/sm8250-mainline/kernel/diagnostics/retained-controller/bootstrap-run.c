@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdarg.h>
 typedef unsigned char u8;
 #define U32_MAX UINT32_MAX
 #define SHA256_DIGEST_SIZE 32
@@ -42,7 +43,10 @@ static void disable_irq(int irq) { irqs++; }
 static void enable_irq(int irq) { assert(irqs);irqs--; }
 static void __module_get(void *m) { module_refs++; }
 static void module_put(void *m) { assert(module_refs);module_refs--; }
-static void dev_info(struct device *d,const char *fmt,...) { }
+static unsigned terminal_logs;
+static char terminal_log[512];
+static void dev_info(struct device *d,const char *fmt,...)
+{ va_list args;assert(d==&endpoint.dev&&!terminal_logs++);va_start(args,fmt);assert(vsnprintf(terminal_log,sizeof(terminal_log),fmt,args)>0);va_end(args); }
 static int qcom_pcie_retained_diagnostic(struct pci_dev *dev,bool *attempted)
 { controller_calls++;*attempted=!is("controller-refusal");return is("controller-failure")||is("controller-refusal")?-EIO:0; }
 static int mhi_pci_retained_restore(struct mhi_pci_device *p) { return is("restore-failure")?-EIO:0; }
@@ -66,6 +70,8 @@ int main(int argc,char **argv)
  int ret=mhi_pci_retained_bootstrap_run(&p,&attempted);
  assert(p.retained_result==ret);
  bool before=is("unconfigured")||is("wrong-size")||is("wrong-digest")||is("wrong-hash")||is("missing-image");
+ if(before)assert(!terminal_logs);
+ else {unsigned actual;char *marker=strstr(terminal_log,"buffer_retained=");assert(terminal_logs==1&&marker);assert(sscanf(marker,"buffer_retained=%u",&actual)==1&&actual==(unsigned)p.retained_bhi_prepared);}
  if(before)assert(!attempted&&!controller_calls&&!irqs&&!module_refs&&!revokes&&!aborts&&!retained_diagnostic_consumed);
  else if(is("controller-refusal"))assert(!attempted&&controller_calls==1&&!irqs&&!module_refs&&!retained_diagnostic_consumed&&p.retained_owned);
  else{

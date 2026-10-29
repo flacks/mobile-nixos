@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <stdarg.h>
 typedef uint32_t u32;
 typedef uint64_t dma_addr_t;
 #define __iomem
@@ -77,6 +78,16 @@ static unsigned grants,doorbells,context_zeroes,other_writes;
 static unsigned preparations;
 #endif
 static unsigned metadata_writes,metadata_reads,bhie_reads;
+static unsigned mmio_reads,layout_logs,layout_log_reads;
+static char layout_log[512];
+static void dev_info(struct device *dev,const char *format,...)
+{
+ va_list args;assert(dev==&endpoint.dev);assert(!layout_logs++);
+ assert(strstr(format,"[retained-bhi-layout]"));
+ layout_log_reads=mmio_reads;va_start(args,format);
+ assert(vsnprintf(layout_log,sizeof(layout_log),format,args)>0);va_end(args);
+}
+
 static bool initial_status_read;
 static const u32 bhie_offsets[]={0x2c,0x30,0x34,0x3c,0x44,0x60,0x64,0x68,0x70,0x78};
 #ifndef BOOTSTRAP_COMPOSED
@@ -92,6 +103,7 @@ static bool is(const char *s) { return !strcmp(testcase,s); }
 static struct pci_dev *to_pci_dev(struct device *d) { return &endpoint; }
 static u32 readl(void *address)
 {
+ mmio_reads++;
  size_t offset=(char *)address-(char *)registers;
  assert(offset<sizeof(registers)&&!(offset&3));
  if(!doorbells&&offset==MHISTATUS)initial_status_read=true;
@@ -150,6 +162,25 @@ static int qcom_pcie_retained_bhi_dma(struct pci_dev *p,bool enable)
 #endif
 /* BOOTSTRAP TRANSFER CODE */
 #ifndef BOOTSTRAP_COMPOSED
+static void check_layout(struct mhi_pci_device *p,int ret)
+{
+ const char *guard=NULL;unsigned expected_mask=0;
+ if(is("short-BAR"))guard="bar-register-window";
+ else if(is("short-registers")||is("short-BHIE-window")||is("oversize-registers")||is("invalid-registers")){guard="mhi-register-length";expected_mask=1;}
+ else if(is("bad-BHI")||is("unaligned-BHI")||is("BHI-inside-registers")){guard="bhi-window";expected_mask=3;}
+ else if(is("bad-BHIE")||is("unaligned-BHIE")||is("absent-BHIE")||is("overlap-BHIE")||is("BHIE-inside-registers")){guard="bhie-window";expected_mask=7;}
+ if(!guard){assert(!layout_logs);return;}
+ char actual[64];unsigned mask,length,bhi,bhie;unsigned long long bar;
+ assert(layout_logs==1&&ret==-ERANGE&&p->retained_bhi_stage==4);
+ assert(sscanf(layout_log,"[retained-bhi-layout] guard=%63s bar_bytes=%llu sampled=%x mhi_reglen=%x bhi_off=%x bhie_off=%x",actual,&bar,&mask,&length,&bhi,&bhie)==6);
+ assert(!strcmp(actual,guard)&&bar==p->mhi_cntrl.reg_len&&mask==expected_mask);
+ assert(length==((mask&1)?registers[MHIREGLEN/4]:0));
+ assert(bhi==((mask&2)?registers[BHIOFF/4]:0));
+ assert(bhie==((mask&4)?registers[BHIEOFF/4]:0));
+ unsigned reads=(!!(mask&1))+(!!(mask&2))+(!!(mask&4));
+ assert(mmio_reads==reads&&layout_log_reads==reads);
+ assert(!preparations&&!grants&&!doorbells&&!context_zeroes&&!other_writes);
+}
 int main(int argc,char **argv)
 {
  static const unsigned char image[64]={1};struct firmware fw={image,sizeof(image)};
@@ -158,6 +189,8 @@ int main(int argc,char **argv)
  for(unsigned offset=CCABAP_LOWER;offset<=CRCBAP_HIGHER;offset+=4)registers[offset/4]=0x4444;
  if(is("short-BAR"))p.mhi_cntrl.reg_len=CRCBAP_HIGHER;
  if(is("short-registers"))registers[MHIREGLEN/4]=CRCBAP_HIGHER;
+ if(is("oversize-registers"))registers[MHIREGLEN/4]=sizeof(registers)+4;
+ if(is("invalid-registers"))registers[MHIREGLEN/4]=U32_MAX;
  if(is("bad-BHI"))registers[BHIOFF/4]=sizeof(registers)-BHI_STATUS;
  if(is("unaligned-BHI"))registers[BHIOFF/4]=0x401;
  if(is("BHI-inside-registers"))registers[MHIREGLEN/4]=0x500;
@@ -179,6 +212,7 @@ int main(int argc,char **argv)
  for(unsigned i=0;i<ARRAY_SIZE(bhie_offsets);i++)
   if(is(bhie_cases[i]))registers[(0x800+bhie_offsets[i])/4]=1;
  int ret=mhi_pci_retained_bhi_transfer(&p,&fw);
+ check_layout(&p,ret);
  assert((ret==0)==is("success"));
  assert(doorbells<=1&&preparations<=1&&grants<=1);
  if(!ret)assert(p.retained_bhi_complete&&p.retained_ready_seen&&doorbells==1);

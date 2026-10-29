@@ -245,3 +245,17 @@ and ambiguous enable/revoke. Mutations that grant MASTER before metadata
 readbacks or bypass initial BHIE/MHI status refusal must fail.
 These extend the prior diagnostic fixtures and still require independent exact
 source review plus a separately approved image before any phone execution.
+
+## Geometry-refusal observations
+
+The cold BHI diagnostic logs one `[retained-bhi-layout]` record at an existing
+range refusal. It identifies the guard and software BAR bytes, with cached
+MHIREGLEN/BHIOFF/BHIEOFF values. `sampled` bits0/1/2 mark which register values
+were actually read; an unmarked zero is not a hardware observation. The logger
+adds no MMIO access, context/address write, allocation or MASTER grant, and
+changes no predicate or return value. The redundant BHIE BAR guard stays intact.
+The terminal record reports actual `buffer_retained` rather than assuming an
+allocation occurred. Actual-C transfer tests check all reachable refusal labels,
+validity masks and exact read counts, including all-ones and oversized lengths;
+transaction tests check both buffer states. Hardware layout and SBL/READY remain
+unqualified until a separately approved physical test records their values.
