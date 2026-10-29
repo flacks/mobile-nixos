@@ -26,8 +26,15 @@ typedef uint64_t dma_addr_t;
 #define le32_to_cpu(v) (v)
 #define cpu_to_le64(v) (v)
 #define GFP_KERNEL 0
+#ifdef TRANSPORT_CORE_FIXTURE
+static void model_read_once(const void *,void *,size_t);
+static void model_write_once(void *,const void *,size_t);
+#define READ_ONCE(v) ({typeof(v) value;model_read_once(&(v),&value,sizeof(value));value;})
+#define WRITE_ONCE(p,v) ({typeof(p) value=(v);model_write_once(&(p),&value,sizeof(value));value;})
+#else
 #define READ_ONCE(v) (v)
 #define WRITE_ONCE(p,v) ((p)=(v))
+#endif
 #define lockdep_assert_held(p) assert(*(p))
 /* EXACT LAYOUTS AND CONSTANTS */
 struct device { int unused; };
@@ -39,8 +46,8 @@ struct mhi_chan {
  struct mhi_ring tre_ring;
 };
 struct mhi_event {
- bool offload_ev;
- unsigned intmod,irq;
+ bool offload_ev,hw_ring;
+ unsigned intmod,irq,data_type,er_index;
  struct db_cfg db_cfg;
  struct mhi_ring ring;
 };
@@ -54,13 +61,17 @@ struct mhi_controller {
  unsigned max_chan,total_ev_rings,hw_ev_rings;
  int dev_wake,pending_pkts,pm_mutex,pm_state;
  bool diagnostic_probe_hold,embedded_sbl,diagnostic_context_retained;
+ bool diagnostic_transport_attempted;
  bool fbc_download;
  size_t rddm_size,seg_len;
  void *bhi,*bhie,*fbc_image,*rddm_image;
+ size_t reg_len;
+ dma_addr_t iova_start,iova_stop;
 };
 struct allocation {void *ptr;size_t size;dma_addr_t dma;bool coherent,live;};
 static struct allocation allocations[32];
 static unsigned alloc_calls,dma_frees,heap_frees,fail_call;
+static unsigned dma_overflow_call;
 static unsigned release_order[32],release_count;
 static struct device endpoint;
 static void *allocate(size_t size,bool coherent,dma_addr_t *dma)
@@ -70,6 +81,7 @@ static void *allocate(size_t size,bool coherent,dma_addr_t *dma)
  if(fail_call==alloc_calls)return NULL;
  void *p=calloc(1,size);assert(p);
  allocations[index]=(struct allocation){p,size,0x100040ULL+index*0x20000ULL,coherent,true};
+ if(coherent && dma_overflow_call==alloc_calls)allocations[index].dma=UINT32_MAX-15;
  if(dma)*dma=allocations[index].dma;
  return p;
 }

@@ -1,3 +1,14 @@
+diff --git a/drivers/bus/mhi/host/Makefile b/drivers/bus/mhi/host/Makefile
+--- a/drivers/bus/mhi/host/Makefile
++++ b/drivers/bus/mhi/host/Makefile
+@@ -1,5 +1,6 @@
+ obj-$(CONFIG_MHI_BUS) += mhi.o
+-mhi-y := init.o main.o pm.o boot.o sfr.o
++mhi-y := init.o main.o pm.o boot.o sfr.o retained.o
++CFLAGS_retained.o += -Werror
+ # Require warning-clean MHI diagnostics in this development candidate.
+ ccflags-y += -Werror
+ mhi-$(CONFIG_MHI_BUS_DEBUG) += debugfs.o
 diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
 --- a/drivers/bus/mhi/host/init.c
 +++ b/drivers/bus/mhi/host/init.c
@@ -1411,6 +1422,465 @@ diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
  
  	dev_info(dev, "Requested to power ON\n");
  
+diff --git a/drivers/bus/mhi/host/retained.c b/drivers/bus/mhi/host/retained.c
+new file mode 100644
+--- /dev/null
++++ b/drivers/bus/mhi/host/retained.c
+@@ -0,0 +1,454 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Bounded cold-owner MHI transport diagnostic.
++ * Author: Jean Lucas <jean@4ray.co>.
++ */
++#include <linux/delay.h>
++#include <linux/dma-mapping.h>
++#include <linux/mhi.h>
++#include <linux/mhi-retained.h>
++#include <linux/module.h>
++#include "internal.h"
++
++
++static bool mhi_retained_inside(u64 offset, u64 bytes, u64 limit)
++{
++	return bytes && offset <= limit && bytes <= limit - offset;
++}
++
++static bool mhi_retained_overlap(u64 a, u64 bytes_a, u64 b, u64 bytes_b)
++{
++	return a < b + bytes_b && b < a + bytes_a;
++}
++
++static bool mhi_retained_dma_extent(struct mhi_controller *c,
++				   dma_addr_t address, size_t bytes)
++{
++	return bytes && address >= c->iova_start && address <= c->iova_stop &&
++		bytes - 1 <= c->iova_stop - address;
++}
++
++static int mhi_retained_profile(struct mhi_controller *c)
++{
++	static const size_t elements[] = { 64, 256, 64, 64, 1024, 2048 };
++	unsigned int i;
++
++	if (c->max_chan != 128 || c->total_ev_rings != 6 || c->hw_ev_rings != 2 ||
++	    !c->mhi_chan || !c->mhi_event || !c->mhi_cmd ||
++	    c->iova_start > c->iova_stop || c->iova_stop != U32_MAX ||
++	    c->fbc_download || c->rddm_size || c->seg_len ||
++	    c->bhi || c->bhie || c->fbc_image || c->rddm_image ||
++	    !c->mhi_chan[80].offload_ch)
++		return -EINVAL;
++	for (i = 0; i < ARRAY_SIZE(elements); i++) {
++		struct mhi_event *e = &c->mhi_event[i];
++
++		if (e->offload_ev || e->hw_ring != (i >= 4) ||
++		    e->ring.elements != elements[i] || e->er_index != i ||
++		    e->data_type != (i ? MHI_ER_DATA : MHI_ER_CTRL))
++			return -EINVAL;
++	}
++	return 0;
++}
++
++static int mhi_retained_geometry(struct mhi_controller *c,
++				  const struct mhi_retained_io *io,
++				  struct mhi_retained_geometry *g)
++{
++	u64 bhi_bytes = BHI_STATUS + sizeof(u32);
++	u64 bhie_bytes = BHIE_RXVECSTATUS_OFFS + sizeof(u32);
++	u64 channel_bytes = 128 * sizeof(u64);
++	u64 event_bytes = 6 * sizeof(u64);
++	int ret;
++
++	g->guard = MHI_RETAINED_G_BAR;
++	if (c->reg_len < MHIDATALIMIT_HIGHER + sizeof(u32))
++		return -ERANGE;
++	g->guard = MHI_RETAINED_G_LENGTH;
++	ret = io->read(io->opaque, MHIREGLEN, &g->length);
++	if (ret)
++		return ret;
++	g->sampled |= BIT(0);
++	if (g->length < MHIDATALIMIT_HIGHER + sizeof(u32) ||
++	    g->length > c->reg_len || (g->length & 3))
++		return -ERANGE;
++	g->guard = MHI_RETAINED_G_BHI;
++	ret = io->read(io->opaque, BHIOFF, &g->bhi);
++	if (ret)
++		return ret;
++	g->sampled |= BIT(1);
++	if (g->bhi < g->length || (g->bhi & 3) ||
++	    !mhi_retained_inside(g->bhi, bhi_bytes, c->reg_len))
++		return -ERANGE;
++	g->guard = MHI_RETAINED_G_BHIE;
++	ret = io->read(io->opaque, BHIEOFF, &g->bhie);
++	if (ret)
++		return ret;
++	g->sampled |= BIT(2);
++	if (g->bhie && (g->bhie < g->length || (g->bhie & 3) ||
++	    !mhi_retained_inside(g->bhie, bhie_bytes, c->reg_len) ||
++	    mhi_retained_overlap(g->bhi, bhi_bytes, g->bhie, bhie_bytes)))
++		return -ERANGE;
++	g->guard = MHI_RETAINED_G_CHANNEL_DB;
++	ret = io->read(io->opaque, CHDBOFF, &g->channel_db);
++	if (ret)
++		return ret;
++	g->sampled |= BIT(3);
++	if ((g->channel_db & 7) || g->channel_db < g->length ||
++	    !mhi_retained_inside(g->channel_db, channel_bytes, c->reg_len))
++		return -ERANGE;
++	g->guard = MHI_RETAINED_G_EVENT_DB;
++	ret = io->read(io->opaque, ERDBOFF, &g->event_db);
++	if (ret)
++		return ret;
++	g->sampled |= BIT(4);
++	if ((g->event_db & 7) || g->event_db < g->length ||
++	    !mhi_retained_inside(g->event_db, event_bytes, c->reg_len))
++		return -ERANGE;
++	g->guard = MHI_RETAINED_G_OVERLAP;
++	if (mhi_retained_overlap(g->channel_db, channel_bytes, g->event_db, event_bytes) ||
++	    mhi_retained_overlap(g->channel_db, channel_bytes, g->bhi, bhi_bytes) ||
++	    mhi_retained_overlap(g->event_db, event_bytes, g->bhi, bhi_bytes) ||
++	    (g->bhie && (mhi_retained_overlap(g->channel_db, channel_bytes, g->bhie, bhie_bytes) ||
++			mhi_retained_overlap(g->event_db, event_bytes, g->bhie, bhie_bytes))))
++		return -ERANGE;
++	g->guard = MHI_RETAINED_G_NONE;
++	return 0;
++}
++
++static int mhi_retained_context_extents(struct mhi_controller *c,
++				       struct mhi_retained_transport_result *r)
++{
++	struct mhi_ctxt *ctxt = c->mhi_ctxt;
++	unsigned int i;
++
++	const dma_addr_t address[] = { ctxt->chan_ctxt_addr, ctxt->er_ctxt_addr, ctxt->cmd_ctxt_addr };
++	const size_t size[] = { sizeof(*ctxt->chan_ctxt) * 128,
++				sizeof(*ctxt->er_ctxt) * 6, sizeof(*ctxt->cmd_ctxt) };
++
++	for (i = 0; i < ARRAY_SIZE(address); i++) {
++		if (!mhi_retained_dma_extent(c, address[i], size[i])) {
++			r->extent_index = i + 1;
++			return -ERANGE;
++		}
++	}
++	for (i = 0; i < 7; i++) {
++		struct mhi_ring *ring = i < 6 ? &c->mhi_event[i].ring :
++			&c->mhi_cmd[PRIMARY_CMD_RING].ring;
++
++		if (!ring->base || !ring->pre_aligned || !ring->len ||
++		    !mhi_retained_dma_extent(c, ring->dma_handle, ring->alloc_size) ||
++		    !mhi_retained_dma_extent(c, ring->iommu_base, ring->len) ||
++		    ring->iommu_base < ring->dma_handle ||
++		    ring->iommu_base - ring->dma_handle > ring->alloc_size ||
++		    ring->len > ring->alloc_size - (ring->iommu_base - ring->dma_handle) ||
++		    (ring->iommu_base & (ring->len - 1))) {
++			r->extent_index = i + 4;
++			return -ERANGE;
++		}
++	}
++	return 0;
++}
++
++static int mhi_retained_epoch(const struct mhi_retained_io *io,
++			       const struct mhi_retained_geometry *g,
++			       struct mhi_retained_transport_result *r,
++			       bool require_ready)
++{
++	u32 state;
++	int ret;
++
++	r->sampled = 0;
++	ret = io->read(io->opaque, MHICTRL, &r->ctrl);
++	if (ret)
++		return ret;
++	r->sampled |= BIT(0);
++	ret = io->read(io->opaque, MHISTATUS, &r->status);
++	if (ret)
++		return ret;
++	r->sampled |= BIT(1);
++	ret = io->read(io->opaque, g->bhi + BHI_EXECENV, &r->ee);
++	if (ret)
++		return ret;
++	r->sampled |= BIT(2);
++	if (r->ctrl == U32_MAX || r->status == U32_MAX ||
++	    r->ee != MHI_EE_SBL || (r->ctrl & MHICTRL_RESET_MASK) ||
++	    (r->status & MHISTATUS_SYSERR_MASK))
++		return -EIO;
++	state = FIELD_GET(MHISTATUS_MHISTATE_MASK, r->status);
++	if (require_ready)
++		return state == MHI_STATE_READY && (r->status & MHISTATUS_READY_MASK) ?
++			0 : -EIO;
++	return state == MHI_STATE_READY || state == MHI_STATE_M0 || state == MHI_STATE_M1 ?
++		0 : -EIO;
++}
++
++static int mhi_retained_write_ack(const struct mhi_retained_io *io, u32 offset, u32 value)
++{
++	u32 readback;
++	int ret;
++
++	ret = io->write(io->opaque, offset, value);
++	if (ret)
++		return ret;
++	ret = io->read(io->opaque, offset, &readback);
++	if (ret)
++		return ret;
++	return readback == value ? 0 : -EIO;
++}
++
++static int mhi_retained_publish(struct mhi_controller *c,
++				 const struct mhi_retained_io *io,
++				 struct mhi_retained_transport_result *r)
++{
++	struct mhi_ctxt *ctxt = c->mhi_ctxt;
++	const struct {
++		u32 offset;
++		u32 value;
++	} registers[] = {
++		{ CCABAP_HIGHER, upper_32_bits(ctxt->chan_ctxt_addr) },
++		{ CCABAP_LOWER, lower_32_bits(ctxt->chan_ctxt_addr) },
++		{ ECABAP_HIGHER, upper_32_bits(ctxt->er_ctxt_addr) },
++		{ ECABAP_LOWER, lower_32_bits(ctxt->er_ctxt_addr) },
++		{ CRCBAP_HIGHER, upper_32_bits(ctxt->cmd_ctxt_addr) },
++		{ CRCBAP_LOWER, lower_32_bits(ctxt->cmd_ctxt_addr) },
++		{ MHICTRLBASE_HIGHER, upper_32_bits(c->iova_start) },
++		{ MHICTRLBASE_LOWER, lower_32_bits(c->iova_start) },
++		{ MHIDATABASE_HIGHER, upper_32_bits(c->iova_start) },
++		{ MHIDATABASE_LOWER, lower_32_bits(c->iova_start) },
++		{ MHICTRLLIMIT_HIGHER, upper_32_bits(c->iova_stop) },
++		{ MHICTRLLIMIT_LOWER, lower_32_bits(c->iova_stop) },
++		{ MHIDATALIMIT_HIGHER, upper_32_bits(c->iova_stop) },
++		{ MHIDATALIMIT_LOWER, lower_32_bits(c->iova_stop) },
++	};
++	u32 config;
++	unsigned int i;
++	int ret;
++
++	ret = io->read(io->opaque, MHICFG, &config);
++	if (ret)
++		return ret;
++	if (config == U32_MAX)
++		return -EIO;
++	config &= ~(MHICFG_NER_MASK | MHICFG_NHWER_MASK);
++	config |= FIELD_PREP(MHICFG_NER_MASK, 6) | FIELD_PREP(MHICFG_NHWER_MASK, 2);
++	dma_wmb();
++	/* A failed first write/readback can still have exposed an address. */
++	r->contexts_published = true;
++	for (i = 0; i < ARRAY_SIZE(registers); i++) {
++		ret = mhi_retained_write_ack(io, registers[i].offset, registers[i].value);
++		if (ret)
++			return ret;
++	}
++	ret = mhi_retained_write_ack(io, MHICFG, config);
++	if (!ret)
++		r->configuration_acked = true;
++	return ret;
++}
++
++static int mhi_retained_prime(struct mhi_controller *c,
++			       const struct mhi_retained_io *io,
++			       const struct mhi_retained_geometry *g)
++{
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < 4; i++) {
++		struct mhi_ring *ring = &c->mhi_event[i].ring;
++		u64 last = ring->iommu_base + ring->len - ring->el_size;
++		u8 *wp = (u8 *)&c->mhi_ctxt->er_ctxt[i] +
++			offsetof(struct mhi_event_ctxt, wp);
++
++		ring->wp = ring->base + ring->len - ring->el_size;
++		/* Context words are only4-byte aligned, and this profile is32-bit. */
++		WRITE_ONCE(*(__le32 *)(wp + sizeof(u32)), cpu_to_le32(upper_32_bits(last)));
++		WRITE_ONCE(*(__le32 *)wp, cpu_to_le32(lower_32_bits(last)));
++		dma_wmb();
++		ret = io->write(io->opaque, g->event_db + i * sizeof(u64) + sizeof(u32), 0);
++		if (ret)
++			return ret;
++		ret = io->write(io->opaque, g->event_db + i * sizeof(u64), lower_32_bits(last));
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static int mhi_retained_producer(struct mhi_controller *c, u32 *seen, u32 *index)
++{
++	struct mhi_ring *ring = &c->mhi_event[0].ring;
++	u8 *rp = (u8 *)&c->mhi_ctxt->er_ctxt[0] + offsetof(struct mhi_event_ctxt, rp);
++	u32 high1, high2, high3, low1, low2;
++	u64 delta1, delta2;
++
++	BUILD_BUG_ON(offsetof(struct mhi_event_ctxt, rp) % sizeof(u32));
++	high1 = le32_to_cpu(READ_ONCE(*(__le32 *)(rp + sizeof(u32))));
++	low1 = le32_to_cpu(READ_ONCE(*(__le32 *)rp));
++	high2 = le32_to_cpu(READ_ONCE(*(__le32 *)(rp + sizeof(u32))));
++	low2 = le32_to_cpu(READ_ONCE(*(__le32 *)rp));
++	high3 = le32_to_cpu(READ_ONCE(*(__le32 *)(rp + sizeof(u32))));
++	if (high1 || high2 || high3)
++		return -EIO;
++	if (low1 < ring->iommu_base || low2 < ring->iommu_base)
++		return -ERANGE;
++	delta1 = low1 - ring->iommu_base;
++	delta2 = low2 - ring->iommu_base;
++	if (delta1 % sizeof(struct mhi_ring_element) ||
++	    delta2 % sizeof(struct mhi_ring_element) ||
++	    delta1 > 63 * sizeof(struct mhi_ring_element) ||
++	    delta2 > 63 * sizeof(struct mhi_ring_element))
++		return -ERANGE;
++	delta1 /= sizeof(struct mhi_ring_element);
++	delta2 /= sizeof(struct mhi_ring_element);
++	if (delta1 < *seen || delta2 < delta1)
++		return -EIO;
++	/* Keep the watermark even when a valid advancing pair is unstable. */
++	*seen = delta2;
++	if (low1 != low2)
++		return -EAGAIN;
++	*index = delta2;
++	return 0;
++}
++
++static int mhi_retained_observe(struct mhi_controller *c,
++				 const struct mhi_retained_io *io,
++				 const struct mhi_retained_geometry *g,
++				 struct mhi_retained_transport_result *r)
++{
++	u32 cursor = 0, seen = 0, producer, control;
++	int ret = -ETIMEDOUT;
++
++	/* Exclude any prefix already published before our request. */
++	while (r->polls < 200) {
++		r->polls++;
++		ret = mhi_retained_epoch(io, g, r, true);
++		if (ret)
++			return ret;
++		ret = mhi_retained_producer(c, &seen, &cursor);
++		if (ret != -EAGAIN)
++			break;
++		usleep_range(10000, 12000);
++	}
++	if (ret)
++		return ret == -EAGAIN ? -ETIMEDOUT : ret;
++	if (r->polls >= 200)
++		return -ETIMEDOUT;
++	r->pre_m0_events = cursor;
++	r->producer_index = cursor;
++	control = (r->ctrl & ~MHICTRL_MHISTATE_MASK) |
++		FIELD_PREP(MHICTRL_MHISTATE_MASK, MHI_STATE_M0);
++	r->stage = MHI_RETAINED_REQUEST;
++	r->m0_requested = true;
++	ret = io->write(io->opaque, MHICTRL, control);
++	if (ret)
++		return ret;
++	r->stage = MHI_RETAINED_OBSERVE;
++	while (r->polls < 200) {
++		r->polls++;
++		ret = mhi_retained_epoch(io, g, r, false);
++		if (ret)
++			return ret;
++		ret = mhi_retained_producer(c, &seen, &producer);
++		if (ret == -EAGAIN)
++			goto wait;
++		if (ret)
++			return ret;
++		if (producer < cursor)
++			return -EIO;
++		r->producer_index = producer;
++		dma_rmb();
++		while (cursor < producer) {
++			struct mhi_ring_element *source = c->mhi_event[0].ring.base +
++				cursor * sizeof(struct mhi_ring_element);
++			struct mhi_ring_element tre = {};
++
++			tre.dword[0] = READ_ONCE(source->dword[0]);
++			tre.dword[1] = READ_ONCE(source->dword[1]);
++			r->event_sampled = true;
++			r->event_type = MHI_TRE_GET_EV_TYPE(&tre);
++			r->event_state = MHI_TRE_GET_EV_STATE(&tre);
++			if (r->event_type == MHI_PKT_TYPE_STATE_CHANGE_EVENT) {
++				if (r->event_state == MHI_STATE_M0)
++					r->m0_event = true;
++				else if (r->event_state != MHI_STATE_M1)
++					return -EPROTO;
++			} else if (r->event_type != MHI_PKT_TYPE_EE_EVENT ||
++				   MHI_TRE_GET_EV_EXECENV(&tre) != MHI_EE_SBL) {
++				return -EPROTO;
++			}
++			cursor++;
++			r->events++;
++		}
++		ret = mhi_retained_epoch(io, g, r, false);
++		if (ret)
++			return ret;
++		if (r->m0_event) {
++			u32 state = FIELD_GET(MHISTATUS_MHISTATE_MASK, r->status);
++
++			if (state != MHI_STATE_M0 && state != MHI_STATE_M1)
++				return -EPROTO;
++			r->stage = MHI_RETAINED_M0_OBSERVED;
++			return 0;
++		}
++wait:
++		usleep_range(10000, 12000);
++	}
++	return -ETIMEDOUT;
++}
++
++int mhi_retained_transport(struct mhi_controller *c,
++			   const struct mhi_retained_io *io,
++			   struct mhi_retained_transport_result *r)
++{
++	struct mhi_retained_geometry *geometry;
++	int ret;
++
++	if (!c || !io || !io->read || !io->write || !r)
++		return -EINVAL;
++	lockdep_assert_held(&c->pm_mutex);
++	memset(r, 0, sizeof(*r));
++	geometry = &r->geometry;
++	r->stage = MHI_RETAINED_ADMISSION;
++	r->ctrl = r->status = r->ee = U32_MAX;
++	if (!READ_ONCE(c->diagnostic_probe_hold) || !c->embedded_sbl ||
++	    c->pm_state != MHI_PM_DISABLE || c->mhi_ctxt ||
++	    READ_ONCE(c->diagnostic_context_retained) ||
++	    READ_ONCE(c->diagnostic_transport_attempted)) {
++		ret = -ESHUTDOWN;
++		goto out;
++	}
++	ret = mhi_retained_profile(c);
++	if (ret)
++		goto out;
++	WRITE_ONCE(c->diagnostic_transport_attempted, true);
++	r->stage = MHI_RETAINED_CONTEXTS;
++	ret = mhi_retained_alloc_contexts(c);
++	if (ret)
++		goto out;
++	r->contexts_allocated = true;
++	r->contexts_retained = true;
++	r->stage = MHI_RETAINED_GEOMETRY;
++	ret = mhi_retained_geometry(c, io, geometry);
++	if (ret)
++		goto out;
++	ret = mhi_retained_context_extents(c, r);
++	if (ret) {
++		geometry->guard = MHI_RETAINED_G_CONTEXT;
++		goto out;
++	}
++	ret = mhi_retained_epoch(io, geometry, r, true);
++	if (ret)
++		goto out;
++	r->stage = MHI_RETAINED_PUBLICATION;
++	ret = mhi_retained_publish(c, io, r);
++	if (ret)
++		goto out;
++	r->stage = MHI_RETAINED_PRIME;
++	ret = mhi_retained_prime(c, io, geometry);
++	if (ret)
++		goto out;
++	ret = mhi_retained_observe(c, io, geometry, r);
++out:
++	r->result = ret;
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mhi_retained_transport);
 diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
 --- a/drivers/pci/controller/dwc/pcie-qcom.c
 +++ b/drivers/pci/controller/dwc/pcie-qcom.c
@@ -2055,25 +2525,111 @@ diff --git a/drivers/pci/probe.c b/drivers/pci/probe.c
  void pci_unlock_rescan_remove(void)
  {
  	mutex_unlock(&pci_rescan_remove_lock);
+diff --git a/include/linux/mhi-retained.h b/include/linux/mhi-retained.h
+new file mode 100644
+--- /dev/null
++++ b/include/linux/mhi-retained.h
+@@ -0,0 +1,79 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_MHI_RETAINED_H
++#define _LINUX_MHI_RETAINED_H
++
++#include <linux/types.h>
++
++struct mhi_controller;
++
++/* Transaction-private PCI access; never installed as normal MHI callbacks. */
++struct mhi_retained_io {
++	void *opaque;
++	int (*read)(void *opaque, u32 offset, u32 *value);
++	int (*write)(void *opaque, u32 offset, u32 value);
++};
++
++enum mhi_retained_transport_stage {
++	MHI_RETAINED_ADMISSION = 1,
++	MHI_RETAINED_CONTEXTS,
++	MHI_RETAINED_GEOMETRY,
++	MHI_RETAINED_PUBLICATION,
++	MHI_RETAINED_PRIME,
++	MHI_RETAINED_REQUEST,
++	MHI_RETAINED_OBSERVE,
++	MHI_RETAINED_M0_OBSERVED,
++};
++
++enum mhi_retained_geometry_guard {
++	MHI_RETAINED_G_NONE,
++	MHI_RETAINED_G_BAR,
++	MHI_RETAINED_G_LENGTH,
++	MHI_RETAINED_G_BHI,
++	MHI_RETAINED_G_BHIE,
++	MHI_RETAINED_G_CHANNEL_DB,
++	MHI_RETAINED_G_EVENT_DB,
++	MHI_RETAINED_G_OVERLAP,
++	MHI_RETAINED_G_CONTEXT,
++};
++
++struct mhi_retained_geometry {
++	/* Bits0..4 record successful reads, independently of guard validity. */
++	u32 sampled;
++	u32 guard;
++	u32 length;
++	u32 bhi;
++	u32 bhie;
++	u32 channel_db;
++	u32 event_db;
++};
++
++struct mhi_retained_transport_result {
++	struct mhi_retained_geometry geometry;
++	u32 extent_index; /*1..3 context tables,4..10 event/command allocations. */
++	u32 stage;
++	int result;
++	bool contexts_allocated;
++	bool contexts_retained;
++	bool contexts_published;
++	bool configuration_acked;
++	bool m0_requested;
++	bool m0_event;
++	bool event_sampled;
++	u32 polls;
++	u32 events;
++	u32 pre_m0_events;
++	u32 producer_index;
++	/* Bits0/1/2 mean successful reads of control/status/EE, even if invalid. */
++	u32 sampled;
++	u32 ctrl;
++	u32 status;
++	u32 ee;
++	u32 event_type;
++	u32 event_state;
++};
++
++int mhi_retained_transport(struct mhi_controller *controller,
++			   const struct mhi_retained_io *io,
++			   struct mhi_retained_transport_result *result);
++
++#endif
 diff --git a/include/linux/mhi.h b/include/linux/mhi.h
 --- a/include/linux/mhi.h
 +++ b/include/linux/mhi.h
-@@ -401,6 +401,8 @@
+@@ -401,6 +401,9 @@
   * @fbc_download: MHI host needs to do complete image transfer (optional)
   * @resume_wake_vote: Hold device wake while completing M3 exit (optional)
   * @wake_set: Device wakeup set flag
 + * @diagnostic_probe_hold: Immutable inert diagnostic registration; never start DMA
 + * @diagnostic_context_retained: Diagnostic context mappings retained until reboot
++ * @diagnostic_transport_attempted: Consumed cold transport operation
   * @irq_flags: irq flags passed to request_irq (optional)
   * @mru: the default MRU for the MHI device
   * @sahara_fw: Sahara firmware mapping
-@@ -489,6 +491,9 @@
+@@ -489,6 +492,10 @@
  	int index;
  	bool bounce_buf;
  	bool fbc_download;
 +	/* Immutable after registration: inert cold diagnostic controller only. */
 +	bool diagnostic_probe_hold;
 +	bool diagnostic_context_retained;
++	bool diagnostic_transport_attempted;
  	bool embedded_sbl;
  	bool resume_wake_vote;
  	bool wake_set;

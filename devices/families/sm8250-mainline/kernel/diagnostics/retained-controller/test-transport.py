@@ -33,6 +33,7 @@ def main():
     p.add_argument('source', type=Path)
     p.add_argument('--sanitize', action='store_true')
     p.add_argument('--context-only', action='store_true')
+    p.add_argument('--core-only', action='store_true')
     p.add_argument('--case', action='append')
     args = p.parse_args()
     root = args.source
@@ -46,22 +47,70 @@ def main():
     layouts += '\n' + '\n'.join(declaration(internal, n) for n in ['struct mhi_ctxt', 'struct mhi_ring', 'enum mhi_er_type'])
     layouts += '\n' + '\n'.join(macro(common, n) for n in
                                 ['CHAN_CTX_CHSTATE_MASK', 'CHAN_CTX_BRSTMODE_MASK', 'CHAN_CTX_POLLCFG_MASK', 'EV_CTX_INTMODC_MASK', 'EV_CTX_INTMODT_MASK'])
-    layouts += '\n' + '\n'.join(macro(internal, n) for n in ['MHI_PM_DISABLE', 'MHI_PM_POR', 'NR_OF_CMD_RINGS', 'CMD_EL_PER_RING'])
+    layouts += '\n' + '\n'.join(macro(internal, n) for n in ['MHI_PM_DISABLE', 'MHI_PM_POR', 'NR_OF_CMD_RINGS', 'CMD_EL_PER_RING', 'PRIMARY_CMD_RING'])
     fixture = Path(__file__).with_name('transport-context.c').read_text()
     fixture = fixture.replace('/* EXACT LAYOUTS AND CONSTANTS */', layouts).replace('/* ACTUAL CONTEXT FUNCTIONS */', code)
+    if args.core_only:
+        core_path = root / 'drivers/bus/mhi/host/retained.c'
+        if not core_path.is_file():
+            raise SystemExit('FAIL: missing retained transport capability: mhi_retained_transport')
+        transport = core_path.read_text()
+        function(transport, 'mhi_retained_transport')
+        public = (root / 'include/linux/mhi.h').read_text()
+        core_constants = '\n'.join(declaration(public, n) for n in ['enum mhi_state', 'enum mhi_ee_type', 'enum mhi_er_data_type'])
+        core_constants += '\n' + declaration(common, 'enum mhi_pkt_type')
+        lines = common.splitlines()
+        index = 0
+        while index < len(lines):
+            if lines[index].startswith('#define '):
+                selected = [lines[index]]
+                while selected[-1].endswith('\\'):
+                    index += 1
+                    selected.append(lines[index])
+                core_constants += '\n' + '\n'.join(selected)
+            index += 1
+        api = (root / 'include/linux/mhi-retained.h').read_text()
+        api = re.sub(r'(?m)^#include[^\n]*\n', '', api)
+        transport = re.sub(r'(?m)^#include[^\n]*\n', '', transport)
+        prefix = fixture[:fixture.index('int main(int argc,char **argv)')]
+        core_fixture = Path(__file__).with_name('transport-core.c').read_text()
+        core_fixture = core_fixture.replace('/* CORE CONSTANTS AND API */', core_constants + '\n' + api).replace('/* ACTUAL TRANSPORT CORE */', transport)
+        fixture = '#define TRANSPORT_CORE_FIXTURE\n' + prefix + core_fixture
     compiler = shlex.split(os.environ.get('HOST_CC', 'cc'))
     # Existing core loops/packed context ABI use these normal kernel allowances.
-    flags = ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-address-of-packed-member', '-Wno-sign-compare']
+    flags = ['-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-address-of-packed-member', '-Wno-sign-compare']
     if args.sanitize:
         flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
     with tempfile.TemporaryDirectory(prefix='retained-transport-', dir=os.environ.get('NIX_BUILD_TOP')) as d:
         c, exe = Path(d) / 'context.c', Path(d) / 'context'
         c.write_text(fixture)
         subprocess.run(compiler + flags + [str(c), '-o', str(exe)], check=True)
-        cases = args.case or ['success', 'no-hold', 'not-embedded', 'active-core', 'old-context', 'already-retained', 'normal-destroy', 'repeat', *['allocation-' + str(i) for i in range(1, 12)]]
+        core_cases = ['success', 'no-hold', 'not-embedded', 'active-core', 'old-context', 'already-retained', 'attempt-consumed',
+                      'bad-channels', 'bad-events', 'bad-hw-count', 'dma64', 'empty-window', 'missing-voice-offload',
+                      'fbc-mode', 'rddm-mode', 'segmented-mode', 'no-channel-metadata', 'no-event-metadata', 'no-command-metadata',
+                      *[kind + str(i) for kind in ['ring-elements-', 'ring-offload-', 'ring-hw-', 'ring-index-', 'ring-type-'] for i in range(6)],
+                      *['allocation-' + str(i) for i in range(1, 12)], *['overflow-' + str(i) for i in range(2, 12)],
+                      'short-BAR', 'short-MHIREGLEN', 'unaligned-MHIREGLEN', 'oversize-MHIREGLEN', 'invalid-MHIREGLEN',
+                      'BHI-inside-registers', 'BHI-unaligned', 'BHI-outside', 'BHI-last', 'BHIE-valid', 'BHIE-last',
+                      'BHIE-inside-registers', 'BHIE-unaligned', 'BHIE-outside', 'BHIE-overlap',
+                      'channel-db-inside-registers', 'channel-db-overlap-BHI', 'channel-db-unaligned', 'channel-db-outside', 'channel-db-last',
+                      'event-db-inside-registers', 'event-db-overlap-BHI', 'event-db-overlap-channel', 'event-db-unaligned', 'event-db-outside', 'event-db-last',
+                      'wrong-EE', 'pre-reset', 'pre-syserr', 'pre-M0', 'pre-no-ready', 'pre-invalid-control', 'pre-invalid-status',
+                      'producer-unaligned-first', 'producer-backward-pair', 'producer-backward-sample',
+                      *['early-read-error-' + str(i) for i in range(1, 10)],
+                      *[kind + str(i) for kind in ['config-write-error-', 'config-bad-ack-', 'config-read-error-'] for i in range(1, 16)],
+                      *['config-ignore-' + str(i) for i in [2, 4, 6, 12, 14, 15]],
+                      *['doorbell-error-' + str(i) for i in range(1, 9)], 'request-error',
+                      'current-M1', 'delayed-event', 'producer-backward-post', 'M0-then-M1', 'last-credit', 'last-poll', 'fresh-after-prefix', 'producer-advancing',
+                      'wrong-event', 'wrong-state', 'wrong-event-EE', 'M0-then-syserr-event', 'current-READY',
+                      'status-only', 'stale-event', 'ignored-request', 'no-M0-event', 'baseline-budget',
+                      'producer-high-first', 'producer-high-middle', 'producer-high-last', 'producer-below', 'producer-outside', 'producer-unaligned-second',
+                      'post-reset', 'post-syserr', 'post-EE', 'late-reset', 'late-syserr', 'late-EE',
+                      *[f'epoch-read-{epoch}-{word}' for epoch in range(2,5) for word in range(3)]]
+        cases = args.case or (core_cases if args.core_only else ['success', 'no-hold', 'not-embedded', 'active-core', 'old-context', 'already-retained', 'normal-destroy', 'repeat', *['allocation-' + str(i) for i in range(1, 12)]])
         for n in cases:
             subprocess.run([str(exe), n], check=True, timeout=10)
-        print(f'PASS: {len(cases)} retained context cases')
+        print(f'PASS: {len(cases)} retained {"core" if args.core_only else "context"} cases')
 
 
 if __name__ == '__main__':
