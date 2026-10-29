@@ -59,7 +59,7 @@ def main():
         probe += "\n\n".join(function(mhi, n) for n in probe_names if re.search(r"(?m)^static .*\b" + n + r"\(", mhi))
         c.write_text(Path(__file__).with_name("cold-probe.c").read_text().replace("/* PROBE CODE */", probe))
         subprocess.run(command, check=True)
-        cases = ["cold", "cold-remove", "cold-consumed-remove", "normal", "disabled", "consumed", "generic", "board", "subsystem", "vf", "wrong-rc", "wrong-host", "removed", "extra-endpoint", "domain-null", "domain-type", "domain-change", "serial", "sleep", "host-lock", "rescan", "root-lock", "inactive-host", "inactive-root", "transition-endpoint", "pm-error", "wrapper", "enable", "map", "mask", "vectors", "irq-array", "save", "store", "registration", "not-offline", "master", "all-ones", "command-read", "late-master", "claim-master", "claim-all-ones", "claim-command-read", "late-all-ones", "late-command-read"]
+        cases = ["transport", "transport-no-bootstrap", "transport-no-diagnostic", "transport-no-hold", "cold", "cold-remove", "cold-consumed-remove", "normal", "disabled", "consumed", "generic", "board", "subsystem", "vf", "wrong-rc", "wrong-host", "removed", "extra-endpoint", "domain-null", "domain-type", "domain-change", "serial", "sleep", "host-lock", "rescan", "root-lock", "inactive-host", "inactive-root", "transition-endpoint", "pm-error", "wrapper", "enable", "map", "mask", "vectors", "irq-array", "save", "store", "registration", "not-offline", "master", "all-ones", "command-read", "late-master", "claim-master", "claim-all-ones", "claim-command-read", "late-all-ones", "late-command-read"]
         for case in cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print(f"PASS: {len(cases)} cold probe/normal/failure cases")

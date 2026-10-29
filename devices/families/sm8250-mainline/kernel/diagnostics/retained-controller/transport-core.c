@@ -362,6 +362,10 @@ int main(int argc,char **argv)
    assert(alloc_calls==fail_call);
   }
  }
+ if(!strncmp(scenario,"epoch-read-",11)){
+  unsigned e=0,word=0;assert(sscanf(scenario,"epoch-read-%u-%u",&e,&word)==2);
+  assert(result.sampled==BIT(word)-1);
+ }
  if(want==-ETIMEDOUT)assert(result.polls==200 && hardware.sleeps==199 && !result.m0_event);
  if(!strcmp(scenario,"wrong-event"))assert(result.event_sampled && result.events==0);
  if(c.mhi_ctxt && expect_allocation){

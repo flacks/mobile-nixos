@@ -177,6 +177,10 @@ static const char *pci_power_name(int state){return "state";}
 /* PROBE CODE */
 int main(int argc,char **argv){
  struct pci_device_id id={.driver_data=(uintptr_t)&mhi_embedded_sdx55_info};assert(argc==2);tc=argv[1];
+ if(!strncmp(tc,"transport",9))retained_transport=true;
+ if(is("transport"))retained_bootstrap=true;
+ if(is("transport-no-diagnostic")){retained_bootstrap=true;retained_diagnostic=false;}
+ if(is("transport-no-hold")){retained_bootstrap=true;retained_probe_hold=false;}
  if(is("normal"))retained_probe_hold=false;
  if(is("disabled"))retained_diagnostic=false;
  if(is("consumed"))retained_diagnostic_consumed=true;
@@ -206,7 +210,7 @@ int main(int argc,char **argv){
  if(expected_stage){char expected[160];snprintf(expected,sizeof(expected),"[retained-cold-probe] stage=%s result=%d\n",expected_stage,ret);assert(probe_logs==1);assert(!strcmp(probe_log,expected));}
  if(is("cold")||is("normal")||is("cold-remove")||is("cold-consumed-remove"))assert(!probe_logs);
  assert(probe_logs<=1);
- bool removing=is("cold-remove")||is("cold-consumed-remove");bool ok=is("cold")||is("normal")||removing;assert((ret==0)==ok);assert(!locks);
+ bool removing=is("cold-remove")||is("cold-consumed-remove");bool ok=is("cold")||is("transport")||is("normal")||removing;assert((ret==0)==ok);assert(!locks);
  if(is("normal")){assert(prepares==1&&starts==1&&master_writes==1&&timers==1&&polls==1);return 0;}
  assert(!prepares&&!starts&&!master_writes&&!timers&&!polls&&!wrapper.status);
  if(ok){assert(wrapper.probe_held&&wrapper.retained_owned&&wrapper.mhi_cntrl.diagnostic_probe_hold);assert(module_refs==1&&irq_depth==4);assert(wrapper.cold_pm_held==3);for(unsigned i=0;i<3;i++){struct device *d=i==0?&host:i==1?&root.dev:&ep.dev;assert(d->refs==1&&d->power.usage==1);}}

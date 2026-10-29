@@ -48,6 +48,7 @@ static int sysfs_emit(char *out,const char *fmt,...)
 {va_list args;va_start(args,fmt);int n=vsnprintf(out,4096,fmt,args);va_end(args);assert(n>0&&n<4096);return n;}
 static void dev_info(struct device *d,const char *fmt,...){terminal_logs++;assert(d==&endpoint);}
 static void disable_irq(int irq){irq_depth++;}
+static void enable_irq(int irq){assert(is("controller-refuses")&&irq_depth);irq_depth--;}
 static void __module_get(void *m){module_refs++;}
 static void module_put(void *m){assert(module_refs);module_refs--;}
 /* The inherited fixture's ordinary enable_irq hook deliberately fails if used
@@ -153,7 +154,7 @@ int main(int argc,char **argv)
  struct mhi_pci_device p={.info=&mhi_embedded_sdx55_info,.retained_owned=true,.probe_held=true,.cold_pin=true,
   .retained_transport_domain=&domain,.retained_bhi_revoke_result=-ENODATA,
   .mhi_cntrl={.cntrl_dev=&endpoint,.mhi_chan=channels,.mhi_event=events,.mhi_cmd=commands,.max_chan=128,.total_ev_rings=6,.hw_ev_rings=2,.pm_mutex=1,.pm_state=MHI_PM_DISABLE,.diagnostic_probe_hold=true,.embedded_sbl=true,.regs=hardware.regs,.reg_len=4096,.iova_stop=U32_MAX}};
- active_owner=&p;endpoint.data=&p;hardware.c=&p.mhi_cntrl;hardware.result=&p.retained_transport_result;hardware.scenario="success";
+ active_owner=&p;endpoint.data=&p;hardware.c=&p.mhi_cntrl;hardware.result=&p.retained_transport_result;hardware.scenario=is("current-M1")?"current-M1":"success";
  hardware.regs[MHIREGLEN/4]=0x100;hardware.regs[BHIOFF/4]=0x100;hardware.regs[CHDBOFF/4]=0x400;hardware.regs[ERDBOFF/4]=0x800;hardware.regs[MHICFG/4]=0x55;
  if(!strncmp(testcase,"cap-",4)){check_capability(&p,testcase+4);goto finish;}
  if(is("legacy-fences")){
@@ -165,7 +166,7 @@ int main(int argc,char **argv)
  if(is("core-fails"))hardware.bad_ack=2;
  bool attempted=false;int ret=mhi_pci_retained_bootstrap_run(&p,&attempted);
  bool before=is("controller-refuses")||is("controller-fails")||is("restore-fails");
- if(is("controller-refuses")){assert(!attempted&&!retained_diagnostic_consumed&&!grant_calls&&!revoke_calls&&!abort_calls);goto finish;}
+ if(is("controller-refuses")){assert(!attempted&&!retained_diagnostic_consumed&&!grant_calls&&!revoke_calls&&!abort_calls&&!irq_depth&&!module_refs);goto finish;}
  assert(attempted&&retained_diagnostic_consumed&&controller_calls==1&&irq_depth==1&&module_refs==1);
  if(!is("controller-fails"))assert(abort_calls==1);
  if(!before)assert(grant_calls==1&&revoke_calls==1&&bhi_calls==1);
@@ -174,7 +175,7 @@ int main(int argc,char **argv)
   assert(p.retained_transport_result.contexts_retained&&p.mhi_cntrl.diagnostic_context_retained&&live_count()==11);
   assert(p.retained_transport_result.m0_event==!is("core-fails"));
  }
- assert((ret==0)==(is("success")||is("replay")||is("readback-busy")));
+ assert((ret==0)==(is("success")||is("current-M1")||is("replay")||is("readback-busy")));
  if(is("replay")){
   unsigned reads=hardware_reads,writes=hardware_writes;
   assert(mhi_pci_retained_transport_run(&p)==-ESHUTDOWN);
@@ -184,6 +185,8 @@ int main(int argc,char **argv)
  if(is("readback-busy")){retained_diagnostic_lock=1;assert(retained_transport_once_show(&endpoint,NULL,text)==-EBUSY);retained_diagnostic_lock=0;}
  assert(retained_transport_once_show(&endpoint,NULL,text)>0&&hardware_reads==before_read);
  assert(strstr(text,"version=1 mode=transport ")&&strstr(text,"clients_available=0 terminal_quarantine=1"));
+ if(is("current-M1"))assert(strstr(text,"m0_event=1")&&strstr(text,"status=0x301"));
+ if(is("revoke-fails"))assert(strstr(text,"revoke=-5")&&strstr(text,"m0_event=1"));
  char expected[32];snprintf(expected,sizeof(expected),"m0_event=%u",p.retained_transport_result.m0_event);assert(strstr(text,expected));
  assert(!dma_frees&&!heap_frees);
 finish:

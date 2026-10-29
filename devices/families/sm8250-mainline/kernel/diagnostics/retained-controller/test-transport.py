@@ -83,6 +83,7 @@ def main():
             names = ['mhi_pci_retained_io_check', 'mhi_pci_retained_io_read', 'mhi_pci_retained_io_write', 'mhi_pci_retained_transport_run', 'mhi_pci_retained_bhi_range', 'mhi_pci_retained_bhi_transfer', 'mhi_pci_retained_bootstrap_run', 'retained_transport_once_show', 'mhi_pci_read_reg', 'mhi_pci_write_reg']
             adapter = Path(__file__).with_name('transport-integration.c').read_text()
             adapter = adapter.replace('/* EXACT PCI CAPABILITY */', cap).replace('/* EXACT PCI OPERATIONS */', '\n\n'.join(function(pci, n) for n in names))
+            core_fixture = core_fixture.replace("static void enable_irq(int irq){(void)irq;hardware.forbidden++;}", "static void enable_irq(int irq);")
             core_fixture = core_fixture[:core_fixture.index('int main(int argc,char **argv)')] + adapter
         fixture = '#define TRANSPORT_CORE_FIXTURE\n' + prefix + core_fixture
     compiler = shlex.split(os.environ.get('HOST_CC', 'cc'))
@@ -116,7 +117,7 @@ def main():
                       'producer-high-first', 'producer-high-middle', 'producer-high-last', 'producer-below', 'producer-outside', 'producer-unaligned-second',
                       'post-reset', 'post-syserr', 'post-EE', 'late-reset', 'late-syserr', 'late-EE',
                       *[f'epoch-read-{epoch}-{word}' for epoch in range(2,5) for word in range(3)]]
-        integration_cases = ['success', 'BHI-fails', 'controller-refuses', 'controller-fails', 'restore-fails', 'core-fails', 'revoke-fails', 'abort-fails', 'replay', 'readback-busy', 'legacy-fences',
+        integration_cases = ['success', 'current-M1', 'BHI-fails', 'controller-refuses', 'controller-fails', 'restore-fails', 'core-fails', 'revoke-fails', 'abort-fails', 'replay', 'readback-busy', 'legacy-fences',
                              *['cap-' + n for n in ['inactive', 'task', 'irq', 'softirq', 'disabled', 'no-bootstrap', 'no-mode', 'no-probe-mode', 'no-consumption', 'no-owner', 'no-provenance', 'no-pin', 'no-core-hold', 'active-core', 'generic', 'endpoint', 'drvdata', 'regs', 'length', 'null-regs', 'domain-null', 'domain-type', 'domain-mismatch', 'captured-domain', 'no-prepared', 'no-grant', 'no-submit', 'no-complete', 'no-ready', 'already-revoked', 'unaligned', 'outside', 'last-overflow', 'valid']]]
         cases = args.case or (integration_cases if args.integration_only else core_cases if args.core_only else ['success', 'no-hold', 'not-embedded', 'active-core', 'old-context', 'already-retained', 'normal-destroy', 'repeat', *['allocation-' + str(i) for i in range(1, 12)]])
         for n in cases:
