@@ -11,13 +11,23 @@ int main(int argc,char **argv)
   .retained_core_on=true,.retained_phy_on=true,.retained_endpoint=&endpoint,
   .retained_root=&root,.retained_domain=&domain,.retained_endpoint_ops=&ops};
  registers[MHIREGLEN/4]=0x100;registers[BHIOFF/4]=0x400;registers[BHIEOFF/4]=0x800;
+ if(captured_geometry()){p.mhi_cntrl.reg_len=4096;bhi_base=0x100;registers[BHIOFF/4]=bhi_base;registers[BHIEOFF/4]=0;}
+ active_bar_len=p.mhi_cntrl.reg_len;
  for(unsigned offset=CCABAP_LOWER;offset<=CRCBAP_HIGHER;offset+=4)registers[offset/4]=0x4444;
  if(is("stale-BHIE"))registers[(0x800+BHIE_RXVECADDR_LOW_OFFS)/4]=0x33000000;
+ if(is("absent-BHIE-requires-fbc")){registers[BHIEOFF/4]=0;p.mhi_cntrl.fbc_download=true;}
+ if(is("absent-BHIE-requires-rddm")){registers[BHIEOFF/4]=0;p.mhi_cntrl.rddm_size=64;}
+ if(is("absent-BHIE-requires-segments")){registers[BHIEOFF/4]=0;p.mhi_cntrl.seg_len=64;}
+ if(is("wrong-EE"))registers[(bhi_base+BHI_EXECENV)/4]=2;
+ if(is("pre-reset"))registers[MHICTRL/4]=MHICTRL_RESET_MASK;
+ if(is("pre-syserr"))registers[MHISTATUS/4]=MHISTATUS_SYSERR_MASK;
+ if(is("stale-doorbell"))registers[(bhi_base+BHI_IMGTXDB)/4]=1;
  int ret=mhi_pci_retained_bhi_transfer(&p,&fw);
- bool transfer_ok=is("success")||is("revoke-ignored");
+ bool transfer_ok=is("success")||is("captured-BHI-only")||is("revoke-ignored");
  assert((ret==0)==transfer_ok);
- if(is("stale-BHIE")){
-  assert(!allocations&&!private_writes&&!pcie.retained_bhi&&domain_users==1);
+ if(is("stale-BHIE")||is("wrong-EE")||is("pre-reset")||is("pre-syserr")||is("stale-doorbell")||
+    is("absent-BHIE-requires-fbc")||is("absent-BHIE-requires-rddm")||is("absent-BHIE-requires-segments")){
+  assert(!allocations&&!private_writes&&!pcie.retained_bhi&&domain_users==1&&!context_zeroes&&!other_writes);
   goto done;
  }
  if(is("dma-oom")){

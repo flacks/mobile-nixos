@@ -69,7 +69,8 @@ def main():
             if args.sanitize:
                 command += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
             subprocess.run(command + [str(c), "-o", str(exe)], check=True)
-            cases = ["success", "short-BAR", "short-registers", "oversize-registers", "invalid-registers", "bad-BHI", "unaligned-BHI", "BHI-inside-registers", "bad-BHIE", "unaligned-BHIE", "absent-BHIE", "overlap-BHIE", "BHIE-inside-registers", "short-BHIE-window", "wrong-EE", "pre-reset", "pre-invalid-status", "pre-syserr", "pre-ready-bit", "pre-ready-state", "pre-M0", "stale-status", "stale-doorbell", "stale-BHIE-tx-low", "stale-BHIE-tx-high", "stale-BHIE-tx-size", "stale-BHIE-tx-doorbell", "stale-BHIE-tx-status", "stale-BHIE-rx-low", "stale-BHIE-rx-high", "stale-BHIE-rx-size", "stale-BHIE-rx-doorbell", "stale-BHIE-rx-status", "stale-context", "buffer-failure", "dma-range", "metadata-ignored", "grant-failure", "transfer-timeout", "transfer-invalid", "transfer-error", "transfer-reserved", "unexpected-EE", "ready-timeout", "syserr"]
+            cases = ["captured-BHI-only", "success", "short-BAR", "short-registers", "oversize-registers", "invalid-registers", "bad-BHI", "unaligned-BHI", "BHI-inside-registers", "bad-BHIE", "invalid-BHIE", "unaligned-BHIE", "absent-BHIE", "absent-BHIE-requires-fbc", "absent-BHIE-requires-rddm", "absent-BHIE-requires-segments", "overlap-BHIE", "BHIE-inside-registers", "short-BHIE-window", "wrong-EE", "pre-reset", "pre-invalid-status", "pre-syserr", "pre-ready-bit", "pre-ready-state", "pre-M0", "stale-status", "stale-doorbell", "stale-BHIE-tx-low", "stale-BHIE-tx-high", "stale-BHIE-tx-size", "stale-BHIE-tx-doorbell", "stale-BHIE-tx-status", "stale-BHIE-rx-low", "stale-BHIE-rx-high", "stale-BHIE-rx-size", "stale-BHIE-rx-doorbell", "stale-BHIE-rx-status", "stale-context", "buffer-failure", "dma-range", "metadata-ignored", "grant-failure", "transfer-timeout", "transfer-invalid", "transfer-error", "transfer-reserved", "unexpected-EE", "ready-timeout", "syserr"]
+            cases += ["captured-BHI-only:" + case for case in ["wrong-EE", "pre-reset", "pre-invalid-status", "pre-syserr", "pre-ready-bit", "pre-M0", "stale-status", "stale-doorbell", "stale-context", "buffer-failure", "dma-range", "metadata-ignored", "partial-address", "grant-failure", "transfer-timeout", "transfer-invalid", "transfer-error", "transfer-reserved", "unexpected-EE", "ready-timeout", "syserr"]]
             for case in cases:
                 subprocess.run([str(exe), case], check=True, timeout=10)
             print(f"PASS: {len(cases)} retained bootstrap transfer cases")
@@ -94,6 +95,8 @@ def main():
         subprocess.run(command + [str(c), "-o", str(exe)], check=True)
         if args.composed_only:
             cases = ["success", "stale-BHIE", "dma-oom", "partial-address", "metadata-ignored", "enable-ignored", "readback-invalid", "revoke-ignored", "transfer-timeout", "ready-timeout"]
+            cases += ["captured-BHI-only", "absent-BHIE-requires-fbc", "absent-BHIE-requires-rddm", "absent-BHIE-requires-segments"]
+            cases += ["captured-BHI-only:" + case for case in ["wrong-EE", "pre-reset", "pre-syserr", "stale-doorbell", "dma-oom", "partial-address", "metadata-ignored", "enable-ignored", "readback-invalid", "revoke-ignored", "transfer-timeout", "ready-timeout"]]
         else:
             cases = ["success", "unowned", "invalid-cycle", "removed", "foreign-domain", "empty-image", "keeper-oom", "group-failure", "domain-use-failure", "dma-oom", "prepare-repeat", "enable-ignored", "readback-invalid", "map-failure", "revoke-ignored"]
         for case in cases:

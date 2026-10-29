@@ -200,10 +200,10 @@ Image verification precedes the controller effect; missing or mismatched images
 do not consume the hardware attempt. The feature is not enabled by a Nix module.
 
 After the retained controller cycle, the helper validates the full context-base
-register extent through 0x70, BHI_STATUS and BHIE_RXVECSTATUS, including aligned,
-bounded, non-overlapping register banks. It requires PBL with clear RESET, no
-invalid/SYSERR/premature READY state, and pristine BHI/BHIE transfer state. Every
-BHIE TX/RX address, size, doorbell and status must be zero; unexplained prior DMA
+register extent through 0x70, BHI_STATUS and every advertised BHIE_RXVECSTATUS,
+including aligned, bounded, non-overlapping register banks. It requires PBL with
+clear RESET, no invalid/SYSERR/premature READY state, and pristine transfer state.
+Every advertised BHIE TX/RX address, size, doorbell and status must be zero; unexplained prior DMA
 state is refused rather than cleared. It clears/readbacks old context addresses
 and reads back every BHI image/interrupt metadata write before MASTER. It never
 issues an unconditional MHI reset. The built-in QCOM controller then owns a
@@ -259,3 +259,27 @@ allocation occurred. Actual-C transfer tests check all reachable refusal labels,
 validity masks and exact read counts, including all-ones and oversized lengths;
 transaction tests check both buffer states. Hardware layout and SBL/READY remain
 unqualified until a separately approved physical test records their values.
+
+## BHI-only PBL without an advertised BHIE bank
+
+A captured cold IN2017 layout reports a 4096-byte BAR, MHIREGLEN 0x100,
+BHIOFF 0x100 and BHIEOFF zero. Normal core startup uses BHIE only for full-boot,
+RDDM or segmented firmware modes; the embedded BHI/Sahara profile enables none.
+The retained transfer accepts a zero BHIE offset only when all three mode fields
+are clear. It keeps a null local BHIE pointer and never aliases offset zero to
+the MHI register block. A mode requiring BHIE still refuses zero. Nonzero banks
+retain all alignment, bounds, overlap and ten stale-DMA register checks.
+
+This does not generalize zero offset into a claim of hardware quiescence. The
+existing exact-device/cold-first-owner/controller/domain gates and PBL, control,
+status and doorbell checks still apply before allocation. The context clearing,
+metadata readbacks, controller-owned retained buffer, one-shot MASTER grant and
+bounded transfer/quarantine path are unchanged. The public sysfs schema is also
+unchanged. A separately reviewed native build and hardware packet are required.
+
+The actual-C regression exercises the captured geometry in transfer and composed
+controller models. An unadvertised-bank access is an assertion failure. Tests
+cover each BHIE-dependent mode and preserve the advertised stale-state cases,
+then exercise wrong EE, RESET/SYSERR, stale BHI/context state, allocation and
+metadata failures, transfer/READY errors and ambiguous enable/revoke while
+requiring the original buffer and domain ownership to remain retained.

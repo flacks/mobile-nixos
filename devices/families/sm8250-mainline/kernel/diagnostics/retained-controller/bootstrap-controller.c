@@ -51,7 +51,11 @@ static unsigned domain_users=1,group_refs,device_refs,allocations,frees,private_
 static u16 command=PCI_COMMAND_MEMORY;
 static bool fenced;
 static const char *testcase;
-static bool is(const char *s) { return !strcmp(s,testcase); }
+static bool is(const char *s)
+{
+ const char *suffix=strchr(testcase,':');
+ return !strcmp(testcase,s)||(suffix&&!strcmp(suffix+1,s));
+}
 static struct pci_host_bridge *pci_find_host_bridge(struct pci_bus *b) { return &bridge; }
 static struct pci_dev *pci_upstream_bridge(struct pci_dev *p) { return &root; }
 static void device_lock_assert(struct device *d) { assert(d); }
