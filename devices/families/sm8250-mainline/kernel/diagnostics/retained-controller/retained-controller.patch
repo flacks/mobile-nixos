@@ -1,5 +1,4 @@
 diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
-index 3b1ec28056439e980017ef02b5dc7c6b7d0c56c9..636f3b8988856ed74f8f20506ece83c58719cee1 100644
 --- a/drivers/bus/mhi/host/init.c
 +++ b/drivers/bus/mhi/host/init.c
 @@ -151,13 +151,29 @@
@@ -33,7 +32,42 @@ index 3b1ec28056439e980017ef02b5dc7c6b7d0c56c9..636f3b8988856ed74f8f20506ece83c5
  
  /* MHI protocol requires the transfer ring to be aligned with ring length */
  static int mhi_alloc_aligned_ring(struct mhi_controller *mhi_cntrl,
-@@ -1023,14 +1039,15 @@
+@@ -261,6 +277,10 @@
+ 	struct mhi_event *mhi_event;
+ 	struct mhi_ring *ring;
+ 
++	/* A diagnostic may already have published these addresses. */
++	if (READ_ONCE(mhi_cntrl->diagnostic_context_retained))
++		return;
++
+ 	/* Same quiescence requirement as freeing the command/event rings. */
+ 	mhi_sfr_free(mhi_cntrl);
+ 
+@@ -466,6 +486,23 @@
+ error_alloc_chan_ctxt:
+ 	kfree(mhi_ctxt);
+ 
++	return ret;
++}
++
++int mhi_retained_alloc_contexts(struct mhi_controller *mhi_cntrl)
++{
++	int ret;
++
++	lockdep_assert_held(&mhi_cntrl->pm_mutex);
++	if (!READ_ONCE(mhi_cntrl->diagnostic_probe_hold) ||
++	    !mhi_cntrl->embedded_sbl || mhi_cntrl->pm_state != MHI_PM_DISABLE ||
++	    mhi_cntrl->mhi_ctxt ||
++	    READ_ONCE(mhi_cntrl->diagnostic_context_retained))
++		return -ESHUTDOWN;
++	ret = mhi_init_dev_ctxt(mhi_cntrl);
++	/* Retain complete construction before a caller can publish any address. */
++	if (!ret)
++		WRITE_ONCE(mhi_cntrl->diagnostic_context_retained, true);
+ 	return ret;
+ }
+ 
+@@ -1023,14 +1060,15 @@
  	dev_set_name(&mhi_dev->dev, "mhi%d", mhi_cntrl->index);
  	mhi_dev->name = dev_name(&mhi_dev->dev);
  
@@ -52,7 +86,7 @@ index 3b1ec28056439e980017ef02b5dc7c6b7d0c56c9..636f3b8988856ed74f8f20506ece83c5
  		ret = sysfs_create_file(&mhi_dev->dev.kobj, &dev_attr_trigger_edl.attr);
  		if (ret)
  			goto err_release_dev;
-@@ -1038,7 +1055,8 @@
+@@ -1038,7 +1076,8 @@
  
  	mhi_cntrl->mhi_dev = mhi_dev;
  
@@ -62,7 +96,7 @@ index 3b1ec28056439e980017ef02b5dc7c6b7d0c56c9..636f3b8988856ed74f8f20506ece83c5
  
  	return 0;
  
-@@ -1069,7 +1087,7 @@
+@@ -1069,7 +1108,7 @@
  	mhi_deinit_free_irq(mhi_cntrl);
  	mhi_destroy_debugfs(mhi_cntrl);
  
@@ -71,7 +105,7 @@ index 3b1ec28056439e980017ef02b5dc7c6b7d0c56c9..636f3b8988856ed74f8f20506ece83c5
  		sysfs_remove_file(&mhi_dev->dev.kobj, &dev_attr_trigger_edl.attr);
  
  	destroy_workqueue(mhi_cntrl->hiprio_wq);
-@@ -1110,9 +1128,13 @@
+@@ -1110,9 +1149,13 @@
  
  int mhi_prepare_for_power_up(struct mhi_controller *mhi_cntrl)
  {
@@ -86,8 +120,19 @@ index 3b1ec28056439e980017ef02b5dc7c6b7d0c56c9..636f3b8988856ed74f8f20506ece83c5
  
  	mutex_lock(&mhi_cntrl->pm_mutex);
  
+diff --git a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
+--- a/drivers/bus/mhi/host/internal.h
++++ b/drivers/bus/mhi/host/internal.h
+@@ -426,6 +426,8 @@
+ void mhi_ev_task(unsigned long data);
+ int mhi_process_data_event_ring(struct mhi_controller *mhi_cntrl,
+ 				struct mhi_event *mhi_event, u32 event_quota);
++int mhi_retained_alloc_contexts(struct mhi_controller *mhi_cntrl);
++
+ int mhi_process_ctrl_ev_ring(struct mhi_controller *mhi_cntrl,
+ 			     struct mhi_event *mhi_event, u32 event_quota);
+ void mhi_uevent_notify(struct mhi_controller *mhi_cntrl, enum mhi_ee_type ee);
 diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
-index 394a9a1e489348206293cc55a5042010cf146e6a..2ff80ac7e46ea2335abb92d9c676ea0ae036bfec 100644
 --- a/drivers/bus/mhi/host/main.c
 +++ b/drivers/bus/mhi/host/main.c
 @@ -456,6 +456,9 @@
@@ -128,7 +173,6 @@ index 394a9a1e489348206293cc55a5042010cf146e6a..2ff80ac7e46ea2335abb92d9c676ea0a
  	if (mhi_fast_resume_pending(mhi_cntrl))
  		return IRQ_HANDLED;
 diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_generic.c
-index 53ee30fb4dd4e2eb4b4ff523ffccc1e1a06db730..9e537c7d3a1ba703d9ef8b8ed4c05a5428f616cb 100644
 --- a/drivers/bus/mhi/host/pci_generic.c
 +++ b/drivers/bus/mhi/host/pci_generic.c
 @@ -8,7 +8,17 @@
@@ -1350,7 +1394,6 @@ index 53ee30fb4dd4e2eb4b4ff523ffccc1e1a06db730..9e537c7d3a1ba703d9ef8b8ed4c05a54
  };
  module_pci_driver(mhi_pci_driver);
 diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
-index 2907b07398d601d8eebbff80691882355e2d7eef..7b071d078abf5001c8fb14e2bce7b890f0ca1ce1 100644
 --- a/drivers/bus/mhi/host/pm.c
 +++ b/drivers/bus/mhi/host/pm.c
 @@ -1538,9 +1538,13 @@
@@ -1369,7 +1412,6 @@ index 2907b07398d601d8eebbff80691882355e2d7eef..7b071d078abf5001c8fb14e2bce7b890
  	dev_info(dev, "Requested to power ON\n");
  
 diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
-index 66c795173153da93ed093c530ff4801d4e327e8c..1912e2b88728b99f163834c60ba19f551e669d65 100644
 --- a/drivers/pci/controller/dwc/pcie-qcom.c
 +++ b/drivers/pci/controller/dwc/pcie-qcom.c
 @@ -20,8 +20,12 @@
@@ -1998,7 +2040,6 @@ index 66c795173153da93ed093c530ff4801d4e327e8c..1912e2b88728b99f163834c60ba19f55
  	if (pcie->fast_link_on_active) {
  		pcie->fast_link_on_active = false;
 diff --git a/drivers/pci/probe.c b/drivers/pci/probe.c
-index b63cd0c310bc0fba9a2676d77e8bb42264439aab..c5f80572eb38d29c7309cc3b7fb4f07d73b88274 100644
 --- a/drivers/pci/probe.c
 +++ b/drivers/pci/probe.c
 @@ -3520,6 +3520,12 @@
@@ -2015,29 +2056,29 @@ index b63cd0c310bc0fba9a2676d77e8bb42264439aab..c5f80572eb38d29c7309cc3b7fb4f07d
  {
  	mutex_unlock(&pci_rescan_remove_lock);
 diff --git a/include/linux/mhi.h b/include/linux/mhi.h
-index d00570087a3f310745cf636c980044335a1b05aa..8234058a8afef8408eabb5f60b0bc4b02848bd40 100644
 --- a/include/linux/mhi.h
 +++ b/include/linux/mhi.h
-@@ -401,6 +401,7 @@
+@@ -401,6 +401,8 @@
   * @fbc_download: MHI host needs to do complete image transfer (optional)
   * @resume_wake_vote: Hold device wake while completing M3 exit (optional)
   * @wake_set: Device wakeup set flag
 + * @diagnostic_probe_hold: Immutable inert diagnostic registration; never start DMA
++ * @diagnostic_context_retained: Diagnostic context mappings retained until reboot
   * @irq_flags: irq flags passed to request_irq (optional)
   * @mru: the default MRU for the MHI device
   * @sahara_fw: Sahara firmware mapping
-@@ -489,6 +490,8 @@
+@@ -489,6 +491,9 @@
  	int index;
  	bool bounce_buf;
  	bool fbc_download;
 +	/* Immutable after registration: inert cold diagnostic controller only. */
 +	bool diagnostic_probe_hold;
++	bool diagnostic_context_retained;
  	bool embedded_sbl;
  	bool resume_wake_vote;
  	bool wake_set;
 diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained.h
 new file mode 100644
-index 0000000000000000000000000000000000000000..f32c697c43fd2cea4a6b05418dc9bf9e9f016c25 100644
 --- /dev/null
 +++ b/include/linux/pci-qcom-retained.h
 @@ -0,0 +1,35 @@
@@ -2077,7 +2118,6 @@ index 0000000000000000000000000000000000000000..f32c697c43fd2cea4a6b05418dc9bf9e
 +#endif
 +#endif
 diff --git a/include/linux/pci.h b/include/linux/pci.h
-index 2c4454583c115b016e011a847d678a0f5cda0699..dd17fc620becf27d58858807b4e066d3be73182d 100644
 --- a/include/linux/pci.h
 +++ b/include/linux/pci.h
 @@ -1540,6 +1540,7 @@
@@ -2089,7 +2129,6 @@ index 2c4454583c115b016e011a847d678a0f5cda0699..dd17fc620becf27d58858807b4e066d3
  
  /* Vital Product Data routines */
 diff --git a/include/linux/suspend.h b/include/linux/suspend.h
-index b02876f1ae38acbb59fa04359f0feb603deb12d4..f6f8fe0e9de6d8d82fc427c7a7335fa5d0633fe5 100644
 --- a/include/linux/suspend.h
 +++ b/include/linux/suspend.h
 @@ -481,6 +481,7 @@
@@ -2113,7 +2152,6 @@ index b02876f1ae38acbb59fa04359f0feb603deb12d4..f6f8fe0e9de6d8d82fc427c7a7335fa5
  
  static inline bool pm_sleep_transition_in_progress(void) { return false; }
 diff --git a/kernel/power/main.c b/kernel/power/main.c
-index 5429e9f19b655a379cacfd4aeeada098342ef35b..7c99eb802a428fe062c24ce087c0ff42be2d0530 100644
 --- a/kernel/power/main.c
 +++ b/kernel/power/main.c
 @@ -72,6 +72,18 @@
