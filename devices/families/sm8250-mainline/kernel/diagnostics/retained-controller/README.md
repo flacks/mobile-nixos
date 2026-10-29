@@ -319,3 +319,21 @@ transport, BHI transfer, PCI capability and transaction functions are executed.
 The inherited controller suite separately composes real keeper/grant/revoke
 functions with the BHI transfer. These tests prove host control flow, not device
 DMA ordering or a physical M0 transition.
+
+
+The M0 witness requires a stable post-request producer equal to its pre-request
+cursor before accepting later publication. An event arriving in the request gap,
+an unstable confirmation, or even a legitimate immediate event is conservatively
+refused with `-EAGAIN`; there is no retry/regrant. `post_request_quiet` records the
+accepted confirmation. It shares the200-sample budget and surrounding epoch
+checks. Later publication is observed after the host request; this does not
+timestamp when firmware internally generated its payload. Device payload-before-
+producer ordering and coherent DMA remain physical protocol assumptions.
+
+`--chain-only` additionally executes the real QCOM keeper/owner/grant/revoke/abort
+bodies in the same process as the real PCI/BHI/core transaction, with shared
+synthetic MMIO/allocation leaves. It checks both retained ownership sets and all
+device/group/default-domain references on ambiguous grant, post-publication
+failure, ignored revoke, invalid revoke readback, and abort failure. The separate
+boundary fixtures remain useful fault matrices; the combined fixture is the
+additional acceptance gate for their composition.

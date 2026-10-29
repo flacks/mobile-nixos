@@ -128,7 +128,7 @@ def main():
         transport = [sys.executable, "-B", str(Path(__file__).with_name("test-transport.py")), str(args.source)]
         if args.sanitize:
             transport += ["--sanitize"]
-        for mode in ["--context-only", "--core-only", "--integration-only"]:
+        for mode in ["--context-only", "--core-only", "--integration-only", "--chain-only"]:
             subprocess.run(transport + [mode], check=True)
 
 if __name__ == "__main__":

@@ -22,7 +22,7 @@ struct peer {
  unsigned write_barriers,read_barriers,forbidden;
  unsigned config_write_mask,config_ack_mask;
  unsigned write_error,bad_ack,read_error,ignore_write,doorbell_error,early_read_error;
- bool request_error;
+ bool request_error,emit_pending;
  unsigned epoch_reads;
 };
 static struct peer hardware;
@@ -34,6 +34,22 @@ static void peer_event(unsigned type,unsigned state)
  struct mhi_ring_element *t=r->base+index*16;
  t->dword[0]=cpu_to_le32(state<<24);t->dword[1]=cpu_to_le32(type<<16);
  h->c->mhi_ctxt->er_ctxt[0].rp=cpu_to_le64(r->iommu_base+(index+1)*16);
+}
+static void peer_publish_requested(struct peer *h)
+{
+  const char *n=h->scenario;
+  unsigned type=MHI_PKT_TYPE_STATE_CHANGE_EVENT,state=MHI_STATE_M0,count=1;
+  if(!strcmp(n,"wrong-event"))type=MHI_PKT_TYPE_TX_EVENT;
+  if(!strcmp(n,"wrong-state"))state=MHI_STATE_M2;
+  if(!strcmp(n,"wrong-event-EE")){type=MHI_PKT_TYPE_EE_EVENT;state=MHI_EE_AMSS;}
+  if(!strcmp(n,"no-M0-event")||!strcmp(n,"producer-backward-post")||!strcmp(n,"delayed-event"))state=MHI_STATE_M1;
+  if(!strcmp(n,"last-credit"))count=63;
+  if(strcmp(n,"status-only") && strcmp(n,"stale-event") && strcmp(n,"last-poll") && strcmp(n,"ignored-request") && strcmp(n,"pre-request-gap")){
+   for(unsigned i=0;i<count;i++)peer_event(i+1<count?MHI_PKT_TYPE_EE_EVENT:type,i+1<count?MHI_EE_SBL:state);
+  }
+  if(!strcmp(n,"M0-then-syserr-event"))peer_event(MHI_PKT_TYPE_STATE_CHANGE_EVENT,MHI_STATE_SYS_ERR);
+  if(!strcmp(n,"M0-then-M1"))peer_event(MHI_PKT_TYPE_STATE_CHANGE_EVENT,MHI_STATE_M1);
+  h->emit_pending=false;
 }
 static uintptr_t member_address(const void *context,size_t member)
 {return (uintptr_t)context+member;}
@@ -52,6 +68,14 @@ static void model_read_once(const void *address,void *out,size_t size)
   }
  }
  memcpy(out,address,size);
+ if(c && c->mhi_ctxt && c->mhi_ctxt->er_ctxt && hardware.m0_requests && hardware.emit_pending &&
+    hardware.producer_reads%5==0 && (uintptr_t)address==member_address(&c->mhi_ctxt->er_ctxt[0],offsetof(struct mhi_event_ctxt,rp))+4)
+  peer_publish_requested(&hardware);
+
+ if(c && c->mhi_ctxt && c->mhi_ctxt->er_ctxt && !hardware.m0_requests && hardware.producer_reads==5 &&
+    (uintptr_t)address==member_address(&c->mhi_ctxt->er_ctxt[0],offsetof(struct mhi_event_ctxt,rp))+4 &&
+    !strcmp(hardware.scenario,"pre-request-gap"))peer_event(MHI_PKT_TYPE_STATE_CHANGE_EVENT,MHI_STATE_M0);
+
  if(c && c->mhi_ctxt && c->mhi_ctxt->er_ctxt && size==4){
   uintptr_t rp=member_address(&c->mhi_ctxt->er_ctxt[0],offsetof(struct mhi_event_ctxt,rp));
   const char *n=hardware.scenario;unsigned k=hardware.producer_reads;
@@ -59,6 +83,7 @@ static void model_read_once(const void *address,void *out,size_t size)
   if((uintptr_t)address==rp+4){
    if((!strcmp(n,"producer-high-first") && k==1)||(!strcmp(n,"producer-high-middle") && k==3)||(!strcmp(n,"producer-high-last") && k==5)){v=1;override=true;}
   }else if((uintptr_t)address==rp){
+   if(!strcmp(n,"post-request-unstable") && hardware.m0_requests && k==9){v=base+16;override=true;}
    if(!strcmp(n,"producer-below")){v=base-16;override=true;}
    if(!strcmp(n,"producer-outside")){v=base+1024;override=true;}
    if(!strcmp(n,"producer-unaligned-second") && k==4){v=base+1;override=true;}
@@ -99,7 +124,7 @@ static void dma_rmb(void)
 static void usleep_range(unsigned low,unsigned high)
 {
  assert(low==10000 && high==12000);hardware.sleeps++;assert(hardware.sleeps<=200);
- if(!strcmp(hardware.scenario,"producer-backward-post"))hardware.c->mhi_ctxt->er_ctxt[0].rp=cpu_to_le64(hardware.c->mhi_event[0].ring.iommu_base);
+ if(!strcmp(hardware.scenario,"producer-backward-post") && hardware.payload_reads)hardware.c->mhi_ctxt->er_ctxt[0].rp=cpu_to_le64(hardware.c->mhi_event[0].ring.iommu_base);
  if(!strcmp(hardware.scenario,"delayed-event") && hardware.sleeps==1)peer_event(MHI_PKT_TYPE_STATE_CHANGE_EVENT,MHI_STATE_M0);
  if(!strcmp(hardware.scenario,"last-poll") && hardware.sleeps==198)
   peer_event(MHI_PKT_TYPE_STATE_CHANGE_EVENT,MHI_STATE_M0);
@@ -194,17 +219,8 @@ static int peer_write(void *opaque,u32 off,u32 value)
   assert(h->result->m0_requested && !h->m0_requests);
   configuration_acknowledged(h);h->m0_requests++;
   const char *n=h->scenario;
-  unsigned type=MHI_PKT_TYPE_STATE_CHANGE_EVENT,state=MHI_STATE_M0,count=1;
-  if(!strcmp(n,"wrong-event"))type=MHI_PKT_TYPE_TX_EVENT;
-  if(!strcmp(n,"wrong-state"))state=MHI_STATE_M2;
-  if(!strcmp(n,"wrong-event-EE")){type=MHI_PKT_TYPE_EE_EVENT;state=MHI_EE_AMSS;}
-  if(!strcmp(n,"no-M0-event")||!strcmp(n,"producer-backward-post")||!strcmp(n,"delayed-event"))state=MHI_STATE_M1;
-  if(!strcmp(n,"last-credit"))count=63;
-  if(strcmp(n,"status-only") && strcmp(n,"stale-event") && strcmp(n,"last-poll") && strcmp(n,"ignored-request")){
-   for(unsigned i=0;i<count;i++)peer_event(i+1<count?MHI_PKT_TYPE_EE_EVENT:type,i+1<count?MHI_EE_SBL:state);
-  }
-  if(!strcmp(n,"M0-then-syserr-event"))peer_event(MHI_PKT_TYPE_STATE_CHANGE_EVENT,MHI_STATE_SYS_ERR);
-  if(!strcmp(n,"M0-then-M1"))peer_event(MHI_PKT_TYPE_STATE_CHANGE_EVENT,MHI_STATE_M1);
+  if(!strcmp(n,"immediate-M0"))peer_publish_requested(h);
+  else h->emit_pending=true;
   unsigned raw=!strcmp(n,"current-M1")?MHI_STATE_M1:MHI_STATE_M0;
   if(!strcmp(n,"current-READY")||!strcmp(n,"ignored-request"))raw=MHI_STATE_READY;
   h->regs[MHISTATUS/4]=FIELD_PREP(MHISTATUS_MHISTATE_MASK,raw)|MHISTATUS_READY_MASK;
@@ -241,11 +257,12 @@ int main(int argc,char **argv)
  hardware.regs[MHICTRL/4]=FIELD_PREP(MHICTRL_MHISTATE_MASK,MHI_STATE_READY);
  hardware.regs[MHISTATUS/4]=FIELD_PREP(MHISTATUS_MHISTATE_MASK,MHI_STATE_READY)|MHISTATUS_READY_MASK;
  int want=0;
- unsigned expected_events=1,expected_polls=2,expected_prefix=0;
+ unsigned expected_events=1,expected_polls=3,expected_prefix=0;
  bool expect_allocation=true,expect_attempt=true,expect_publication=false,expect_ack=false,expect_request=false;
  struct mhi_ctxt old_context={0};
  u32 initial_ee=MHI_EE_SBL;
  if(!strcmp(scenario,"success")){}
+ else if(!strcmp(scenario,"pre-request-gap")||!strcmp(scenario,"immediate-M0")||!strcmp(scenario,"post-request-unstable")){want=-EAGAIN;expect_publication=expect_ack=expect_request=true;}
  else if(!strcmp(scenario,"current-M1")){}
  else if(!strcmp(scenario,"delayed-event")){expected_events=2;expected_polls=3;}
  else if(!strcmp(scenario,"producer-backward-post")){want=-EIO;expect_publication=expect_ack=expect_request=true;}
@@ -253,7 +270,7 @@ int main(int argc,char **argv)
  else if(!strcmp(scenario,"last-credit"))expected_events=63;
  else if(!strcmp(scenario,"last-poll"))expected_polls=200;
  else if(!strcmp(scenario,"fresh-after-prefix"))expected_prefix=1;
- else if(!strcmp(scenario,"producer-advancing")){expected_prefix=1;expected_polls=3;}
+ else if(!strcmp(scenario,"producer-advancing")){expected_prefix=1;expected_polls=4;}
  else if(!strcmp(scenario,"wrong-event")||!strcmp(scenario,"wrong-state")||!strcmp(scenario,"wrong-event-EE")||!strcmp(scenario,"M0-then-syserr-event")||!strcmp(scenario,"current-READY")){want=-EPROTO;expect_publication=expect_ack=expect_request=true;}
  else if(!strcmp(scenario,"status-only")||!strcmp(scenario,"stale-event")||!strcmp(scenario,"ignored-request")||!strcmp(scenario,"no-M0-event")){want=-ETIMEDOUT;expect_publication=expect_ack=expect_request=true;}
  else if(!strcmp(scenario,"baseline-budget")){want=-EIO;expect_publication=expect_ack=true;}
@@ -346,7 +363,7 @@ int main(int argc,char **argv)
  assert(c.diagnostic_transport_attempted==expect_attempt);
  if(!want){
   assert(result.contexts_allocated && result.contexts_retained);
-  assert(result.contexts_published && result.configuration_acked && result.m0_requested && result.m0_event);
+  assert(result.contexts_published && result.configuration_acked && result.m0_requested && result.post_request_quiet && result.m0_event);
   assert(result.events==expected_events && result.polls==expected_polls && result.pre_m0_events==expected_prefix);
   assert(hardware.payload_reads==2*expected_events && hardware.producer_reads>=10);
   assert(hardware.m0_requests==1 && hardware.db_high_mask==15 && hardware.db_low_mask==15);
@@ -366,6 +383,7 @@ int main(int argc,char **argv)
   unsigned e=0,word=0;assert(sscanf(scenario,"epoch-read-%u-%u",&e,&word)==2);
   assert(result.sampled==BIT(word)-1);
  }
+ if(want==-EAGAIN)assert(!result.post_request_quiet&&!result.m0_event&&result.polls==2);
  if(want==-ETIMEDOUT)assert(result.polls==200 && hardware.sleeps==199 && !result.m0_event);
  if(!strcmp(scenario,"wrong-event"))assert(result.event_sampled && result.events==0);
  if(c.mhi_ctxt && expect_allocation){

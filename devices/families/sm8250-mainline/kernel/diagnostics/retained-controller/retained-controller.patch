@@ -1105,12 +1105,12 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +
 +	if (!mutex_trylock(&retained_diagnostic_lock))
 +		return -EBUSY;
-+	ret = sysfs_emit(buf, "version=1 mode=transport owned=%u attempt_consumed=%u result=%d stage=%u core_result=%d bhi_complete=%u buffer_retained=%u contexts_allocated=%u contexts_retained=%u contexts_published=%u configuration_acked=%u m0_requested=%u m0_event=%u event_sampled=%u sampled=%#x ctrl=%#x status=%#x ee=%#x event_type=%#x event_state=%#x polls=%u events=%u pre_m0_events=%u producer_index=%u geometry_guard=%u geometry_sampled=%#x mhi_reglen=%#x bhi_off=%#x bhie_off=%#x channel_db=%#x event_db=%#x extent_index=%u revoke=%d abort=%d clients_available=0 terminal_quarantine=%u\n",
++	ret = sysfs_emit(buf, "version=1 mode=transport owned=%u attempt_consumed=%u result=%d stage=%u core_result=%d bhi_complete=%u buffer_retained=%u contexts_allocated=%u contexts_retained=%u contexts_published=%u configuration_acked=%u m0_requested=%u post_request_quiet=%u m0_event=%u event_sampled=%u sampled=%#x ctrl=%#x status=%#x ee=%#x event_type=%#x event_state=%#x polls=%u events=%u pre_m0_events=%u producer_index=%u geometry_guard=%u geometry_sampled=%#x mhi_reglen=%#x bhi_off=%#x bhie_off=%#x channel_db=%#x event_db=%#x extent_index=%u revoke=%d abort=%d clients_available=0 terminal_quarantine=%u\n",
 +		p->retained_owned, READ_ONCE(retained_diagnostic_consumed),
 +		p->retained_result, r->stage, r->result,
 +		p->retained_bhi_complete, p->retained_bhi_prepared,
 +		r->contexts_allocated, r->contexts_retained, r->contexts_published,
-+		r->configuration_acked, r->m0_requested, r->m0_event, r->event_sampled,
++		r->configuration_acked, r->m0_requested, r->post_request_quiet, r->m0_event, r->event_sampled,
 +		r->sampled, r->ctrl, r->status, r->ee, r->event_type, r->event_state,
 +		r->polls, r->events, r->pre_m0_events, r->producer_index,
 +		g->guard, g->sampled, g->length, g->bhi, g->bhie,
@@ -1571,7 +1571,7 @@ diff --git a/drivers/bus/mhi/host/retained.c b/drivers/bus/mhi/host/retained.c
 new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/retained.c
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,468 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Bounded cold-owner MHI transport diagnostic.
 + * Author: Jean Lucas <jean@4ray.co>.
@@ -1922,6 +1922,11 @@ new file mode 100644
 +		if (ret)
 +			return ret;
 +		ret = mhi_retained_producer(c, &seen, &producer);
++		/* A changed first post-request sample cannot date the event relative
++		 * to our MMIO request. Refuse even a legitimate immediate event.
++		 */
++		if (!r->post_request_quiet && ret == -EAGAIN)
++			return -EAGAIN;
 +		if (ret == -EAGAIN)
 +			goto wait;
 +		if (ret)
@@ -1929,6 +1934,15 @@ new file mode 100644
 +		if (producer < cursor)
 +			return -EIO;
 +		r->producer_index = producer;
++		if (!r->post_request_quiet) {
++			if (producer != cursor)
++				return -EAGAIN;
++			ret = mhi_retained_epoch(io, g, r, false);
++			if (ret)
++				return ret;
++			r->post_request_quiet = true;
++			goto wait;
++		}
 +		dma_rmb();
 +		while (cursor < producer) {
 +			struct mhi_ring_element *source = c->mhi_event[0].ring.base +
@@ -2674,7 +2688,7 @@ diff --git a/include/linux/mhi-retained.h b/include/linux/mhi-retained.h
 new file mode 100644
 --- /dev/null
 +++ b/include/linux/mhi-retained.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,80 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef _LINUX_MHI_RETAINED_H
 +#define _LINUX_MHI_RETAINED_H
@@ -2734,6 +2748,7 @@ new file mode 100644
 +	bool contexts_published;
 +	bool configuration_acked;
 +	bool m0_requested;
++	bool post_request_quiet;
 +	bool m0_event;
 +	bool event_sampled;
 +	u32 polls;

@@ -23,6 +23,7 @@ def main():
     pci = "drivers/bus/mhi/host/pci_generic.c"
     # Every variant compiles, executes and must fail a runtime assertion.
     mutations = [
+        ("missing-quiet-confirmation", core, "if (!r->post_request_quiet) {", "if (false) {", "--core-only", "pre-request-gap"),
         ("early-m0", core, "\tr->stage = MHI_RETAINED_PUBLICATION;", "\tr->m0_requested = true;\n\tio->write(io->opaque, MHICTRL, 0x200);\n\tr->stage = MHI_RETAINED_PUBLICATION;", "--core-only", "success"),
         ("missing-address-half", core, "ret = mhi_retained_write_ack(io, registers[i].offset, registers[i].value);", "if (i == 1) continue;\n\t\tret = mhi_retained_write_ack(io, registers[i].offset, registers[i].value);", "--core-only", "success"),
         ("missing-readback", core, "ret = io->read(io->opaque, offset, &readback);", "readback = value; ret = 0;", "--core-only", "success"),
