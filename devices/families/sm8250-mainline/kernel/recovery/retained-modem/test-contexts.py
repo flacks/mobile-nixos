@@ -46,7 +46,7 @@ def main():
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     cases = ['legacy', 'public-owner-only', 'before-fence', 'buffer-fence-only',
              'irqs-active', 'unjoined-readers', 'wrong-domain', 'stale-generation',
-             'qualified', 'duplicate']
+              'qualified', 'duplicate', 'bhi-refuses']
     for case in cases:
         subprocess.run([str(binary), case], env=env, check=True, timeout=10)
     print(f'PASS: {len(cases)} actual-C shared-context retirement cases')

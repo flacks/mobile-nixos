@@ -20,6 +20,289 @@ diff --git a/drivers/bus/mhi/host/Makefile b/drivers/bus/mhi/host/Makefile
  CFLAGS_retained.o += -Werror
  # Require warning-clean MHI diagnostics in this development candidate.
  ccflags-y += -Werror
+diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
+--- a/drivers/bus/mhi/host/boot.c
++++ b/drivers/bus/mhi/host/boot.c
+@@ -255,38 +255,104 @@
+ 	return (!ret) ? -ETIMEDOUT : 0;
+ }
+ 
++static int mhi_recovery_bhi_check(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!r)
++		return 0;
++	spin_lock_irqsave(&r->lock, flags);
++	if (r->blocked)
++		ret = -ESHUTDOWN;
++	else if (r->bhi.image && r->bhi.generation != r->context_generation)
++		ret = -ESTALE;
++	else if (r->bhi.image)
++		ret = r->bhi.acknowledged ? -EALREADY : -EBUSY;
++	spin_unlock_irqrestore(&r->lock, flags);
++	return ret;
++}
++
++static int mhi_recovery_bhi_publish(struct mhi_controller *mhi_cntrl,
++				  const struct mhi_buf *buf)
++{
++	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!r)
++		return 0;
++	spin_lock_irqsave(&r->lock, flags);
++	if (r->blocked)
++		ret = -ESHUTDOWN;
++	else if (!r->bhi.image || r->bhi.generation != r->context_generation)
++		ret = -ESTALE;
++	else if (!r->bhi.inflight || r->bhi.published ||
++		 r->bhi.image->entries != 1 || r->bhi.image->bhi_vec ||
++		 buf != r->bhi.image->mhi_buf || !buf->buf ||
++		 !buf->len || buf->len != r->bhi.bytes ||
++		 buf->len > MHI_RECOVERY_BHI_MAX_SIZE)
++		ret = -EPERM;
++	else {
++		lockdep_assert_held(&r->retire_lock);
++		/* Before any possibly visible address write, including partial ones. */
++		r->bhi.published = true;
++	}
++	spin_unlock_irqrestore(&r->lock, flags);
++	return ret;
++}
++
+ static int mhi_fw_load_bhi(struct mhi_controller *mhi_cntrl,
+ 			    const struct mhi_buf *mhi_buf)
+ {
+ 	struct device *dev = &mhi_cntrl->mhi_dev->dev;
+ 	rwlock_t *pm_lock = &mhi_cntrl->pm_lock;
+ 	void __iomem *base = mhi_cntrl->bhi;
+-	u32 tx_status, session_id;
+-	int ret;
++	u32 tx_status = 0, session_id, value;
++	int ret, read_result = 0;
+ 
+ 	read_lock_bh(pm_lock);
+ 	if (!MHI_REG_ACCESS_VALID(mhi_cntrl->pm_state)) {
+ 		read_unlock_bh(pm_lock);
+ 		goto invalid_pm_state;
+ 	}
++	ret = mhi_recovery_bhi_publish(mhi_cntrl, mhi_buf);
++	if (ret) {
++		read_unlock_bh(pm_lock);
++		return ret;
++	}
+ 
+ 	session_id = MHI_RANDOM_U32_NONZERO(BHI_TXDB_SEQNUM_BMSK);
+ 	dev_dbg(dev, "Starting image download via BHI. Session ID: %u\n",
+ 		session_id);
+ 	mhi_write_reg(mhi_cntrl, base, BHI_STATUS, 0);
++	if (mhi_cntrl->recovery &&
++	    (mhi_read_reg(mhi_cntrl, base, BHI_STATUS, &value) || value))
++		goto invalid_locked;
+ 	mhi_write_reg(mhi_cntrl, base, BHI_IMGADDR_HIGH, upper_32_bits(mhi_buf->dma_addr));
+ 	mhi_write_reg(mhi_cntrl, base, BHI_IMGADDR_LOW, lower_32_bits(mhi_buf->dma_addr));
+ 	mhi_write_reg(mhi_cntrl, base, BHI_IMGSIZE, mhi_buf->len);
++	if (mhi_cntrl->recovery &&
++	    (mhi_read_reg(mhi_cntrl, base, BHI_IMGADDR_HIGH, &value) ||
++	     value != upper_32_bits(mhi_buf->dma_addr) ||
++	     mhi_read_reg(mhi_cntrl, base, BHI_IMGADDR_LOW, &value) ||
++	     value != lower_32_bits(mhi_buf->dma_addr) ||
++	     mhi_read_reg(mhi_cntrl, base, BHI_IMGSIZE, &value) ||
++	     value != mhi_buf->len))
++		goto invalid_locked;
+ 	mhi_write_reg(mhi_cntrl, base, BHI_IMGTXDB, session_id);
+ 	read_unlock_bh(pm_lock);
+ 
+ 	/* Wait for the image download to complete */
+ 	ret = wait_event_timeout(mhi_cntrl->state_event,
+ 			   MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) ||
+-			   mhi_read_reg_field(mhi_cntrl, base, BHI_STATUS,
+-					      BHI_STATUS_MASK, &tx_status) || tx_status,
++			   mhi_recovery_blocked(mhi_cntrl) ||
++			   (read_result = mhi_read_reg_field(mhi_cntrl, base, BHI_STATUS,
++					      BHI_STATUS_MASK, &tx_status)) || tx_status,
+ 			   msecs_to_jiffies(mhi_cntrl->timeout_ms));
+-	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state))
++	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state) ||
++	    mhi_recovery_blocked(mhi_cntrl) || read_result)
+ 		goto invalid_pm_state;
+ 
+ 	if (tx_status == BHI_STATUS_ERROR) {
+@@ -295,7 +361,14 @@
+ 		goto invalid_pm_state;
+ 	}
+ 
+-	return (!ret) ? -ETIMEDOUT : 0;
++	if (!ret)
++		return -ETIMEDOUT;
++	if (mhi_cntrl->recovery && tx_status != BHI_STATUS_SUCCESS)
++		return -EIO;
++	return 0;
++
++invalid_locked:
++	read_unlock_bh(pm_lock);
+ 
+ invalid_pm_state:
+ 
+@@ -309,6 +382,44 @@
+ 
+ 	dma_free_coherent(mhi_cntrl->cntrl_dev, mhi_buf->len, mhi_buf->buf, mhi_buf->dma_addr);
+ 	kfree(image_info);
++}
++
++int mhi_recovery_release_bhi(struct mhi_controller *mhi_cntrl, u64 generation)
++{
++	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
++	struct image_info *image = NULL;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!r)
++		return -EOPNOTSUPP;
++	lockdep_assert_held(&r->retire_lock);
++	spin_lock_irqsave(&r->lock, flags);
++	if (generation != r->context_generation)
++		ret = -ESTALE;
++	else if (r->bhi.image) {
++		if (r->bhi.generation != generation)
++			ret = -ESTALE;
++		else if (r->bhi.inflight || !r->blocked || !r->draining ||
++			 !r->users_drained || r->irqs_enabled ||
++			 !mhi_recovery_can_retire(&r->epoch, generation))
++			ret = -EPERM;
++		else
++			image = r->bhi.image;
++	} else if (r->bhi.inflight) {
++		ret = -EUCLEAN;
++	}
++	spin_unlock_irqrestore(&r->lock, flags);
++	if (image) {
++		/* No spin/PM lock over coherent free. The complete generation is
++		 * fenced and retire_lock excludes another allocator or destructor.
++		 */
++		mhi_free_bhi_buffer(mhi_cntrl, image);
++		spin_lock_irqsave(&r->lock, flags);
++		memset(&r->bhi, 0, sizeof(r->bhi));
++		spin_unlock_irqrestore(&r->lock, flags);
++	}
++	return ret;
+ }
+ 
+ void mhi_free_bhie_table(struct mhi_controller *mhi_cntrl,
+@@ -436,10 +547,73 @@
+ 	}
+ }
+ 
++static int mhi_recovery_load_bhi(struct mhi_controller *mhi_cntrl,
++				 const u8 *fw_data, size_t size)
++{
++	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
++	u64 generation = mhi_recovery_context_generation(mhi_cntrl);
++	struct image_info *image;
++	unsigned long flags;
++	int ret;
++
++	mutex_lock(&r->retire_lock);
++	ret = mhi_recovery_bhi_check(mhi_cntrl);
++	if (ret)
++		goto out;
++	if (generation != r->context_generation) {
++		ret = -ESTALE;
++		goto out;
++	}
++	if (!mhi_cntrl->embedded_sbl || mhi_cntrl->fbc_download ||
++	    mhi_cntrl->seg_len || mhi_cntrl->ee != MHI_EE_PBL) {
++		ret = -EOPNOTSUPP;
++		goto out;
++	}
++	if (!fw_data || !size || size > MHI_RECOVERY_BHI_MAX_SIZE) {
++		ret = -EFBIG;
++		goto out;
++	}
++	ret = mhi_alloc_bhi_buffer(mhi_cntrl, &image, size);
++	if (ret)
++		goto out;
++	spin_lock_irqsave(&r->lock, flags);
++	if (r->blocked || generation != r->context_generation) {
++		spin_unlock_irqrestore(&r->lock, flags);
++		/* Still private: no address or owner has been published. */
++		mhi_free_bhi_buffer(mhi_cntrl, image);
++		ret = -ESHUTDOWN;
++		goto out;
++	}
++	r->bhi.image = image;
++	r->bhi.generation = generation;
++	r->bhi.bytes = size;
++	r->bhi.result = -EINPROGRESS;
++	r->bhi.inflight = true;
++	spin_unlock_irqrestore(&r->lock, flags);
++	memcpy(image->mhi_buf->buf, fw_data, size);
++	ret = mhi_fw_load_bhi(mhi_cntrl, image->mhi_buf);
++	spin_lock_irqsave(&r->lock, flags);
++	r->bhi.result = ret;
++	r->bhi.acknowledged = !ret;
++	r->bhi.inflight = false;
++	spin_unlock_irqrestore(&r->lock, flags);
++out:
++	mutex_unlock(&r->retire_lock);
++	/* Notification only: this may run on the state worker that teardown
++	 * must later join. Never wait for or perform recovery inline here.
++	 */
++	if (ret && ret != -EALREADY)
++		mhi_recovery_request_generation(mhi_cntrl, generation);
++	return ret;
++}
++
+ static int mhi_load_image_bhi(struct mhi_controller *mhi_cntrl, const u8 *fw_data, size_t size)
+ {
+ 	struct image_info *image;
+ 	int ret;
++
++	if (mhi_cntrl->recovery)
++		return mhi_recovery_load_bhi(mhi_cntrl, fw_data, size);
+ 
+ 	ret = mhi_alloc_bhi_buffer(mhi_cntrl, &image, size);
+ 	if (ret)
+@@ -480,7 +654,25 @@
+ 	const char *fw_name;
+ 	const u8 *fw_data;
+ 	size_t size, fw_sz;
++	u64 generation = mhi_recovery_context_generation(mhi_cntrl);
+ 	int ret;
++
++	if (mhi_cntrl->recovery) {
++		/* A repeated PBL event must not clear live context bases before
++		 * discovering that this generation already owns its BHI image.
++		 */
++		ret = mhi_recovery_bhi_check(mhi_cntrl);
++		if (ret) {
++			if (ret != -EALREADY)
++				mhi_recovery_request_generation(mhi_cntrl, generation);
++			return;
++		}
++		if (!mhi_cntrl->embedded_sbl || mhi_cntrl->fbc_download ||
++		    mhi_cntrl->seg_len || mhi_cntrl->ee == MHI_EE_EDL) {
++			mhi_recovery_request_generation(mhi_cntrl, generation);
++			return;
++		}
++	}
+ 
+ 	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
+ 		dev_err(dev, "Device MHI is not in valid state\n");
+@@ -660,6 +852,8 @@
+ 	write_unlock_irq(&mhi_cntrl->pm_lock);
+ 	if (new_state == MHI_PM_FW_DL_ERR)
+ 		wake_up_all(&mhi_cntrl->state_event);
++	if (mhi_cntrl->recovery)
++		mhi_recovery_request_generation(mhi_cntrl, generation);
+ }
+ 
+ int mhi_download_amss_image(struct mhi_controller *mhi_cntrl)
 diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
 --- a/drivers/bus/mhi/host/init.c
 +++ b/drivers/bus/mhi/host/init.c
@@ -53,7 +336,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  {
  	if (mhi_cntrl->fbc_image) {
  		mhi_free_bhie_table(mhi_cntrl, mhi_cntrl->fbc_image);
-@@ -1252,7 +1259,63 @@
+@@ -1252,7 +1259,66 @@
  
  	mhi_deinit_dev_ctxt(mhi_cntrl);
  }
@@ -89,7 +372,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
 +		ret = -ESTALE;
 +	} else if (r->retired_generation == generation && r->epoch.old_retired &&
 +		   !mhi_cntrl->mhi_ctxt && !mhi_cntrl->fbc_image &&
-+		   !mhi_cntrl->rddm_image) {
++		   !mhi_cntrl->rddm_image && !r->bhi.image && !r->bhi.inflight) {
 +		ret = 0;
 +	} else if (!r->blocked || !r->draining || !r->users_drained ||
 +		   r->irqs_enabled) {
@@ -106,6 +389,9 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
 +		/* No spin/PM lock is held over coherent free or client heap release.
 +		 * Draining rejects new users, and retire_lock serializes duplicates.
 +		 */
++		ret = mhi_recovery_release_bhi(mhi_cntrl, generation);
++		if (ret)
++			goto out;
 +		__mhi_unprepare_after_power_down(mhi_cntrl);
 +		ret = mhi_recovery_mark_retired(mhi_cntrl);
 +	}
@@ -117,7 +403,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  
  static void mhi_release_device(struct device *dev)
  {
-@@ -1264,10 +1327,10 @@
+@@ -1264,10 +1330,10 @@
  	 * associated with it is NULL. This scenario will happen during the
  	 * controller suspend and resume.
  	 */
@@ -130,7 +416,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  		mhi_dev->dl_chan->mhi_dev = NULL;
  
  	kfree(mhi_dev);
-@@ -1297,6 +1360,7 @@
+@@ -1297,6 +1363,7 @@
  
  	mhi_dev->mhi_cntrl = mhi_cntrl;
  	mhi_dev->dev_wake = 0;
@@ -138,7 +424,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  
  	return mhi_dev;
  }
-@@ -1393,6 +1457,16 @@
+@@ -1393,6 +1460,16 @@
  	if (mhi_dev->dev_type == MHI_DEVICE_CONTROLLER)
  		return;
  
@@ -876,7 +1162,7 @@ diff --git a/drivers/bus/mhi/host/recovery-internal.h b/drivers/bus/mhi/host/rec
 new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-internal.h
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,82 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 +#ifndef _MHI_RECOVERY_INTERNAL_H
@@ -888,10 +1174,29 @@ new file mode 100644
 +#include <linux/srcu.h>
 +#include <linux/wait.h>
 +
++#define MHI_RECOVERY_BHI_MAX_SIZE (8U * 1024U * 1024U)
++
++struct image_info;
++
++/* One bounded image per generation. retire_lock owns its allocation lifetime;
++ * lock protects the scalar state. Even acknowledged images stay pinned until
++ * whole-generation retirement, rather than inferring DMA safety from timeout.
++ */
++struct mhi_recovery_bhi {
++	struct image_info *image;
++	u64 generation;
++	size_t bytes;
++	int result;
++	bool inflight;
++	bool published;
++	bool acknowledged;
++};
++
 +/* Allocated once, before the optional controller feature is published. */
 +struct mhi_recovery_runtime {
 +	struct mhi_recovery_epoch epoch;
 +	struct mhi_recovery_witness witness;
++	struct mhi_recovery_bhi bhi;
 +	spinlock_t lock;
 +	struct mutex irq_lock;
 +	struct mutex retire_lock;
@@ -929,6 +1234,8 @@ new file mode 100644
 +/* Only the context owner calls this, after qualified old-context destruction. */
 +int mhi_recovery_mark_retired(struct mhi_controller *mhi_cntrl);
 +int mhi_recovery_retire_contexts(struct mhi_controller *mhi_cntrl, u64 generation);
++/* Only the qualified context owner calls this, holding retire_lock. */
++int mhi_recovery_release_bhi(struct mhi_controller *mhi_cntrl, u64 generation);
 +int mhi_recovery_publish_dma(struct mhi_controller *mhi_cntrl,
 +			     const struct mhi_recovery_witness *proof);
 +/* Caller first removes/marks every old child, after the physical fence. */
@@ -1017,7 +1324,7 @@ diff --git a/drivers/bus/mhi/host/recovery-runtime.c b/drivers/bus/mhi/host/reco
 new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-runtime.c
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,290 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 +#include <linux/errno.h>
@@ -1048,6 +1355,7 @@ new file mode 100644
 +	runtime->context_generation = runtime->epoch.generation;
 +	runtime->retired_generation = 0;
 +	memset(&runtime->witness, 0, sizeof(runtime->witness));
++	memset(&runtime->bhi, 0, sizeof(runtime->bhi));
 +	runtime->blocked = false;
 +	runtime->requested = false;
 +	runtime->draining = false;
@@ -1270,6 +1578,7 @@ new file mode 100644
 +		return -EOPNOTSUPP;
 +	spin_lock_irqsave(&r->lock, flags);
 +	if (r->draining && r->users_drained && r->blocked &&
++	    !r->bhi.image && !r->bhi.inflight &&
 +	    r->context_generation == r->epoch.source_generation &&
 +	    r->retired_generation < r->epoch.source_generation) {
 +		ret = mhi_recovery_retired(&r->epoch);
@@ -1292,6 +1601,7 @@ new file mode 100644
 +		return -EOPNOTSUPP;
 +	spin_lock_irqsave(&r->lock, flags);
 +	if (r->epoch.phase == MHI_RECOVERY_STARTING && r->epoch.old_retired &&
++	    !r->bhi.image && !r->bhi.inflight &&
 +	    r->blocked && r->draining && r->users_drained &&
 +	    r->retired_generation == r->epoch.source_generation) {
 +		WRITE_ONCE(r->context_generation, r->epoch.generation);

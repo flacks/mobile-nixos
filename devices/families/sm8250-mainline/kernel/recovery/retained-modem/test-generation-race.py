@@ -30,6 +30,7 @@ def main():
 struct mhi_controller;
 struct mhi_recovery_epoch { int phase; bool old_retired; u64 generation,source_generation; };
 struct mhi_recovery_runtime { struct mutex irq_lock; bool irqs_enabled,blocked;
+ struct { void *image; bool inflight; } bhi;
  struct mhi_recovery_epoch epoch; int lock,fence_event;
  u64 context_generation,retired_generation;
  bool requested,draining,users_drained;

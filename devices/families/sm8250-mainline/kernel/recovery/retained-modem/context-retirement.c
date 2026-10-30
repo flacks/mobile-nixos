@@ -23,6 +23,7 @@ static void mutex_unlock(struct mutex *m) { REQUIRE(m->held); m->held = 0; }
 /* ACTUAL_POLICY */
 struct mhi_recovery_runtime {
 	struct mhi_recovery_epoch epoch;
+	struct { void *image; bool inflight; } bhi;
 	struct mutex retire_lock;
 	u64 context_generation, retired_generation;
 	bool blocked, draining, users_drained, irqs_enabled;
@@ -38,6 +39,7 @@ static struct iommu_domain domain, foreign;
 static struct iommu_domain *active_domain = &domain;
 static struct mhi_controller *active_controller;
 static int image_frees, context_frees, notifications;
+static bool bhi_refuses;
 static struct iommu_domain *iommu_get_domain_for_dev(struct device *d)
 {
 	REQUIRE(d == &endpoint);
@@ -61,6 +63,12 @@ static void mhi_deinit_dev_ctxt(struct mhi_controller *c)
 	REQUIRE(!c->recovery || mhi_recovery_can_retire(&c->recovery->epoch, 1));
 	if (c->mhi_ctxt) context_frees++;
 	c->mhi_ctxt = NULL;
+}
+static int mhi_recovery_release_bhi(struct mhi_controller *c, u64 generation)
+{
+	REQUIRE(c->recovery->retire_lock.held && generation == 1);
+	REQUIRE(mhi_recovery_can_retire(&c->recovery->epoch, generation));
+	return bhi_refuses ? -EBUSY : 0;
 }
 
 /* ACTUAL_FUNCTIONS */
@@ -104,6 +112,7 @@ int main(int argc, char **argv)
 	if (!strcmp(name, "irqs-active")) r.irqs_enabled = true;
 	if (!strcmp(name, "unjoined-readers")) r.users_drained = false;
 	if (!strcmp(name, "wrong-domain")) active_domain = &foreign;
+	if (!strcmp(name, "bhi-refuses")) bhi_refuses = true;
 	ret = mhi_recovery_retire_contexts(&c, !strcmp(name, "stale-generation") ? 0 : 1);
 	if (!strcmp(name, "qualified") || !strcmp(name, "duplicate")) {
 		REQUIRE(ret == 0 && image_frees == 2 && context_frees == 1 && notifications == 1);

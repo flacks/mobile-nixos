@@ -9,6 +9,10 @@ diagnostic remains separate and is never promoted to normal transport.
 The source currently provides the generation/retirement policy, checked QCOM
 ownership admission/return, MMIO/IRQ quiescence, fresh-PBL/address-clear checks,
 generation-guarded client entries and a qualified shared-context destructor.
+The ordinary BHI helper owns one bounded image per recovery generation, retaining
+it through both successful and ambiguous transfers until complete retirement.
+Duplicate PBL workers return before clearing addresses or republishing firmware.
+The context destructor refuses retirement if the BHI owner cannot be released.
 It does not initialize/enable runtime recovery or assemble the complete
 controller transaction and normal firmware/service restart.
 TRANSPORT_READY does not assert DATA, IMS, SMS, voice or location readiness.
@@ -43,6 +47,14 @@ Runtime tests use concurrent SRCU/wait peers: an ordinary DMA fence cannot wake 
 controller teardown waiter before shared contexts have actually been retired.
 Ambiguous synchronous buffer cleanup deliberately cannot return on a timeout or
 signal, because the caller could then free memory still accessible to the modem.
+
+test-bhi.py composes the actual ordinary transfer, firmware worker, BHI release
+and shared-context destructor with fault-injecting register/allocation peers.
+It checks partial writes, timeouts, duplicate workers and repeated bounded
+generations. Generic successful startup keeps its original allocation lifetime;
+failed BHI status reads now return an error instead of using undefined status.
+The controller must still join the old state worker after the physical fence
+and before certifying callbacks drained, retiring contexts or handing back.
 
 serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
 test-mutations.py executes unsafe source changes and requires behavioral failure,
