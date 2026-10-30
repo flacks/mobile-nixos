@@ -68,6 +68,12 @@ static void mhi_pci_poll_start(struct mhi_pci_device *p)
 static void mod_timer(struct timer_list *timer, unsigned long expires)
 { REQUIRE(timer == &active_owner->health_check_timer && expires == jiffies + HEALTH_CHECK_PERIOD); }
 /* ACTUAL_OPEN_NEXT */
+/* Single-thread SRCU peer; runtime-lifetime.c covers concurrent closure. */
+static int srcu_read_lock(struct srcu_struct *s)
+{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
+static void srcu_read_unlock(struct srcu_struct *s, int token)
+{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+/* ACTUAL_OPERATION */
 /* ACTUAL_REQUEST */
 /* ACTUAL_CLAIM */
 /* ACTUAL_MISSION */

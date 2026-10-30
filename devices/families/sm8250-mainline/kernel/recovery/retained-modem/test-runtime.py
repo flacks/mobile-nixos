@@ -49,7 +49,9 @@ def main():
         'fence-wait', 'bad-witness', 'failed-fence-retained', 'reader-drain',
         'next-generation', 'early-reopen', 'live-child-refusal',
         'retirement-not-fence', 'premature-retire', 'stale-request', 'worker-not-joined',
-        'start-without-worker-receipt']
+        'start-without-worker-receipt', 'first-srcu-fails', 'second-srcu-fails',
+        'operation-reader', 'blocked-operation', 'detach-operation', 'detach-notification',
+        'detached-users', 'detached-next', 'detached-start', 'detached-mission']
     for case in cases:
         subprocess.run([str(binary), case], env=env, timeout=10, check=True)
     print(f'PASS: {len(cases)} actual-C concurrent runtime lifetime cases')

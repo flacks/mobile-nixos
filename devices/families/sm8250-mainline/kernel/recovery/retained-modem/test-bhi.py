@@ -28,7 +28,7 @@ def main():
     function = runpy.run_path(str(directory / 'test-channels.py'))['function']
     functions = []
     for file, names in [
-        ('recovery-runtime.c', ['mhi_recovery_blocked',
+        ('recovery-runtime.c', ['mhi_recovery_operation_get', 'mhi_recovery_operation_put', 'mhi_recovery_blocked',
                                 'mhi_recovery_context_generation',
                                 'mhi_recovery_request_generation',
                                 'mhi_recovery_mark_retired',
@@ -50,6 +50,7 @@ def main():
         ('POLICY', 'drivers/bus/mhi/host/recovery.c'),
     ]:
         fixture = fixture.replace(f'/* ACTUAL_{marker} */', body(args.source / name))
+    fixture = fixture.replace('/* ACTUAL_OPERATION */', '')
     fixture = fixture.replace('/* ACTUAL_FUNCTIONS */', '\n\n'.join(functions))
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated = args.workdir / 'bhi.c'

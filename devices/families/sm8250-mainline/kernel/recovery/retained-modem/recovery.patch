@@ -844,7 +844,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	struct iommu_domain *retained_transport_domain;
  	struct mhi_retained_transport_result retained_transport_result;
  	bool probe_held;
-@@ -1247,6 +1261,249 @@
+@@ -1247,6 +1261,255 @@
  	int retained_bhi_revoke_result;
  };
  
@@ -977,7 +977,9 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +		return -EBUSY;
 +	f->serial = true;
 +	spin_lock_irqsave(&r->lock, flags);
-+	if (context_generation != r->context_generation ||
++	if (r->detached)
++		ret = -ESHUTDOWN;
++	else if (context_generation != r->context_generation ||
 +	    r->epoch.endpoint != c->cntrl_dev)
 +		ret = -ESTALE;
 +	else {
@@ -1081,6 +1083,10 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +		ret = -EXDEV;
 +		goto fail;
 +	}
++	if (READ_ONCE(r->detached)) {
++		ret = -ESHUTDOWN;
++		goto fail;
++	}
 +	if (READ_ONCE(r->context_generation) != context_generation) {
 +		ret = -ESTALE;
 +		goto fail;
@@ -1094,7 +1100,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  static int mhi_pci_read_reg(struct mhi_controller *mhi_cntrl,
  			    void __iomem *addr, u32 *out)
  {
-@@ -1254,12 +1511,12 @@
+@@ -1254,12 +1517,12 @@
  	unsigned long flags;
  	int ret = 0;
  
@@ -1109,7 +1115,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  		*out = U32_MAX;
  		ret = -ESHUTDOWN;
  	} else {
-@@ -1275,12 +1532,12 @@
+@@ -1275,12 +1538,12 @@
  	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
  	unsigned long flags;
  
@@ -1124,7 +1130,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  		writel(val, addr);
  	raw_spin_unlock_irqrestore(&mhi_pdev->retained_mmio_lock, flags);
  }
-@@ -1423,6 +1680,12 @@
+@@ -1423,6 +1686,12 @@
  static int mhi_pci_runtime_get(struct mhi_controller *mhi_cntrl)
  {
  	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
@@ -1137,7 +1143,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return -ESHUTDOWN;
-@@ -1598,6 +1861,11 @@
+@@ -1598,6 +1867,11 @@
  	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
  	int err;
  
@@ -1149,7 +1155,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
  
-@@ -1683,6 +1951,9 @@
+@@ -1683,6 +1957,9 @@
  	u32 val;
  
  	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
@@ -1159,7 +1165,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return -ESHUTDOWN;
-@@ -1757,6 +2028,622 @@
+@@ -1757,6 +2034,622 @@
  			return -EIO;
  	}
  	return 0;
@@ -1782,7 +1788,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static int mhi_pci_retained_epoch(struct mhi_pci_device *mhi_pdev)
-@@ -2875,6 +3762,11 @@
+@@ -2875,6 +3768,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -1794,7 +1800,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
  
-@@ -2902,6 +3794,11 @@
+@@ -2902,6 +3800,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -1806,7 +1812,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
-@@ -2945,6 +3842,11 @@
+@@ -2945,6 +3848,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -1818,7 +1824,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return PCI_ERS_RESULT_DISCONNECT;
  
-@@ -2971,6 +3873,11 @@
+@@ -2971,6 +3879,11 @@
  static pci_ers_result_t mhi_pci_slot_reset(struct pci_dev *pdev)
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
@@ -2108,7 +2114,7 @@ diff --git a/drivers/bus/mhi/host/recovery-internal.h b/drivers/bus/mhi/host/rec
 new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-internal.h
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,105 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 +#ifndef _MHI_RECOVERY_INTERNAL_H
@@ -2148,11 +2154,14 @@ new file mode 100644
 +	struct mutex retire_lock;
 +	struct mutex drain_lock;
 +	struct srcu_struct users;
++	/* Short DMA/MMIO/notification operations only, never fence waiters. */
++	struct srcu_struct operations;
 +	wait_queue_head_t fence_event;
 +	u64 context_generation;
 +	u64 retired_generation;
 +	u64 joined_generation;
 +	u64 power_up_generation;
++	bool detached;
 +	bool blocked;
 +	bool requested;
 +	bool draining;
@@ -2166,6 +2175,17 @@ new file mode 100644
 +			      struct mhi_recovery_runtime *runtime,
 +			      struct device *endpoint, struct iommu_domain *domain,
 +			      void (*request)(struct mhi_controller *, u64 generation));
++/* Token0 means disabled. A positive operation token must be put; failure
++ * forbids touching detachable backing resources. Normal recovery blocking
++ * still permits qualified cleanup; permanent detach never reopens this gate.
++ */
++int mhi_recovery_operation_get(struct mhi_controller *mhi_cntrl);
++void mhi_recovery_operation_put(struct mhi_controller *mhi_cntrl, int token);
++/* Sleepable, called outside operation tokens: close and join short users only.
++ * Does not create a DMA fence, free contexts, join long cleanup or remove IRQs.
++ * Controller teardown must also serialize hardware actions and drain resources.
++ */
++int mhi_recovery_detach(struct mhi_controller *mhi_cntrl);
 +bool mhi_recovery_blocked(struct mhi_controller *mhi_cntrl);
 +u64 mhi_recovery_context_generation(struct mhi_controller *mhi_cntrl);
 +void mhi_recovery_child_init(struct mhi_device *mhi_dev);
@@ -2279,7 +2299,7 @@ diff --git a/drivers/bus/mhi/host/recovery-runtime.c b/drivers/bus/mhi/host/reco
 new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-runtime.c
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,427 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 +#include <linux/errno.h>
@@ -2303,6 +2323,11 @@ new file mode 100644
 +	ret = init_srcu_struct(&runtime->users);
 +	if (ret)
 +		return ret;
++	ret = init_srcu_struct(&runtime->operations);
++	if (ret) {
++		cleanup_srcu_struct(&runtime->users);
++		return ret;
++	}
 +	spin_lock_init(&runtime->lock);
 +	mutex_init(&runtime->irq_lock);
 +	mutex_init(&runtime->retire_lock);
@@ -2310,9 +2335,11 @@ new file mode 100644
 +	init_waitqueue_head(&runtime->fence_event);
 +	runtime->context_generation = runtime->epoch.generation;
 +	runtime->retired_generation = 0;
-+	runtime->joined_generation = 0;	runtime->power_up_generation = 0;
++	runtime->joined_generation = 0;
++	runtime->power_up_generation = 0;
 +	memset(&runtime->witness, 0, sizeof(runtime->witness));
 +	memset(&runtime->bhi, 0, sizeof(runtime->bhi));
++	runtime->detached = false;
 +	runtime->blocked = false;
 +	runtime->requested = false;
 +	runtime->draining = false;
@@ -2324,6 +2351,55 @@ new file mode 100644
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(mhi_recovery_runtime_init);
++
++/* Unlike ordinary users, these leases must not span a fence wait or client
++ * removal. Device teardown joins only short backing-resource operations here.
++ */
++int mhi_recovery_operation_get(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
++	unsigned long flags;
++	int token;
++	bool detached;
++
++	if (!r)
++		return 0;
++	token = srcu_read_lock(&r->operations);
++	spin_lock_irqsave(&r->lock, flags);
++	detached = r->detached;
++	spin_unlock_irqrestore(&r->lock, flags);
++	if (detached) {
++		srcu_read_unlock(&r->operations, token);
++		return -ESHUTDOWN;
++	}
++	return token + 1;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_operation_get);
++
++void mhi_recovery_operation_put(struct mhi_controller *mhi_cntrl, int token)
++{
++	if (token > 0)
++		srcu_read_unlock(&mhi_cntrl->recovery->operations, token - 1);
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_operation_put);
++
++int mhi_recovery_detach(struct mhi_controller *mhi_cntrl)
++{
++	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
++	unsigned long flags;
++
++	if (!r)
++		return -EOPNOTSUPP;
++	might_sleep();
++	spin_lock_irqsave(&r->lock, flags);
++	WRITE_ONCE(r->detached, true);
++	WRITE_ONCE(r->blocked, true);
++	spin_unlock_irqrestore(&r->lock, flags);
++	synchronize_srcu(&r->operations);
++	/* No DMA retirement or readiness fact follows from a CPU-side join. */
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_detach);
 +
 +bool mhi_recovery_blocked(struct mhi_controller *mhi_cntrl)
 +{
@@ -2361,7 +2437,9 @@ new file mode 100644
 +		return 0;
 +	token = srcu_read_lock(&r->users);
 +	spin_lock_irqsave(&r->lock, flags);
-+	if (READ_ONCE(mhi_dev->recovery_retired) || r->draining ||
++	if (r->detached)
++		ret = -ESHUTDOWN;
++	else if (READ_ONCE(mhi_dev->recovery_retired) || r->draining ||
 +	    (mhi_dev != c->mhi_dev &&
 +	     mhi_dev->recovery_generation != r->context_generation))
 +		ret = -ESTALE;
@@ -2399,23 +2477,33 @@ new file mode 100644
 +{
 +	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
 +	unsigned long flags;
-+	bool notify;
++	int token, ret = 0;
++	bool notify = false;
 +
 +	if (!r)
 +		return -EOPNOTSUPP;
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return token;
 +	spin_lock_irqsave(&r->lock, flags);
-+	if (generation != r->context_generation ||
-+	    r->retired_generation >= generation) {
-+		spin_unlock_irqrestore(&r->lock, flags);
-+		return -ESTALE;
++	if (r->detached)
++		ret = -ESHUTDOWN;
++	else if (generation != r->context_generation ||
++		 r->retired_generation >= generation)
++		ret = -ESTALE;
++	else {
++		WRITE_ONCE(r->blocked, true);
++		notify = !r->requested;
++		r->requested = true;
 +	}
-+	WRITE_ONCE(r->blocked, true);
-+	notify = !r->requested;
-+	r->requested = true;
 +	spin_unlock_irqrestore(&r->lock, flags);
++	/* The detach join covers this IRQ-safe enqueue, including the interval
++	 * after its decision but before the callback. No post-join late work.
++	 */
 +	if (notify)
 +		r->request(mhi_cntrl, generation);
-+	return 0;
++	mhi_recovery_operation_put(mhi_cntrl, token);
++	return ret;
 +}
 +
 +void mhi_recovery_request(struct mhi_controller *mhi_cntrl)
@@ -2558,7 +2646,9 @@ new file mode 100644
 +	if (!r)
 +		return -EOPNOTSUPP;
 +	spin_lock_irqsave(&r->lock, flags);
-+	if (r->epoch.phase == MHI_RECOVERY_STARTING && r->epoch.old_retired &&
++	if (r->detached)
++		ret = -ESHUTDOWN;
++	else if (r->epoch.phase == MHI_RECOVERY_STARTING && r->epoch.old_retired &&
 +	    !r->bhi.image && !r->bhi.inflight &&
 +	    r->joined_generation == r->epoch.source_generation &&
 +	    r->blocked && r->draining && r->users_drained &&
@@ -2587,7 +2677,9 @@ new file mode 100644
 +	if (!r)
 +		return 0;
 +	spin_lock_irqsave(&r->lock, flags);
-+	if (generation != r->context_generation || generation != r->epoch.generation)
++	if (r->detached)
++		ret = -ESHUTDOWN;
++	else if (generation != r->context_generation || generation != r->epoch.generation)
 +		ret = -ESTALE;
 +	else if (r->blocked || r->requested || r->power_up_generation != generation ||
 +		 !c->mission_mode_done ||
@@ -2611,7 +2703,9 @@ new file mode 100644
 +	if (!r)
 +		return 0;
 +	spin_lock_irqsave(&r->lock, flags);
-+	if (generation != r->context_generation || generation != r->epoch.generation)
++	if (r->detached)
++		ret = -ESHUTDOWN;
++	else if (generation != r->context_generation || generation != r->epoch.generation)
 +		ret = -ESTALE;
 +	else if (r->blocked || r->requested || r->draining || r->users_drained)
 +		ret = -ESHUTDOWN;

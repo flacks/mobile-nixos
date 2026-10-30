@@ -35,8 +35,11 @@ struct srcu_struct {
 	int readers;
 };
 typedef struct { pthread_mutex_t lock; pthread_cond_t changed; } wait_queue_head_t;
+static int srcu_init_calls, srcu_fail_call, srcu_cleanup_calls;
 static int init_srcu_struct(struct srcu_struct *s)
 {
+	if (++srcu_init_calls == srcu_fail_call)
+		return -ENOMEM;
 	REQUIRE(!pthread_mutex_init(&s->lock, NULL));
 	REQUIRE(!pthread_cond_init(&s->changed, NULL));
 	s->readers = 0;
@@ -44,6 +47,7 @@ static int init_srcu_struct(struct srcu_struct *s)
 }
 static void cleanup_srcu_struct(struct srcu_struct *s)
 {
+	srcu_cleanup_calls++;
 	REQUIRE(s->readers == 0);
 	REQUIRE(!pthread_cond_destroy(&s->changed));
 	REQUIRE(!pthread_mutex_destroy(&s->lock));
@@ -122,11 +126,14 @@ static int device_for_each_child(struct device *dev, void *data,
 
 static atomic_int requests, wait_started, wait_finished, sync_started, sync_finished;
 static atomic_ullong notified_generation;
+static atomic_int hold_request, release_request, detach_finished;
 static void request(struct mhi_controller *c, u64 generation)
 {
 	REQUIRE(c->recovery);
 	notified_generation = generation;
 	requests++;
+	while (atomic_load(&hold_request) && !atomic_load(&release_request))
+		usleep(1000);
 }
 static struct mhi_controller c;
 static struct mhi_recovery_runtime r;
@@ -192,8 +199,29 @@ static void await(atomic_int *value)
 		usleep(1000);
 	REQUIRE(atomic_load(value));
 }
+static void *detacher(void *arg)
+{
+	(void)arg;
+	REQUIRE(!mhi_recovery_detach(&c));
+	detach_finished = 1;
+	return NULL;
+}
+static void *requester(void *arg)
+{
+	(void)arg;
+	REQUIRE(!mhi_recovery_request_generation(&c, 1));
+	return NULL;
+}
+static void await_detached(void)
+{
+	for (int i = 0; i < 1000 && !READ_ONCE(r.detached); i++)
+		usleep(1000);
+	REQUIRE(READ_ONCE(r.detached));
+}
 static void finish(void)
 {
+	REQUIRE(r.operations.readers == 0);
+	cleanup_srcu_struct(&r.operations);
 	REQUIRE(r.users.readers == 0);
 	cleanup_srcu_struct(&r.users);
 	REQUIRE(!pthread_mutex_destroy(&r.lock));
@@ -216,12 +244,80 @@ int main(int argc, char **argv)
 		REQUIRE(mhi_recovery_user_get(&child, false) == 0);
 		mhi_recovery_user_put(&c, 0);
 		REQUIRE(!mhi_recovery_blocked(&c));
+		REQUIRE(mhi_recovery_operation_get(&c) == 0);
+		mhi_recovery_operation_put(&c, 0);
+		REQUIRE(mhi_recovery_detach(&c) == -EOPNOTSUPP);
 		mhi_recovery_wait_for_dma(&c, 0);
 		REQUIRE(requests == 0);
 		return 0;
 	}
+	if (!strcmp(argv[1], "first-srcu-fails") || !strcmp(argv[1], "second-srcu-fails")) {
+		srcu_fail_call = !strcmp(argv[1], "first-srcu-fails") ? 1 : 2;
+		REQUIRE(mhi_recovery_runtime_init(&c, &r, &endpoint, &domain, request) == -ENOMEM);
+		REQUIRE(!c.recovery && srcu_init_calls == srcu_fail_call);
+		REQUIRE(srcu_cleanup_calls == srcu_fail_call - 1);
+		return 0;
+	}
 	setup();
-	if (!strcmp(argv[1], "active-reader")) {
+	if (!strcmp(argv[1], "operation-reader") || !strcmp(argv[1], "blocked-operation")) {
+		if (!strcmp(argv[1], "blocked-operation")) mhi_recovery_block(&c);
+		token = mhi_recovery_operation_get(&c);
+		REQUIRE(token > 0 && r.operations.readers == 1 && !r.users.readers);
+		mhi_recovery_operation_put(&c, token);
+	} else if (!strcmp(argv[1], "detach-operation")) {
+		int user = mhi_recovery_user_get(&child, true);
+		token = mhi_recovery_operation_get(&c);
+		REQUIRE(user > 0 && token > 0);
+		REQUIRE(!pthread_create(&thread, NULL, detacher, NULL));
+		await_detached();
+		usleep(20000);
+		REQUIRE(!detach_finished && r.blocked);
+		REQUIRE(mhi_recovery_operation_get(&c) == -ESHUTDOWN);
+		mhi_recovery_operation_put(&c, token);
+		REQUIRE(!pthread_join(thread, NULL) && detach_finished);
+		/* Long cleanup can still owe a physical fence; it cannot delay this gate. */
+		REQUIRE(r.users.readers == 1 && !r.epoch.dma_fenced && !r.retired_generation);
+		mhi_recovery_user_put(&c, user);
+	} else if (!strcmp(argv[1], "detach-notification")) {
+		pthread_t notification;
+		hold_request = 1;
+		REQUIRE(!pthread_create(&notification, NULL, requester, NULL));
+		await(&requests);
+		REQUIRE(!pthread_create(&thread, NULL, detacher, NULL));
+		await_detached();
+		usleep(20000);
+		REQUIRE(!detach_finished && requests == 1);
+		REQUIRE(mhi_recovery_request_generation(&c, 1) == -ESHUTDOWN);
+		release_request = 1;
+		REQUIRE(!pthread_join(notification, NULL));
+		REQUIRE(!pthread_join(thread, NULL) && detach_finished && requests == 1);
+	} else if (!strncmp(argv[1], "detached-", 9)) {
+		REQUIRE(!mhi_recovery_detach(&c) && r.detached && r.blocked);
+		REQUIRE(!mhi_recovery_detach(&c));
+		REQUIRE(mhi_recovery_operation_get(&c) == -ESHUTDOWN);
+		REQUIRE(!r.epoch.dma_fenced && !r.retired_generation);
+		if (!strcmp(argv[1], "detached-users")) {
+			REQUIRE(mhi_recovery_user_get(&child, false) == -ESHUTDOWN);
+			REQUIRE(mhi_recovery_user_get(&child, true) == -ESHUTDOWN);
+		} else if (!strcmp(argv[1], "detached-next")) {
+			r.epoch.phase = MHI_RECOVERY_STARTING;
+			r.epoch.old_retired = true;
+			r.epoch.source_generation = 1;
+			r.retired_generation = r.joined_generation = 1;
+			r.draining = r.users_drained = true;
+			REQUIRE(mhi_recovery_open_next(&c) == -ESHUTDOWN && r.blocked);
+		} else if (!strcmp(argv[1], "detached-start")) {
+			r.epoch.phase = MHI_RECOVERY_BOOTING;
+			c.mhi_ctxt = &c;
+			r.blocked = false; /* Isolate the permanent gate from ordinary blocking. */
+			REQUIRE(mhi_recovery_power_up_begin(&c, 1) == -ESHUTDOWN && !r.power_up_generation);
+		} else if (!strcmp(argv[1], "detached-mission")) {
+			c.mission_mode_done = true; c.ee = MHI_EE_AMSS; c.pm_state = MHI_PM_M0;
+			r.power_up_generation = 1;
+			r.blocked = false;
+			REQUIRE(mhi_recovery_mission_ready(&c, 1) == -ESHUTDOWN);
+		} else REQUIRE(false);
+	} else if (!strcmp(argv[1], "active-reader")) {
 		token = mhi_recovery_user_get(&child, false);
 		REQUIRE(token > 0 && r.users.readers == 1);
 		mhi_recovery_user_put(&c, token);

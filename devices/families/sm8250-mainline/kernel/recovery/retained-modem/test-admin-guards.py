@@ -29,6 +29,7 @@ def main():
                        ('init.c',['soc_reset_store','trigger_edl_store']),('pm.c',['mhi_force_rddm_mode'])]:
         functions.extend(extract((root/file).read_text(),n) for n in names)
     fixture=fixture.replace('/* ACTUAL_GUARDS */','\n'.join(functions))
+    fixture=fixture.replace('/* ACTUAL_OPERATION */','\n'.join(extract(runtime,n) for n in ['mhi_recovery_operation_get','mhi_recovery_operation_put']))
     args.workdir.mkdir(parents=True,exist_ok=True);generated=args.workdir/'admin-guards.c';generated.write_text(fixture)
     binary=args.workdir/'admin-guards';command=shlex.split(os.environ.get('HOST_CC','cc'))+[
         '-std=gnu11','-g','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-o',str(binary),str(generated)]

@@ -72,6 +72,12 @@ static void spin_leave(int *p) { REQUIRE(spin_owner==p); spin_owner=NULL; }
 #define spin_lock_irq(p) spin_enter(p)
 #define spin_unlock_irq(p) spin_leave(p)
 /* ACTUAL_POLICY */
+/* Single-thread SRCU peer; runtime-lifetime.c covers concurrent closure. */
+static int srcu_read_lock(struct srcu_struct *s)
+{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
+static void srcu_read_unlock(struct srcu_struct *s, int token)
+{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+/* ACTUAL_OPERATION */
 /* ACTUAL_RUNTIME */
 static enum mhi_ee_type mhi_get_exec_env(struct mhi_controller *c)
 { REQUIRE(pm_depth); (void)c; return is("bad-hardware-ee") ? MHI_EE_PBL : MHI_EE_AMSS; }

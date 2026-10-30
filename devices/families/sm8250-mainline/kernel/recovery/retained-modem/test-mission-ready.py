@@ -34,6 +34,7 @@ def main():
                      'mhi_recovery_mission_ready']))
     fixture = fixture.replace('/* ACTUAL_MISSION */', extract(
         (args.source / 'drivers/bus/mhi/host/pm.c').read_text(), 'mhi_pm_mission_mode_transition'))
+    fixture=fixture.replace('/* ACTUAL_OPERATION */','\n'.join(extract(runtime,n) for n in ['mhi_recovery_operation_get','mhi_recovery_operation_put']))
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated = args.workdir / 'mission-ready.c'; generated.write_text(fixture)
     binary = args.workdir / 'mission-ready'

@@ -40,6 +40,7 @@ def main():
     fixture=fixture.replace('/* ACTUAL_RUNTIME */','\n'.join(extract(runtime,name) for name in
         ['mhi_recovery_context_generation','mhi_recovery_request_generation','mhi_recovery_power_up_begin']))
     fixture=fixture.replace('/* ACTUAL_ASYNC */',extract((args.source/'drivers/bus/mhi/host/pm.c').read_text(),'mhi_async_power_up'))
+    fixture=fixture.replace('/* ACTUAL_OPERATION */','\n'.join(extract(runtime,n) for n in ['mhi_recovery_operation_get','mhi_recovery_operation_put']))
     args.workdir.mkdir(parents=True,exist_ok=True)
     generated=args.workdir/'async-start.c';generated.write_text(fixture)
     binary=args.workdir/'async-start'

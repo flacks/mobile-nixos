@@ -46,6 +46,12 @@ static unsigned notifications,power_downs,unprepares,soc_resets,disables,enables
 static bool prepared=true,powered=true;
 static void notify(struct mhi_controller *c,u64 generation)
 { REQUIRE(c->recovery->context_generation==generation && !spin_owner); notifications++; }
+/* Single-thread SRCU peer; runtime-lifetime.c covers concurrent closure. */
+static int srcu_read_lock(struct srcu_struct *s)
+{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
+static void srcu_read_unlock(struct srcu_struct *s, int token)
+{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+/* ACTUAL_OPERATION */
 /* ACTUAL_REQUEST */
 static void mhi_pci_poll_stop(struct mhi_pci_device *p) { REQUIRE(p); }
 static bool test_and_clear_bit(int bit,unsigned long *p)

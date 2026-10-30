@@ -46,6 +46,12 @@ static void *spin_owner;static unsigned notices,mmio,resets,wakes,pm_gets,pm_put
 #define spin_unlock_irqrestore(p,f) do { (void)(f);REQUIRE(spin_owner==(p));spin_owner=NULL; }while(0)
 static void notify(struct mhi_controller *c,u64 generation)
 { REQUIRE(c->recovery && c->recovery->context_generation==generation);notices++; }
+/* Single-thread SRCU peer; runtime-lifetime.c covers concurrent closure. */
+static int srcu_read_lock(struct srcu_struct *s)
+{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
+static void srcu_read_unlock(struct srcu_struct *s, int token)
+{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+/* ACTUAL_OPERATION */
 /* ACTUAL_REQUEST */
 static void mhi_write_reg(struct mhi_controller *c,void *base,u32 offset,u32 value)
 { REQUIRE(c && base==c->regs && offset==MHI_SOC_RESET_REQ_OFFSET && value==MHI_SOC_RESET_REQ);resets++; }

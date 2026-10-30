@@ -144,3 +144,13 @@ bodies byte for byte. test-lifetime-pin-mutations.py requires unsafe variants
 to compile and then fail behavioral assertions. This metadata-only owner is
 not yet connected to probe or recovery; it does not fence DMA, retain MSI/BAR
 resources or prove operational recovery. Those lifecycle guards remain pending.
+
+A separate SRCU gate now closes short backing-resource operations permanently
+on detach. It joins recovery-notification enqueueing before teardown cancels
+work; it deliberately does not join long users waiting for a physical fence.
+Runtime creation unwinds the first SRCU owner if the second cannot initialize.
+Detached owners reject new users, recovery frames, startup, next-generation
+opening and Mission readiness. Concurrent runtime tests cover both join races
+and verify closure creates no DMA-fence/retirement receipt.
+DMA/MMIO call sites, synchronous PCI/host invalidation and IRQ/MSI/BAR cleanup
+are not yet wired through this gate; the feature remains unactivated.

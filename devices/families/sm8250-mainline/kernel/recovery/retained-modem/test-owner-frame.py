@@ -48,7 +48,7 @@ def main():
     subprocess.run(command, check=True)
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=1',
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
-    cases = ['success', 'duplicate-release', 'atomic-context', 'irqs-disabled', 'disabled', 'diagnostic', 'wrong-board', 'wrong-device',
+    cases = ['success', 'duplicate-release', 'atomic-context', 'irqs-disabled', 'disabled', 'detached', 'late-detach', 'diagnostic', 'wrong-board', 'wrong-device',
              'wrong-subsystem', 'vf', 'bad-profile', 'missing-baseline',
              'wrong-host', 'removed', 'wrong-rc', 'extra-endpoint',
              'foreign-pci-owner', 'foreign-driver', 'managed-dma',

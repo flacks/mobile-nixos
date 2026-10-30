@@ -27,13 +27,21 @@ def main():
 #define spin_unlock_irqrestore(p,f) do { (void)(p); (void)(f); } while(0)
 #define might_sleep() ((void)0)
 #define wait_event(w,condition) do { (void)(w); REQUIRE(condition); } while(0)
+struct srcu_struct { int unused; };
+/* Single-thread SRCU peer; runtime-lifetime.c covers concurrent closure. */
+static int srcu_read_lock(struct srcu_struct *s)
+{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
+static void srcu_read_unlock(struct srcu_struct *s, int token)
+{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+
 struct mhi_controller;
 struct mhi_recovery_epoch { int phase; bool old_retired; u64 generation,source_generation; };
 struct mhi_recovery_runtime { struct mutex irq_lock; bool irqs_enabled,blocked;
  struct { void *image; bool inflight; } bhi;
  struct mhi_recovery_epoch epoch; int lock,fence_event;
  u64 context_generation,retired_generation,joined_generation;
- bool requested,draining,users_drained;
+ bool requested,draining,users_drained,detached;
+ struct srcu_struct operations;
  void (*request)(struct mhi_controller*,u64);
 };
 '''
@@ -56,6 +64,7 @@ struct mhi_recovery_runtime { struct mutex irq_lock; bool irqs_enabled,blocked;
     prefix = prefix.replace('static void mhi_recovery_wait_for_retirement(struct mhi_controller*,u64);', '')
     runtime_source = (args.source / 'drivers/bus/mhi/host/recovery-runtime.c').read_text()
     bodies = '\n\n'.join(function(runtime_source, name) for name in [
+        'mhi_recovery_operation_get', 'mhi_recovery_operation_put',
         'mhi_recovery_context_generation', 'mhi_recovery_request_generation',
         'mhi_recovery_request', 'mhi_recovery_wait_for_retirement', 'mhi_recovery_open_next'])
     hook = r'''

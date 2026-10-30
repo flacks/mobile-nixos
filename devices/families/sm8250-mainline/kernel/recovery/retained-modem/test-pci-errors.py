@@ -31,6 +31,7 @@ def main():
         ['mhi_recovery_context_generation', 'mhi_recovery_request_generation', 'mhi_recovery_request']))
     fixture = fixture.replace('/* ACTUAL_CALLBACKS */', '\n'.join(extract(source, name) for name in
         ['mhi_pci_error_detected', 'mhi_pci_slot_reset', 'mhi_pci_reset_prepare', 'mhi_pci_reset_done']))
+    fixture=fixture.replace('/* ACTUAL_OPERATION */','\n'.join(extract(runtime,n) for n in ['mhi_recovery_operation_get','mhi_recovery_operation_put']))
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated=args.workdir/'pci-errors.c'; generated.write_text(fixture)
     binary=args.workdir/'pci-errors'

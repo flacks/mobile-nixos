@@ -200,6 +200,12 @@ static void mhi_deinit_dev_ctxt(struct mhi_controller *c)
 	c->mhi_ctxt = NULL;
 }
 
+/* Single-thread SRCU peer; runtime-lifetime.c covers concurrent closure. */
+static int srcu_read_lock(struct srcu_struct *s)
+{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
+static void srcu_read_unlock(struct srcu_struct *s, int token)
+{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+/* ACTUAL_OPERATION */
 /* ACTUAL_FUNCTIONS */
 
 static void fence(struct mhi_controller *c, bool complete)

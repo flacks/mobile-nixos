@@ -124,6 +124,7 @@ static struct iommu_domain *iommu_get_domain_for_dev(struct device *dev)
 	REQUIRE(dev == &endpoint.dev); domain_reads++;
 	if (is("domain-null")) return NULL;
 	if (is("domain-change") && domain_reads > 1) return &foreign;
+	if (is("late-detach") && domain_reads > 1) runtime.detached = true;
 	if (is("adopt-domain")) return &foreign;
 	return &domain;
 }
@@ -175,6 +176,7 @@ int main(int argc, char **argv)
 	runtime.context_generation = runtime.epoch.generation = 1;
 	runtime.epoch.endpoint = &endpoint.dev; runtime.epoch.domain = &domain;
 	if (is("disabled")) p.mhi_cntrl.recovery = NULL;
+	if (is("detached")) runtime.detached = true;
 	if (is("diagnostic")) retained_diagnostic = true;
 	if (is("wrong-board")) board = false;
 	if (is("wrong-device")) endpoint.device = 0;
@@ -241,6 +243,7 @@ int main(int argc, char **argv)
 		baseline();
 	} else {
 		REQUIRE(ret < 0 && !p.recovery_pm_held);
+		if (is("detached")) REQUIRE(!pm_gets && !domain_reads);
 		baseline();
 	}
 	printf("PASS: actual owner frame %s\n", mode);

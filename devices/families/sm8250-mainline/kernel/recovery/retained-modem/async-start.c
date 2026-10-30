@@ -65,6 +65,12 @@ static void mutex_unlock(struct mutex *m)
 { REQUIRE(m->held);m->held=false; if(is("late-notification")) runtime.context_generation++; }
 static void notify(struct mhi_controller *c,u64 generation)
 { REQUIRE(!c->pm_mutex.held && !spin_owner && generation==runtime.context_generation);notices++; }
+/* Single-thread SRCU peer; runtime-lifetime.c covers concurrent closure. */
+static int srcu_read_lock(struct srcu_struct *s)
+{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
+static void srcu_read_unlock(struct srcu_struct *s, int token)
+{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+/* ACTUAL_OPERATION */
 /* ACTUAL_RUNTIME */
 static void mhi_assert_dev_wake(struct mhi_controller *c,bool force) { (void)c;(void)force; }
 static void mhi_deassert_dev_wake(struct mhi_controller *c,bool force) { (void)c;(void)force; }
