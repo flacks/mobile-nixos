@@ -404,3 +404,16 @@ The eight extra legacy constructor cases preserve VF configuration/DMA width,
 Sahara fallback, sideband/EDL callbacks and normal work/timer setup. None of this
 is physical startup/recovery acceptance. Qualified shutdown/control, generation
 startup failure recovery, Mission-bound PM lifetime and actual selection remain.
+
+
+Endpoint suspend now requires the current generation's actual Mission receipt
+(`TRANSPORT_READY`) in addition to the consumed power-up identity. The system
+callback checks before taking its owned PM-disable vote; runtime and fast paths
+check before status, timer, PCI or save-state effects. A refused suspend releases
+its operation lease. Loader runtime get/put keep their power-up admission and
+balanced accounting during BOOTING/STARTING; requiring Mission there would
+prevent firmware loading. The generic controller path remains unchanged.
+140 PM cases cover initial/restart loading, unavailable/stale epochs, normal
+system/runtime/fast pairs and closure races; six compiled missing-guard or lease
+variants are rejected. These are endpoint callback/readiness proofs, not full
+firmware/service PM-policy or physical recovery acceptance.

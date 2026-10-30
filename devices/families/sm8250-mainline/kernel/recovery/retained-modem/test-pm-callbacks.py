@@ -70,6 +70,8 @@ def main():
         names.insert(0, 'mhi_pci_system_pm_put')
     if re.search(r'^static bool mhi_pci_recovery_pm_ready\(', source, re.M):
         names.insert(0, 'mhi_pci_recovery_pm_ready')
+    if re.search(r'^static bool mhi_pci_recovery_suspend_ready\(', source, re.M):
+        names.insert(0, 'mhi_pci_recovery_suspend_ready')
     fixture = (directory / 'pm-callbacks.c').read_text()
     fixture = fixture.replace('/* PRIMARY_PM_APIS */', '\n'.join(declarations))
     fixture = fixture.replace('/* ACTUAL_PM_FUNCTIONS */', '\n\n'.join(extract(source, n) for n in names))
@@ -103,6 +105,9 @@ def main():
                                             'duplicate-suspend', 'duplicate-resume']]
     cases += [('fast-cycle', state) for state in ['normal', 'blocked', 'detached',
                                                  'duplicate-suspend', 'duplicate-resume']]
+    cases += [(action, state) for action in ['runtime-suspend', 'system-suspend', 'fast-suspend']
+              for state in ['loading-boot', 'loading-restart', 'phase-unavailable', 'stale-epoch']]
+    cases += [('pair', state) for state in ['loading-boot', 'loading-restart']]
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=1',
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     for action, state in cases:

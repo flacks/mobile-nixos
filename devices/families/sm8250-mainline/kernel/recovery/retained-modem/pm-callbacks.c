@@ -100,10 +100,11 @@ static void setup_pm(void)
     p.info=&info;endpoint.data=&p;host_bridge.dev.parent=&host;
     c->cntrl_dev=&endpoint.dev;c->recovery=&r;c->mhi_dev=&mhi_device;
     c->regs=registers;c->irq=irqs;c->mhi_event=&event;c->total_ev_rings=1;
-    c->ee=MHI_EE_AMSS;c->pm_state=MHI_PM_M0;
+    c->ee=MHI_EE_AMSS;c->pm_state=MHI_PM_M0;c->mission_mode_done=true;
     r.epoch.endpoint=&endpoint.dev;r.epoch.domain=&domain;
     r.epoch.generation=r.context_generation=1;r.core_registered=true;
     r.power_up_generation=1;c->mhi_ctxt=c;
+    r.epoch.phase=MHI_RECOVERY_TRANSPORT_READY;
     r.irqs_registered=r.irqs_enabled=true;
     REQUIRE(!init_srcu_struct(&r.operations));spin_lock_init(&r.lock);mutex_init(&r.irq_lock);spin_lock_init(&p.retained_mmio_lock);
     REQUIRE(!pthread_rwlock_init(&c->pm_lock,NULL));init_waitqueue_head(&c->state_event);
@@ -129,6 +130,17 @@ static void setup_pm(void)
     if(state("pre-start")){r.power_up_generation=0;c->mhi_ctxt=NULL;}
     if(state("prepared-not-started"))r.power_up_generation=0;
     if(state("stale-start"))r.power_up_generation=2;
+    if(state("loading-boot")||state("loading-restart")){
+        r.epoch.phase=state("loading-boot")?MHI_RECOVERY_BOOTING:MHI_RECOVERY_STARTING;
+        c->mission_mode_done=false;c->ee=MHI_EE_SBL;
+        if(state("loading-restart")){
+            r.epoch.generation=r.context_generation=r.power_up_generation=2;
+            r.epoch.source_generation=1;r.retired_generation=1;
+            r.epoch.old_retired=r.epoch.retirement_verified=r.epoch.effect_consumed=true;
+        }
+    }
+    if(state("phase-unavailable"))r.epoch.phase=MHI_RECOVERY_UNAVAILABLE;
+    if(state("stale-epoch"))r.epoch.generation=2;
     if(is("put"))usage=1;
     if(c->recovery&&strstr(mode,"resume")&&strncmp(mode,"runtime",7))
         set_bit(MHI_PCI_DEV_SYSTEM_PM_DISABLED,&p.status);
@@ -149,6 +161,8 @@ int main(int argc,char **argv)
     }
     bool accounting=is("pair")||is("put");
     bool refused=state("blocked")||state("initializing")||state("detached")||state("owned")||state("no-data")||state("pre-start")||state("prepared-not-started")||state("stale-start");
+    if((is("runtime-suspend")||is("system-suspend")||is("fast-suspend"))&&
+       (state("loading-boot")||state("loading-restart")||state("phase-unavailable")||state("stale-epoch")))refused=true;
     if(state("held")){
         pthread_t actor_thread,close_thread;
         REQUIRE(!pthread_create(&actor_thread,NULL,pm_actor,NULL));
