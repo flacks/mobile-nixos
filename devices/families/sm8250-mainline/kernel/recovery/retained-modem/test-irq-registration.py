@@ -24,7 +24,7 @@ def main():
     prefix = (directory / 'runtime-lifetime.c').read_text().split('/* ACTUAL_MHI_CONSTANTS */')[0]
     prefix = prefix.replace('struct mhi_controller {',
                             'struct mhi_event { bool offload_ev; unsigned int irq; int task; };\nstruct mhi_controller {')
-    prefix = prefix.replace('void *mhi_ctxt;', 'void *mhi_ctxt;\n\tstruct mhi_event *mhi_event;\n\tunsigned int total_ev_rings, nr_irqs;\n\tunsigned long irq_flags;\n\tstruct device *cntrl_dev;\n\tint *irq;')
+    prefix = prefix.replace('void *mhi_ctxt;', 'void *mhi_ctxt;\n\tstruct mhi_event *mhi_event;\n\tunsigned int total_ev_rings, nr_irqs;\n\tunsigned long irq_flags;\n\tint *irq;')
     root = args.source / 'drivers/bus/mhi/host'
     fixture = prefix + (directory / 'irq-registration.c').read_text()
     for marker, path in [('POLICY_HEADER', args.source / 'include/linux/mhi-recovery.h'),
@@ -61,7 +61,7 @@ def main():
     cases = ['distinct', 'shared', 'offload', 'legacy', 'duplicate-setup',
              'primary-fails', 'event-fails', 'event-out-of-range', 'detached-setup',
              'blocked-setup', 'detach-enabled', 'detach-disabled', 'held-enable',
-             'held-token', 'not-registered-enable']
+             'held-token', 'not-registered-enable', 'initializing-setup', 'initializing-requested']
     for case in cases:
         run = subprocess.run([str(binary), case], env=env, capture_output=True, text=True, timeout=10)
         if run.returncode:

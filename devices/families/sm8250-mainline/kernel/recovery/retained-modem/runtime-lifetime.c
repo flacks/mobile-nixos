@@ -103,6 +103,8 @@ struct mhi_controller {
 	int ee;
 	uint32_t pm_state;
 	void *mhi_ctxt;
+	void *sfr, *fbc_image, *rddm_image;
+	struct device *cntrl_dev;
 };
 struct mhi_device {
 	struct device dev;
@@ -148,7 +150,11 @@ static void setup(void)
 	parent.mhi_cntrl = child.mhi_cntrl = &c;
 	parent.dev.bus = child.dev.bus = &mhi_bus_type;
 	c.mhi_dev = &parent;
+	c.cntrl_dev = &endpoint;
 	REQUIRE(!mhi_recovery_runtime_init(&c, &r, &endpoint, &domain, request));
+	/* Typed metadata-constructor peer; dedicated core/IRQ suites run producers. */
+	r.core_registered = r.irqs_registered = true;
+	REQUIRE(!mhi_recovery_publish_initial(&c));
 	mhi_recovery_child_init(&child);
 	REQUIRE(child.recovery_generation == 1);
 	REQUIRE(!mhi_recovery_transport_ready(&r.epoch, 1));
@@ -239,7 +245,7 @@ int main(int argc, char **argv)
 	struct mhi_device next;
 	int token, ret;
 	REQUIRE(argc == 2);
-	child.mhi_cntrl = &c;
+	parent.mhi_cntrl = child.mhi_cntrl = &c;
 	if (!strcmp(argv[1], "legacy")) {
 		REQUIRE(mhi_recovery_user_get(&child, false) == 0);
 		mhi_recovery_user_put(&c, 0);
@@ -257,6 +263,56 @@ int main(int argc, char **argv)
 		REQUIRE(!c.recovery && srcu_init_calls == srcu_fail_call);
 		REQUIRE(srcu_cleanup_calls == srcu_fail_call - 1);
 		return 0;
+	}
+	if (!strcmp(argv[1], "unpublished-runtime")) {
+		c.mhi_dev = &parent;
+		REQUIRE(!mhi_recovery_runtime_init(&c, &r, &endpoint, &domain, request));
+		mhi_recovery_child_init(&child);
+		REQUIRE(mhi_recovery_blocked(&c));
+		REQUIRE(mhi_recovery_user_get(&child, false) == -ESHUTDOWN);
+		REQUIRE(mhi_recovery_user_get(&child, true) == -ESHUTDOWN);
+		REQUIRE(mhi_recovery_user_get(&parent, true) == -ESHUTDOWN);
+		REQUIRE(mhi_recovery_request_generation(&c, 1) == -ESHUTDOWN && !requests);
+		r.blocked = false; c.mhi_ctxt = &c;
+		REQUIRE(mhi_recovery_power_up_begin(&c, 1) == -ESHUTDOWN && !r.power_up_generation);
+		r.blocked = true; c.mhi_ctxt = NULL;
+		token = mhi_recovery_operation_get(&c);
+		REQUIRE(token > 0); /* Private metadata construction still owns short operations. */
+		mhi_recovery_operation_put(&c, token);
+		finish();
+		return 0;
+	}
+	if (!strncmp(argv[1], "initial-", 8)) {
+		const char *name = argv[1] + 8;
+		c.mhi_dev = &parent; c.cntrl_dev = &endpoint;
+		REQUIRE(!mhi_recovery_runtime_init(&c, &r, &endpoint, &domain, request));
+		REQUIRE(r.initializing && r.blocked && !r.core_registered && !r.irqs_registered);
+		r.core_registered = r.irqs_registered = true;
+		if (!strcmp(name, "no-core")) r.core_registered = false;
+		if (!strcmp(name, "no-irqs")) r.irqs_registered = false;
+		if (!strcmp(name, "no-root")) c.mhi_dev = NULL;
+		if (!strcmp(name, "enabled")) r.irqs_enabled = true;
+		if (!strcmp(name, "context")) c.mhi_ctxt = &c;
+		if (!strcmp(name, "sfr")) c.sfr = &c;
+		if (!strcmp(name, "fbc")) c.fbc_image = &c;
+		if (!strcmp(name, "rddm")) c.rddm_image = &c;
+		if (!strcmp(name, "bhi")) r.bhi.image = (struct image_info *)&c;
+		if (!strcmp(name, "inflight")) r.bhi.inflight = true;
+		if (!strcmp(name, "requested")) r.requested = true;
+		if (!strcmp(name, "draining")) r.draining = true;
+		if (!strcmp(name, "generation")) r.context_generation = 2;
+		if (!strcmp(name, "phase")) r.epoch.phase = MHI_RECOVERY_STARTING;
+		if (!strcmp(name, "endpoint")) r.epoch.endpoint = &parent.dev;
+		if (!strcmp(name, "domain")) r.epoch.domain = NULL;
+		if (!strcmp(name, "detached")) REQUIRE(!mhi_recovery_detach(&c));
+		ret = mhi_recovery_publish_initial(&c);
+		if (!strcmp(name, "success") || !strcmp(name, "duplicate")) {
+			REQUIRE(!ret && !r.initializing && !r.blocked);
+			REQUIRE(!r.epoch.dma_fenced && !r.retired_generation && !r.power_up_generation);
+			if (!strcmp(name, "duplicate"))
+				REQUIRE(mhi_recovery_publish_initial(&c) == -EALREADY && !r.blocked);
+		} else REQUIRE(ret < 0 && r.initializing && r.blocked);
+		REQUIRE(!requests); finish(); return 0;
 	}
 	setup();
 	if (!strcmp(argv[1], "operation-reader") || !strcmp(argv[1], "blocked-operation")) {

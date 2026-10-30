@@ -82,6 +82,8 @@ int main(int argc,char **argv)
     if(is("shared"))for(int i=0;i<3;i++)events[i].irq=0;
     if(is("offload"))events[1].offload_ev=true;
     if(is("event-out-of-range"))events[1].irq=4;
+    if(!strncmp(mode,"initializing-",13)){r.initializing=true;r.blocked=true;}
+    if(is("initializing-requested"))r.requested=true;
     if(is("detached-setup"))REQUIRE(!mhi_recovery_detach(&c));
     if(is("blocked-setup"))r.blocked=true;
     if(is("not-registered-enable")){
@@ -89,7 +91,7 @@ int main(int argc,char **argv)
         goto done;
     }
     int ret=mhi_init_irq_setup(&c);
-    if(is("detached-setup")||is("blocked-setup"))REQUIRE(ret==-ESHUTDOWN && !requests && !frees);
+    if(is("detached-setup")||is("blocked-setup")||is("initializing-requested"))REQUIRE(ret==-ESHUTDOWN && !requests && !frees);
     else if(is("primary-fails")||is("event-fails")||is("event-out-of-range")){
         REQUIRE(ret<0 && frees==(is("primary-fails")?0:2));
         REQUIRE(!r.irqs_registered && !r.irqs_enabled);

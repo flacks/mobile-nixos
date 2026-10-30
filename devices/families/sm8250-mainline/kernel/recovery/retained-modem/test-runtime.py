@@ -44,14 +44,17 @@ def main():
     subprocess.run(command, check=True)
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=1',
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
-    cases = [args.case] if args.case else ['legacy', 'active-reader',
+    cases = [args.case] if args.case else ['legacy', 'unpublished-runtime', 'active-reader',
         'blocked-new-use', 'blocked-cleanup', 'retired-child', 'stale-child',
         'fence-wait', 'bad-witness', 'failed-fence-retained', 'reader-drain',
         'next-generation', 'early-reopen', 'live-child-refusal',
         'retirement-not-fence', 'premature-retire', 'stale-request', 'worker-not-joined',
         'start-without-worker-receipt', 'first-srcu-fails', 'second-srcu-fails',
         'operation-reader', 'blocked-operation', 'detach-operation', 'detach-notification',
-        'detached-users', 'detached-next', 'detached-start', 'detached-mission']
+        'detached-users', 'detached-next', 'detached-start', 'detached-mission',
+        *['initial-' + name for name in ['success', 'duplicate', 'no-core', 'no-irqs',
+            'no-root', 'enabled', 'context', 'sfr', 'fbc', 'rddm', 'bhi', 'inflight',
+            'requested', 'draining', 'generation', 'phase', 'endpoint', 'domain', 'detached']]]
     for case in cases:
         subprocess.run([str(binary), case], env=env, timeout=10, check=True)
     print(f'PASS: {len(cases)} actual-C concurrent runtime lifetime cases')

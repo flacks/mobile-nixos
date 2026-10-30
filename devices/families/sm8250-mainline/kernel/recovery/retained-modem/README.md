@@ -207,3 +207,35 @@ probe/shutdown/status/control publication remain unfinished. In particular, the
 legacy unregister/free path is not a valid published operational-owner teardown.
 The optional feature is still unactivated; these guards alone do not qualify
 modem recovery.
+
+Manual PCI resource construction now owns its BAR mapping/reservation, enable
+vote, MSI allocation, IRQ-number array and cloned event configuration. MASTER
+stays masked, shared-vector fallback changes only the clone, and partial failure
+unwinds acquired resources once. Rollback refuses published resources and the
+actual core-registration ledger. After closing/joining short operations, it
+checks for late DMA/IRQ owners before any release. test-pci-resources.py executes
+the constructor and rollback, including a held operation which installs a late
+SFR owner. Its peers import twelve primary PCI declarations and check their
+provenance against full native headers. This constructor remains unwired until
+the original-owner bootstrap and synchronous invalidation compose.
+
+Runtime initialization now closes user, cleanup, notification and startup
+admission during metadata construction. The private initial-publication entry
+requires complete real core/IRQ registration, matching original identity,
+generation one, disabled IRQs and no DMA owners. It only opens CPU admission;
+the caller must first publish the original lifetime pin. Core registration
+records completion at its actual successful end. Unregister can free only an
+unpublished, unprepared constructor; published or live-DMA owners keep metadata
+after CPU IRQ removal. An unpublished unwind clears its ledger/pointers and is
+idempotent. Failed device_add/sysfs creation also releases wakeup/root registration
+before putting the device. The core fixture runs these actual producers/callers
+with typed IRQ/synchronization leaves; separate IRQ/runtime suites run those
+owners concurrently. test-construction-mutations.py requires compiled unsafe
+variants to fail behavioral assertions.
+
+The normal probe still uses the existing managed path. Integration must select
+the manual path for the exact optional profile, keep all metadata construction
+blocked, publish the original pin/owner before any coherent allocation, and keep
+a published failed startup bound and quarantined for recovery. Early endpoint/
+root/host invalidation, poll/timer closure and guarded remove/shutdown remain
+required before exposing status/control or proposing a physical candidate.

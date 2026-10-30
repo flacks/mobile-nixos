@@ -1,0 +1,64 @@
+{
+  "source": "61n56xm0f99hn5rzpl9nhj77malkcmzq-source",
+  "headers": {
+    "include/linux/pci.h": {
+      "primary_sha256": "2f4afd51d3da5d10a721c0d198acff6f30b7ba44d554d479ba4022b5863e912e",
+      "declarations": [
+        {
+          "name": "pci_enable_device",
+          "declaration": "int __must_check pci_enable_device(struct pci_dev *dev);"
+        },
+        {
+          "name": "pci_disable_device",
+          "declaration": "void pci_disable_device(struct pci_dev *dev);"
+        },
+        {
+          "name": "pci_clear_master",
+          "declaration": "void pci_clear_master(struct pci_dev *dev);"
+        },
+        {
+          "name": "pci_read_config_word",
+          "declaration": "int pci_read_config_word(const struct pci_dev *dev, int where, u16 *val);"
+        },
+        {
+          "name": "pci_request_region",
+          "declaration": "int __must_check pci_request_region(struct pci_dev *, int, const char *);"
+        },
+        {
+          "name": "pci_release_region",
+          "declaration": "void pci_release_region(struct pci_dev *, int);"
+        },
+        {
+          "name": "pci_alloc_irq_vectors",
+          "declaration": "int pci_alloc_irq_vectors(struct pci_dev *dev, unsigned int min_vecs,\n\t\t\t  unsigned int max_vecs, unsigned int flags);"
+        },
+        {
+          "name": "pci_free_irq_vectors",
+          "declaration": "void pci_free_irq_vectors(struct pci_dev *dev);"
+        },
+        {
+          "name": "pci_irq_vector",
+          "declaration": "int pci_irq_vector(struct pci_dev *dev, unsigned int nr);"
+        }
+      ],
+      "inline_reference": {
+        "name": "pci_name",
+        "body": "static inline const char *pci_name(const struct pci_dev *pdev)\n{\n\treturn dev_name(&pdev->dev);\n}",
+        "declaration": "extern const char *pci_name(const struct pci_dev *pdev);"
+      }
+    },
+    "include/asm-generic/pci_iomap.h": {
+      "primary_sha256": "2929e92da5a1952c814479e8967b19fcdae257e697df24d5fc13bfbac6209aa0",
+      "declarations": [
+        {
+          "name": "pci_iomap",
+          "declaration": "extern void __iomem *pci_iomap(struct pci_dev *dev, int bar, unsigned long max);"
+        },
+        {
+          "name": "pci_iounmap",
+          "declaration": "extern void pci_iounmap(struct pci_dev *dev, void __iomem *);"
+        }
+      ]
+    }
+  }
+}

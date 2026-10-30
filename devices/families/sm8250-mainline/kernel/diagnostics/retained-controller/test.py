@@ -31,7 +31,7 @@ def main():
         exe = Path(work) / "test"
         command = shlex.split(os.environ.get("HOST_CC", "cc")) + ["-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-parameter", str(c), "-o", str(exe)]
         if args.sanitize:
-            command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer"]
+            command += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie"]
         core = (args.source / "drivers/bus/mhi/host/main.c").read_text()
         init = (args.source / "drivers/bus/mhi/host/init.c").read_text()
         pm = (args.source / "drivers/bus/mhi/host/pm.c").read_text()
@@ -55,6 +55,9 @@ def main():
         runtime_header = args.source / "drivers/bus/mhi/host/recovery-internal.h"
         if runtime_header.exists():
             operation_api = "#define COLD_HAS_RECOVERY_RUNTIME 1\n"
+            if "mhi_recovery_publish_initial" in runtime_header.read_text():
+                operation_api += "#define COLD_HAS_INITIAL_CONSTRUCTION 1\n"
+                cold += "\n\n" + function((args.source / "drivers/bus/mhi/host/recovery-runtime.c").read_text(), "mhi_recovery_publish_initial")
             for path in [args.source / "include/linux/mhi-recovery.h", runtime_header]:
                 operation_api += re.sub(r'^#include [^\n]+\n', '', path.read_text(), flags=re.M) + "\n"
         c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* OFFLINE CODE */", offline).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro).replace("/* PRODUCTION MHI STATE */", state_enum.group()).replace("/* PRODUCTION QUEUE API */", queue_api.group()).replace("/* PRODUCTION OPERATION API */", operation_api))
@@ -63,6 +66,8 @@ def main():
         if runtime_header.exists():
             core_cases += [f'{prefix}{kind}' for prefix in ['unregistered-', 'blocked-irq-']
                            for kind in ['primary', 'threaded', 'event']]
+        if "COLD_HAS_INITIAL_CONSTRUCTION" in operation_api:
+            core_cases += ["operational-register", "operational-register-fails", "operational-add-fails", "operational-sysfs-fails", "operational-publish", "operational-live-context"]
         for case in core_cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print(f"PASS: {len(core_cases)} cold/normal core/registration-to-offline cases")
