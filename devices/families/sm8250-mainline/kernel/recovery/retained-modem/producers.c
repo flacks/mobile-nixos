@@ -30,6 +30,7 @@ struct mhi_pci_device {
     unsigned long status;
     unsigned int poll_count;
     bool retained_owned;
+    bool recovery_private;
     spinlock_t retained_mmio_lock;
     void *pci_state;
     bool probe_held, reset_on_remove;
@@ -160,6 +161,7 @@ int main(int argc,char **argv)
     init_waitqueue_head(&c->state_event);
     set_bit(MHI_PCI_DEV_STARTED,&p.status);set_bit(MHI_PCI_DEV_POLL_ENABLED,&p.status);
     if(strstr(mode,"legacy"))c->recovery=NULL;
+    if(strstr(mode,"private")){c->recovery=NULL;p.recovery_private=true;}
     if(strstr(mode,"blocked"))r.blocked=true;
     if(strstr(mode,"initializing"))r.initializing=true;
     if(strstr(mode,"detached"))REQUIRE(!mhi_recovery_detach(c));
@@ -185,6 +187,7 @@ int main(int argc,char **argv)
         if(!strncmp(mode,"remove",6))mhi_pci_remove(&endpoint);else mhi_pci_shutdown(&endpoint);
         teardown_entry=false;
         if(strstr(mode,"no-data"))REQUIRE(!r.detached&&!legacy_releases&&!power_changes&&!cancels);
+        else if(p.recovery_private&&!c->recovery)REQUIRE(!legacy_releases&&!power_changes&&!r.detached&&!cancels&&c->mhi_ctxt==context&&c->sfr==sfr);
         else if(!c->recovery)REQUIRE(legacy_releases==4&&power_changes==(int)is("shutdown-legacy")&&!r.detached);
         else{
             REQUIRE(r.detached&&r.blocked&&p.retained_owned&&timer_shutdown);

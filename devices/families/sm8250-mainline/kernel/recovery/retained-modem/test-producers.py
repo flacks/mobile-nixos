@@ -20,6 +20,7 @@ def main():
     parser.add_argument('--workdir', type=Path, required=True)
     parser.add_argument('--sanitize', action='store_true')
     parser.add_argument('--teardown', action='store_true')
+    parser.add_argument('--case')
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     extract = runpy.run_path(str(directory / 'test-channels.py'))['function']
@@ -148,7 +149,10 @@ def main():
         cases += ['close', 'close-duplicate', 'close-poll-context', 'close-recovery-context', 'close-interrupt']
     if args.teardown:
         cases = ['remove', 'remove-duplicate', 'remove-initializing', 'shutdown',
-                 'remove-no-data', 'shutdown-no-data', 'remove-legacy', 'shutdown-legacy']
+                 'remove-no-data', 'shutdown-no-data', 'remove-legacy', 'shutdown-legacy',
+                 'remove-private', 'shutdown-private']
+    if args.case:
+        cases = [args.case]
     for case in cases:
         run = subprocess.run([str(binary), case], env=env, capture_output=True, text=True, timeout=10)
         if run.returncode:

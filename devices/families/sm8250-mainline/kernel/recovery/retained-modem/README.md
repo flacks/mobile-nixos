@@ -236,9 +236,9 @@ variants to fail behavioral assertions.
 The normal probe still uses the existing managed path. Integration must select
 the manual path for the exact optional profile, keep all metadata construction
 blocked, publish the original pin/owner before any coherent allocation, and keep
-a published failed startup bound and quarantined for recovery. Early endpoint/
-root/host invalidation, poll/timer closure and guarded remove/shutdown remain
-required before exposing status/control or proposing a physical candidate.
+a published failed startup bound and quarantined for recovery. Original-owner bootstrap, qualified physical shutdown, raw/PM operation gates
+and status/control integration remain required before proposing a physical
+candidate.
 
 Polling start, whole poll work including its final rearm, health work including
 its final timer/work enqueue, PCI liveness reads and status callbacks now hold
@@ -252,8 +252,8 @@ the physical fence. Permanent CPU closure joins first, shuts the health timer
 down irreversibly, cancels poll/recovery work, then removes CPU IRQ handlers.
 It rejects interrupt and self-cancellation contexts, retains controller/DMA
 metadata and creates no physical-fence or retirement receipt. The close helper
-will be connected by original-owner invalidation and guarded teardown; normal
-probe still does not activate the optional feature.
+is connected to original-owner invalidation and guarded teardown; normal probe
+still does not activate the optional feature.
 
 test-producers.py imports actual MHI enums, constants and adapter declarations,
 and executes the real producers, quiescence and permanent closure against
@@ -274,12 +274,44 @@ reject lost or duplicated votes. This accounting never grants a reset replay.
 
 Actual PCI remove/shutdown now route operational owners through CPU closure and
 retain their original core/private/DMA metadata. Missing driver data is tolerated;
-the unchanged generic teardown still runs for ordinary controllers. The eight
-teardown cases include generic and repeated/unpublished operational teardown,
+the unchanged generic teardown still runs for ordinary controllers. The ten
+teardown cases include generic, private pre-runtime and repeated/unpublished
+operational teardown,
 with actual public MHI declarations and four primary PCI references. The
 operational whole-kernel power-state notification still needs a qualified live
 owner before activation; this guard does not infer physical safety from D3hot.
 
-Early endpoint/root/host invalidation and original-owner bootstrap remain
-unfinished. The existing normal probe still does not instantiate this optional
-runtime; there is no operational activation parameter in this development slice.
+Original-owner reservation now precedes resource/runtime construction and owns
+its private module and endpoint/root/host references. Synchronous early bus
+notifications record deletion during construction, preventing publication. After
+publication they permanently close/join CPU operations before driver-core backing
+teardown. Published or ambiguous owners retain their original record and refs
+for this boot; clean unpublished rollback can release them only after pin abort,
+core/IRQ closure and complete manual resource release. A failed pre-runtime
+private owner is also protected from legacy remove/shutdown cleanup.
+
+Publication checks the original domain, complete manual resource ledger and
+actual core/IRQ constructor, commits the QCOM lifetime pin, then opens CPU
+admission under the same lock used by invalidation. A concurrent deletion or
+failed CPU opening retains a closed owner. This is neither hardware startup nor
+a DMA-fence/readiness receipt. Primary PCI/platform bus notifiers run before
+ordinary teardown listeners and never veto driver removal.
+
+PCI and platform listeners register before the PCI driver. Owner reservation
+refuses entry until driver registration itself succeeds, since registration can
+fail after probing. A locked deferred-probe handshake retries only when needed;
+init never returns failure after allowing a probe to publish ownership. Listener
+unwind and module exit retain observation through driver removal.
+
+test-owner-invalidation.py composes the actual owner/init/notifier functions with
+actual permanent CPU closure and runtime publication. Its 52 cases cover early
+construction deletion, domain mismatch, failed/ambiguous pin acquisition and
+abort, synchronous held-operation invalidation, all three original identities,
+clean rollback, published retention, and init unwind/publication ordering. The
+leaf peers import primary kernel declarations; 18 compiled unsafe variants must
+fail behavioral assertions in strict and fatal sanitizer modes. Kernel native
+compilation remains required for the full API/driver boundary.
+
+Original-owner bootstrap, raw/PM gates, qualified physical shutdown and public
+status/control remain unfinished. The normal probe still does not instantiate
+this optional runtime; there is no operational activation parameter.

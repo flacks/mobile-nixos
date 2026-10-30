@@ -47,7 +47,7 @@ struct mhi_recovery_runtime;
 struct mhi_controller {struct device *cntrl_dev;void *regs;size_t reg_len;dma_addr_t iova_start,iova_stop;void *fw_image,*edl_image,*sahara_fw;bool embedded_sbl,resume_wake_vote,sfr_support,diagnostic_probe_hold;void *read_reg,*write_reg,*status_cb,*runtime_get,*runtime_put,*edl_trigger,*wake_get,*wake_put,*wake_toggle;unsigned mru;const char *name;int pm_state,nr_irqs;int *irq;struct mhi_recovery_runtime *recovery;};
 struct mhi_pci_dev_info {const char *name;const struct mhi_controller_config *config,*vf_config;unsigned vf_dma_data_width,dma_data_width,bar_num,mru_default;void *fw,*edl,*sahara_fw;bool poll_events,embedded_sbl,reset_on_remove,edl_trigger,sideband_wake,no_m3;};
 struct pci_saved_state {int unused;};
-struct mhi_pci_device {struct mhi_controller mhi_cntrl;const struct mhi_pci_dev_info *info;int retained_mmio_lock,recovery_work,poll_work,health_check_timer;bool reset_on_remove,retained_owned,probe_held,cold_pin;unsigned long status;struct pci_saved_state *pci_state;struct device *cold_pm_devs[3];unsigned cold_pm_held;};
+struct mhi_pci_device {struct mhi_controller mhi_cntrl;const struct mhi_pci_dev_info *info;int retained_mmio_lock,recovery_work,poll_work,health_check_timer;bool reset_on_remove,retained_owned,recovery_private,probe_held,cold_pin;unsigned long status;struct pci_saved_state *pci_state;struct device *cold_pm_devs[3];unsigned cold_pm_held;};
 struct pci_device_id {uintptr_t driver_data;};
 static struct event_config events[3];
 static const struct mhi_controller_config config={.num_events=3,.event_cfg=events};

@@ -1,0 +1,112 @@
+{
+  "source": "/nix/store/61n56xm0f99hn5rzpl9nhj77malkcmzq-source",
+  "headers": {
+    "include/linux/notifier.h": [
+      {
+        "name": "notifier_fn_t",
+        "text": "typedef\tint (*notifier_fn_t)(struct notifier_block *nb,\n\t\t\tunsigned long action, void *data);",
+        "emit": true
+      },
+      {
+        "name": "notifier_block",
+        "text": "struct notifier_block {\n\tnotifier_fn_t notifier_call;\n\tstruct notifier_block __rcu *next;\n\tint priority;\n};",
+        "emit": true
+      },
+      {
+        "name": "NOTIFY_DONE",
+        "text": "#define NOTIFY_DONE\t\t0x0000\t\t/* Don't care */",
+        "emit": true
+      },
+      {
+        "name": "NOTIFY_OK",
+        "text": "#define NOTIFY_OK\t\t0x0001\t\t/* Suits me */",
+        "emit": true
+      }
+    ],
+    "include/linux/device/bus.h": [
+      {
+        "name": "bus events",
+        "text": "enum bus_notifier_event {\n\tBUS_NOTIFY_ADD_DEVICE,\n\tBUS_NOTIFY_DEL_DEVICE,\n\tBUS_NOTIFY_REMOVED_DEVICE,\n\tBUS_NOTIFY_BIND_DRIVER,\n\tBUS_NOTIFY_BOUND_DRIVER,\n\tBUS_NOTIFY_UNBIND_DRIVER,\n\tBUS_NOTIFY_UNBOUND_DRIVER,\n\tBUS_NOTIFY_DRIVER_NOT_BOUND,\n};",
+        "emit": true
+      },
+      {
+        "name": "bus_register_notifier",
+        "text": "int bus_register_notifier(const struct bus_type *bus, struct notifier_block *nb);",
+        "emit": true
+      },
+      {
+        "name": "bus_unregister_notifier",
+        "text": "int bus_unregister_notifier(const struct bus_type *bus, struct notifier_block *nb);",
+        "emit": true
+      }
+    ],
+    "include/linux/device.h": [
+      {
+        "name": "driver_attach",
+        "text": "int __must_check driver_attach(const struct device_driver *drv);",
+        "emit": true
+      },
+      {
+        "name": "get_device",
+        "text": "struct device *get_device(struct device *dev);",
+        "emit": true
+      },
+      {
+        "name": "put_device",
+        "text": "void put_device(struct device *dev);",
+        "emit": true
+      }
+    ],
+    "include/linux/module.h": [
+      {
+        "name": "try_module_get",
+        "text": "extern bool try_module_get(struct module *module);",
+        "emit": true
+      },
+      {
+        "name": "module_put",
+        "text": "extern void module_put(struct module *module);",
+        "emit": true
+      }
+    ],
+    "include/linux/pci.h": [
+      {
+        "name": "__pci_register_driver",
+        "text": "int __must_check __pci_register_driver(struct pci_driver *, struct module *,\n\t\t\t\t       const char *mod_name);",
+        "emit": true
+      },
+      {
+        "name": "pci_unregister_driver",
+        "text": "void pci_unregister_driver(struct pci_driver *dev);",
+        "emit": true
+      },
+      {
+        "name": "pci_register_driver wrapper",
+        "text": "#define pci_register_driver(driver)\t\t\\\n\t__pci_register_driver(driver, THIS_MODULE, KBUILD_MODNAME)",
+        "emit": true
+      },
+      {
+        "name": "pci_find_host_bridge",
+        "text": "struct pci_host_bridge *pci_find_host_bridge(struct pci_bus *bus);",
+        "emit": true
+      },
+      {
+        "name": "pci_upstream_bridge",
+        "text": "static inline struct pci_dev *pci_upstream_bridge(struct pci_dev *dev)\n{\n\tdev = pci_physfn(dev);\n\tif (pci_is_root_bus(dev->bus))\n\t\treturn NULL;\n\n\treturn dev->bus->self;\n}",
+        "emit": false
+      },
+      {
+        "name": "pci_bus_type",
+        "text": "extern const struct bus_type pci_bus_type;",
+        "emit": true
+      }
+    ],
+    "include/linux/platform_device.h": [
+      {
+        "name": "platform_bus_type",
+        "text": "extern const struct bus_type platform_bus_type;",
+        "emit": true
+      }
+    ]
+  }
+}
