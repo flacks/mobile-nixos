@@ -15,16 +15,15 @@ def main():
     parser.add_argument("--sanitize", action="store_true")
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
-    extractor = runpy.run_path(
-        str(directory.parents[1] / "diagnostics/retained-controller/test.py"),
-        run_name="extractor",
-    )["function"]
+    extractor = runpy.run_path(str(directory / "test-channels.py"),
+                              run_name="extractor")["function"]
     code = (args.source / "drivers/pci/controller/dwc/pcie-qcom.c").read_text()
     names = [
         "__qcom_pcie_retained_diagnostic",
         "qcom_pcie_retained_diagnostic",
         "qcom_pcie_retained_bhi_owner", "qcom_pcie_recovery_release",
         "qcom_pcie_recovery_owner", "qcom_pcie_recovery_begin",
+        "qcom_pcie_recovery_check",
         "qcom_pcie_recovery_handoff", "qcom_pcie_recovery_abort",
     ]
     actual = "\n\n".join(extractor(code, name) for name in names)
@@ -52,6 +51,7 @@ def main():
         "abort", "wrong-task", "irq-begin", "irq-handoff", "private-keeper",
         "invalid-read", "master-on", "memory-off", "link-lost", "stale-handoff",
         "board", "missing-consumer", "consume-refusal", "legacy",
+        "sid-lost", "root-lost", "wrong-fence-domain", "check-generation",
     ]
     for case in cases:
         subprocess.run(

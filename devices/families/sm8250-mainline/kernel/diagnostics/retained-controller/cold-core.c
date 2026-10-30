@@ -53,6 +53,7 @@ struct list_head {int dummy;};
 struct mhi_controller;
 struct mhi_event {struct mhi_controller *mhi_cntrl;struct mhi_ring ring;unsigned er_index,irq,intmod;int data_type,lock;bool cl_manage,offload_ev;struct mhi_chan *mhi_chan;int task;};
 struct mhi_controller {
+ void *recovery; /* Legacy/cold cases must keep operational recovery disabled. */
  bool diagnostic_probe_hold,embedded_sbl,mission_mode_done,fbc_download,bounce_buf;
  struct mhi_device *mhi_dev; struct mhi_event *mhi_event;struct device *cntrl_dev;
  struct {struct mhi_event_ctxt *er_ctxt;} *mhi_ctxt;
@@ -209,6 +210,18 @@ static void sysfs_remove_file(void *k,struct attribute *attr){edl_removes++;}
 static void mhi_create_debugfs(struct mhi_controller *c){debugfs_creates++;c->debugfs_dentry=(void*)1;}
 static void mhi_destroy_debugfs(struct mhi_controller *c){c->debugfs_dentry=NULL;}
 /* ATTRIBUTE CODE */
+static int mhi_recovery_irq_enable(struct mhi_controller *c)
+{
+ (void)c;
+ assert(!"legacy/cold source must not enter the operational IRQ owner");
+ return -EOPNOTSUPP;
+}
+static bool mhi_recovery_blocked(struct mhi_controller *c)
+{
+ assert(!c->recovery);
+ return false;
+}
+
 /* CORE CODE */
 /* OFFLINE CODE */
 int main(int argc,char **argv){

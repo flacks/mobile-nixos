@@ -162,7 +162,14 @@ static int pci_read_config_dword(struct pci_dev *p, int off, u32 *value)
 {
 	assert(p == &root && off == PCI_VENDOR_ID);
 	*value = (p->device << 16) | p->vendor;
+	if (is("root-lost") && cycles)
+		*value = UINT32_MAX;
 	return 0;
+}
+static int qcom_pcie_retained_sid_check(struct qcom_pcie *p)
+{
+	assert(p == &pcie && cycles > 0);
+	return is("sid-lost") ? -EIO : 0;
 }
 static int pci_save_state(struct pci_dev *p)
 { assert(p == &root); return is("no-effect") ? -EBUSY : 0; }
@@ -271,6 +278,14 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	assert(result == 0);
+	if (is("wrong-fence-domain") || is("check-generation")) {
+		assert(qcom_pcie_recovery_check(&endpoint,
+			is("wrong-fence-domain") ? &foreign : &domain,
+			is("check-generation") ? 3 : 2) < 0);
+		assert(pcie.recovery_owned && !config_returns && !aborts);
+		printf("PASS: hardware fence ownership refusal %s\n", testcase);
+		return 0;
+	}
 	if (is("wrong-task"))
 		current = &foreign_task;
 	if (is("irq-handoff"))
@@ -280,7 +295,7 @@ int main(int argc, char **argv)
 	result = qcom_pcie_recovery_handoff(&endpoint, is("stale-handoff") ? 3 : 2);
 	if (is("wrong-task") || is("irq-handoff") || is("private-keeper") ||
 	    is("invalid-read") || is("master-on") || is("memory-off") ||
-	    is("link-lost") || is("stale-handoff")) {
+    is("link-lost") || is("stale-handoff") || is("sid-lost") || is("root-lost")) {
 		assert(result < 0 && !config_returns && !aborts);
 		assert(pcie.retained_owned && pcie.recovery_owned);
 		assert(endpoint_bus.ops == &fenced_ops && root_bus.ops == &fenced_ops);

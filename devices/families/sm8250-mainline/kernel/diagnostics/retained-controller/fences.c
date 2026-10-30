@@ -17,9 +17,11 @@ typedef uint32_t u32;
 #define raw_spin_lock_irqsave(l,f) ((void)(l),(f)=0)
 #define raw_spin_unlock_irqrestore(l,f) ((void)(l),(void)(f))
 struct pci_bus { int unused; };
-struct mhi_controller { int unused; };
+struct mhi_controller { void *recovery; };
 struct mhi_pci_device {struct mhi_controller mhi_cntrl;bool retained_owned;int retained_mmio_lock;};
 static bool retained_diagnostic;
+static bool runtime_blocked;
+static bool mhi_recovery_blocked(struct mhi_controller *c) {return c->recovery && runtime_blocked;}
 static struct {unsigned flags;} task,*current=&task;
 static bool busy;
 static int system_transition_mutex;
@@ -55,5 +57,12 @@ int main(void) {
  retained_diagnostic=true;p.retained_owned=true;
  assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
  mhi_pci_write_reg(&p.mhi_cntrl,NULL,99);assert(reads==2&&writes==2&&last==9);
+ /* Runtime fencing must not depend on the separate diagnostic parameter. */
+ retained_diagnostic=false;p.mhi_cntrl.recovery=&p;
+ assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
+ mhi_pci_write_reg(&p.mhi_cntrl,NULL,99);assert(reads==2&&writes==2);
+ p.retained_owned=false;runtime_blocked=true;
+ assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
+ mhi_pci_write_reg(&p.mhi_cntrl,NULL,99);assert(reads==2&&writes==2);
  puts("PASS: sleep trylock, config quarantine and MHI MMIO fences");return 0;
 }

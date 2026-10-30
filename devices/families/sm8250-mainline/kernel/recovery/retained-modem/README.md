@@ -6,9 +6,11 @@ Work in progress toward same-boot embedded SDX55 recovery. The recovery.patch
 applies after the accepted retained-controller diagnostic patch. The original
 diagnostic remains separate and is never promoted to normal transport.
 
-The source currently provides a generation/retirement policy contract and
-checked QCOM ownership admission/return. It does not enable runtime recovery,
-produce the complete MHI retirement witness, or change a running modem.
+The source currently provides the generation/retirement policy, checked QCOM
+ownership admission/return, MMIO/IRQ quiescence, fresh-PBL/address-clear checks,
+generation-guarded client entries and a qualified shared-context destructor.
+It does not initialize/enable runtime recovery or assemble the complete
+controller transaction and normal firmware/service restart.
 TRANSPORT_READY does not assert DATA, IMS, SMS, voice or location readiness.
 Those consumers must qualify the same generation separately.
 
@@ -16,7 +18,7 @@ The hardware owner must produce every quiescence and retirement fact from its
 actual operations. A phase assignment, caller-supplied flag, model result or
 GPIO value alone cannot authorize DMA-buffer release. Submitted coherent,
 streaming and zero-copy buffers and their owners survive ambiguous operations.
-The complete controller/client integration and its proof are still required.
+The complete controller integration and physical qualification are still required.
 
 Device-facing MMIO/IRQ quiescence precedes reset. After the physical DMA fence,
 an old serialized buffer owner may finish its synchronous cleanup. Global
@@ -33,3 +35,15 @@ rejection; they do not qualify physical reset, DMA retirement or modem recovery.
 Select --suite buffer for the distinct buffer/context gates. The separate
 test-controller.py compiles actual QCOM admission/return bodies with a synthetic
 controller-cycle peer; that peer is not physical qualification.
+
+The channel, client, runtime, IRQ, shutdown, context, quiescence and fence runners
+execute their respective actual source bodies. Shutdown delegates to the same
+retirement owner instead of maintaining a second set of IRQ disable depths.
+Runtime tests use concurrent SRCU/wait peers: an ordinary DMA fence cannot wake a
+controller teardown waiter before shared contexts have actually been retired.
+Ambiguous synchronous buffer cleanup deliberately cannot return on a timeout or
+signal, because the caller could then free memory still accessible to the modem.
+
+serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
+test-mutations.py executes unsafe source changes and requires behavioral failure,
+not a compiler error. None of these host peers establish a physical DMA fence.

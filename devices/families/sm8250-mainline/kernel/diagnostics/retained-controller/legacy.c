@@ -10,7 +10,7 @@
 
 struct device { int unused; };
 struct work_struct { int unused; };
-struct mhi_controller { struct device *cntrl_dev; bool embedded_sbl; };
+struct mhi_controller { struct device *cntrl_dev; bool embedded_sbl; void *recovery; };
 struct mhi_pci_device {
 	bool retained_owned;
 	struct mhi_controller mhi_cntrl;
@@ -35,6 +35,11 @@ struct pci_dev { struct device dev; bool is_virtfn; void *data; };
 #define dev_err(...) ((void)0)
 
 static bool alive, prepared, powered, polling, mission;
+static void mhi_recovery_request(struct mhi_controller *c)
+{
+	(void)c;
+	assert(!"legacy callback must not use an operational owner");
+}
 static int prepare_error, start_error, async_calls, sync_calls;
 static int reset_calls, unprepare_calls, timer_calls, power_down_calls;
 

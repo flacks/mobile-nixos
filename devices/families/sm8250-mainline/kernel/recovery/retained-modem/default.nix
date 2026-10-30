@@ -1,0 +1,48 @@
+# Source/build profile only. No production module imports this development slice.
+{ kernel, lib, python3, buildPackages, expectedKernelDrv }:
+let
+  compilerFlags = builtins.filter (lib.hasPrefix "CC=") kernel.makeFlags;
+  compiler = lib.removePrefix "CC=" (builtins.head compilerFlags);
+  tests = builtins.path {
+    path = ./.;
+    name = "operational-modem-tests";
+    filter = path: type:
+      type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
+  };
+  oldTests = builtins.path {
+    path = ../../diagnostics/retained-controller;
+    name = "retained-controller-compatibility-tests";
+    filter = path: type:
+      type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
+  };
+in
+assert kernel.drvPath == expectedKernelDrv;
+assert kernel.system == "aarch64-linux";
+assert builtins.length compilerFlags == 1 && lib.hasInfix "ccache" compiler;
+kernel.overrideAttrs (old: {
+  preConfigure = ''
+    test "$(uname -m)" = aarch64
+    test -x ${lib.escapeShellArg compiler}
+    test -d /var/cache/ccache
+    test -w /var/cache/ccache
+    stat -c 'operational modem ccache: %a %U %G' /var/cache/ccache
+  '' + (old.preConfigure or "");
+  postPatch = (old.postPatch or "") + ''
+    patch -p1 --fuzz=0 < ${./recovery.patch}
+    export HOST_CC=${buildPackages.stdenv.cc}/bin/cc
+    ${python3}/bin/python3 -B ${oldTests}/test.py "$PWD"
+    ${python3}/bin/python3 -B ${tests}/test.py "$PWD" \
+      --workdir "$NIX_BUILD_TOP/operational-epoch"
+    ${python3}/bin/python3 -B ${tests}/test.py "$PWD" \
+      --suite buffer --workdir "$NIX_BUILD_TOP/operational-buffer"
+    for suite in controller channels clients runtime irqs fence shutdown contexts quiescence generation-race; do
+      ${python3}/bin/python3 -B ${tests}/test-$suite.py "$PWD" \
+        --workdir "$NIX_BUILD_TOP/operational-$suite"
+    done
+  '';
+  postConfigure = (old.postConfigure or "") + ''
+    cmp "$buildRoot/.config" ${kernel}/build.config
+    grep -qx 'CONFIG_PCIE_QCOM=y' "$buildRoot/.config"
+    grep -qx 'CONFIG_TREE_SRCU=y' "$buildRoot/.config"
+  '';
+})

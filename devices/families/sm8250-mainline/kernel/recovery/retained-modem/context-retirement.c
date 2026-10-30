@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#define REQUIRE(v) do { if (!(v)) { fprintf(stderr, "failed:%d:%s\n", __LINE__, #v); exit(86); } } while (0)
+#define EXPORT_SYMBOL_GPL(v)
+#define READ_ONCE(v) (v)
+#define WRITE_ONCE(v, x) ((v) = (x))
+#define U64_MAX UINT64_MAX
+#define spin_lock_irqsave(p, flags) do { (void)(p); (flags) = 0; } while (0)
+#define spin_unlock_irqrestore(p, flags) do { (void)(p); (void)(flags); } while (0)
+typedef uint64_t u64;
+struct device { int unused; };
+struct iommu_domain { int unused; };
+struct mutex { int held; };
+static void mutex_lock(struct mutex *m) { REQUIRE(!m->held); m->held = 1; }
+static void mutex_unlock(struct mutex *m) { REQUIRE(m->held); m->held = 0; }
+/* ACTUAL_POLICY_HEADER */
+/* ACTUAL_POLICY */
+struct mhi_recovery_runtime {
+	struct mhi_recovery_epoch epoch;
+	struct mutex retire_lock;
+	u64 context_generation, retired_generation;
+	bool blocked, draining, users_drained, irqs_enabled;
+	int lock, fence_event;
+};
+struct mhi_controller {
+	struct mhi_recovery_runtime *recovery;
+	struct device *cntrl_dev;
+	void *mhi_ctxt, *bhi, *bhie, *fbc_image, *rddm_image;
+};
+static struct device endpoint;
+static struct iommu_domain domain, foreign;
+static struct iommu_domain *active_domain = &domain;
+static struct mhi_controller *active_controller;
+static int image_frees, context_frees, notifications;
+static struct iommu_domain *iommu_get_domain_for_dev(struct device *d)
+{
+	REQUIRE(d == &endpoint);
+	return active_domain;
+}
+static void wake_up_all(int *event)
+{
+	(void)event;
+	REQUIRE(!active_controller->mhi_ctxt && !active_controller->fbc_image &&
+		!active_controller->rddm_image);
+	notifications++;
+}
+static void mhi_free_bhie_table(struct mhi_controller *c, void *image)
+{
+	REQUIRE(image);
+	REQUIRE(!c->recovery || mhi_recovery_can_retire(&c->recovery->epoch, 1));
+	image_frees++;
+}
+static void mhi_deinit_dev_ctxt(struct mhi_controller *c)
+{
+	REQUIRE(!c->recovery || mhi_recovery_can_retire(&c->recovery->epoch, 1));
+	if (c->mhi_ctxt) context_frees++;
+	c->mhi_ctxt = NULL;
+}
+
+/* ACTUAL_FUNCTIONS */
+
+int main(int argc, char **argv)
+{
+	struct mhi_recovery_runtime r = { .context_generation = 1, .blocked = true,
+		.draining = true, .users_drained = true };
+	struct mhi_controller c = { .recovery = &r, .cntrl_dev = &endpoint,
+		.mhi_ctxt = &endpoint, .fbc_image = &endpoint, .rddm_image = &endpoint };
+	struct mhi_recovery_quiescence q = { .endpoint = &endpoint, .domain = &domain,
+		.generation = 1, .submissions_blocked = true, .mmio_drained = true,
+		.irqs_drained = true };
+	struct mhi_recovery_witness proof = { .endpoint = &endpoint, .domain = &domain,
+		.source_generation = 1, .generation = 2, .reset_asserted = true,
+		.reset_hold_complete = true, .link_restored = true, .master_clear = true,
+		.pbl_fresh = true, .contexts_cleared = true, .callbacks_drained = true };
+	const char *name;
+	int ret;
+	REQUIRE(argc == 2);
+	name = argv[1];
+	active_controller = &c;
+	REQUIRE(!mhi_recovery_init(&r.epoch, &endpoint, &domain));
+	if (!strcmp(name, "legacy")) {
+		c.recovery = NULL;
+		mhi_unprepare_after_power_down(&c);
+		REQUIRE(image_frees == 2 && context_frees == 1);
+		return 0;
+	}
+	if (!strcmp(name, "public-owner-only")) {
+		mhi_unprepare_after_power_down(&c);
+		REQUIRE(image_frees == 0 && context_frees == 0 && notifications == 0);
+		return 0;
+	}
+	REQUIRE(!mhi_recovery_admit(&r.epoch, 1));
+	REQUIRE(!mhi_recovery_effect_begin(&r.epoch, &q));
+	if (strcmp(name, "before-fence"))
+		REQUIRE(!mhi_recovery_record_dma_fence(&r.epoch, &proof));
+	if (strcmp(name, "before-fence") && strcmp(name, "buffer-fence-only"))
+		REQUIRE(!mhi_recovery_fence_complete(&r.epoch, &proof));
+	if (!strcmp(name, "irqs-active")) r.irqs_enabled = true;
+	if (!strcmp(name, "unjoined-readers")) r.users_drained = false;
+	if (!strcmp(name, "wrong-domain")) active_domain = &foreign;
+	ret = mhi_recovery_retire_contexts(&c, !strcmp(name, "stale-generation") ? 0 : 1);
+	if (!strcmp(name, "qualified") || !strcmp(name, "duplicate")) {
+		REQUIRE(ret == 0 && image_frees == 2 && context_frees == 1 && notifications == 1);
+		REQUIRE(r.retired_generation == 1 && r.epoch.old_retired);
+		if (!strcmp(name, "duplicate")) {
+			REQUIRE(!mhi_recovery_retire_contexts(&c, 1));
+			REQUIRE(image_frees == 2 && context_frees == 1 && notifications == 1);
+		}
+	} else {
+		REQUIRE(ret < 0 && image_frees == 0 && context_frees == 0 && notifications == 0);
+		REQUIRE(!r.epoch.old_retired && r.retired_generation == 0);
+	}
+	REQUIRE(!r.retire_lock.held);
+	printf("PASS: actual shared-context retirement %s\n", name);
+	return 0;
+}

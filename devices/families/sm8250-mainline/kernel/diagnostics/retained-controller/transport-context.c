@@ -53,6 +53,7 @@ struct mhi_event {
 };
 struct mhi_cmd { struct mhi_ring ring; };
 struct mhi_controller {
+ void *recovery; /* Diagnostic fixtures never activate the operational owner. */
  struct device *cntrl_dev;
  struct mhi_ctxt *mhi_ctxt;
  struct mhi_chan *mhi_chan;
@@ -69,6 +70,8 @@ struct mhi_controller {
  size_t reg_len;
  dma_addr_t iova_start,iova_stop;
 };
+static bool mhi_recovery_blocked(struct mhi_controller *c)
+{assert(!c->recovery);return false;}
 struct allocation {void *ptr;size_t size;dma_addr_t dma;bool coherent,live;};
 static struct allocation allocations[32];
 static unsigned alloc_calls,dma_frees,heap_frees,fail_call;
