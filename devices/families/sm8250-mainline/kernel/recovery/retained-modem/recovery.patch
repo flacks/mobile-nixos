@@ -1,10 +1,12 @@
 From: Jean Lucas <jean@4ray.co>
-Subject: [PATCH] bus: mhi: define generation-bound retirement policy
+Subject: [PATCH] mhi: retain recovery ownership through checked controller handback
 
-Keep recovery admission, destructive effect consumption and old-allocation
-retirement distinct. Only a complete same-generation controller witness can
-authorize retirement; transport readiness does not claim data/voice readiness.
-This adds the policy contract without enabling a recovery path.
+Separate device-facing quiescence, physical DMA fencing and shared-context
+retirement. Bind QCOM ownership to the original task, device, group, domain
+and recovery generation; consume the effect immediately before reset and
+return normal configuration operations only with bus mastering disabled.
+
+No runtime recovery path is enabled by this source foundation.
 
 Signed-off-by: Jean Lucas <jean@4ray.co>
 ---
@@ -20,9 +22,10 @@ diff --git a/drivers/bus/mhi/host/Makefile b/drivers/bus/mhi/host/Makefile
  # Require warning-clean MHI diagnostics in this development candidate.
  ccflags-y += -Werror
 diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
+new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery.c
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,210 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 +#include <linux/errno.h>
@@ -61,6 +64,7 @@ diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
 +	epoch->origin_phase = epoch->phase;
 +	epoch->phase = MHI_RECOVERY_QUIESCING;
 +	epoch->effect_consumed = false;
++	epoch->dma_fenced = false;
 +	epoch->retirement_verified = false;
 +	epoch->old_retired = false;
 +	return 0;
@@ -80,7 +84,7 @@ diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
 +		return -ESTALE;
 +	if (proof->endpoint != epoch->endpoint || proof->domain != epoch->domain)
 +		return -EXDEV;
-+	if (!proof->submissions_blocked || !proof->callbacks_drained ||
++	if (!proof->submissions_blocked || !proof->mmio_drained ||
 +	    !proof->irqs_drained)
 +		return -EBUSY;
 +	if (epoch->generation == U64_MAX)
@@ -94,13 +98,9 @@ diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
 +}
 +EXPORT_SYMBOL_GPL(mhi_recovery_effect_begin);
 +
-+int mhi_recovery_fence_complete(struct mhi_recovery_epoch *epoch,
-+			       const struct mhi_recovery_witness *proof)
++static int mhi_recovery_check_witness(const struct mhi_recovery_epoch *epoch,
++				      const struct mhi_recovery_witness *proof)
 +{
-+	if (!epoch || !proof)
-+		return -EINVAL;
-+	if (epoch->phase != MHI_RECOVERY_RESETTING || !epoch->effect_consumed)
-+		return -EPERM;
 +	if (proof->generation != epoch->generation ||
 +	    proof->source_generation != epoch->source_generation)
 +		return -ESTALE;
@@ -108,12 +108,65 @@ diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
 +		return -EXDEV;
 +	if (!proof->reset_asserted || !proof->reset_hold_complete ||
 +	    !proof->link_restored || !proof->master_clear ||
-+	    !proof->pbl_fresh || !proof->contexts_cleared ||
-+	    !proof->callbacks_drained)
++	    !proof->pbl_fresh || !proof->contexts_cleared)
++		return -EAGAIN;
++	return 0;
++}
++
++int mhi_recovery_record_dma_fence(struct mhi_recovery_epoch *epoch,
++				 const struct mhi_recovery_witness *proof)
++{
++	int ret;
++
++	if (!epoch || !proof)
++		return -EINVAL;
++	if (epoch->phase != MHI_RECOVERY_RESETTING || !epoch->effect_consumed)
++		return -EPERM;
++	ret = mhi_recovery_check_witness(epoch, proof);
++	if (ret)
++		return ret;
++	epoch->dma_fenced = true;
++	epoch->phase = MHI_RECOVERY_DMA_FENCED;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_record_dma_fence);
++
++bool mhi_recovery_can_return_buffer(const struct mhi_recovery_epoch *epoch,
++				   u64 allocation_generation)
++{
++	if (!epoch || !epoch->endpoint || !epoch->domain ||
++	    !epoch->effect_consumed || !epoch->dma_fenced ||
++	    epoch->old_retired || !epoch->source_generation ||
++	    epoch->source_generation == U64_MAX ||
++	    epoch->generation != epoch->source_generation + 1 ||
++	    allocation_generation != epoch->source_generation)
++		return false;
++	return epoch->phase == MHI_RECOVERY_DMA_FENCED ||
++	       epoch->phase == MHI_RECOVERY_FRESH_PBL ||
++	       epoch->phase == MHI_RECOVERY_UNAVAILABLE;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_can_return_buffer);
++
++int mhi_recovery_fence_complete(struct mhi_recovery_epoch *epoch,
++			       const struct mhi_recovery_witness *proof)
++{
++	int ret;
++
++	if (!epoch || !proof)
++		return -EINVAL;
++	if (!epoch->dma_fenced || !epoch->effect_consumed ||
++	    (epoch->phase != MHI_RECOVERY_DMA_FENCED &&
++	     epoch->phase != MHI_RECOVERY_UNAVAILABLE))
++		return -EPERM;
++	ret = mhi_recovery_check_witness(epoch, proof);
++	if (ret)
++		return ret;
++	if (!proof->callbacks_drained)
 +		return -EAGAIN;
 +
 +	epoch->retirement_verified = true;
-+	epoch->phase = MHI_RECOVERY_FRESH_PBL;
++	if (epoch->phase != MHI_RECOVERY_UNAVAILABLE)
++		epoch->phase = MHI_RECOVERY_FRESH_PBL;
 +	return 0;
 +}
 +EXPORT_SYMBOL_GPL(mhi_recovery_fence_complete);
@@ -121,12 +174,8 @@ diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
 +bool mhi_recovery_can_retire(const struct mhi_recovery_epoch *epoch,
 +			    u64 allocation_generation)
 +{
-+	if (!epoch || !epoch->endpoint || !epoch->domain ||
-+	    !epoch->effect_consumed || !epoch->retirement_verified ||
-+	    epoch->old_retired || !epoch->source_generation ||
-+	    epoch->source_generation == U64_MAX ||
-+	    epoch->generation != epoch->source_generation + 1 ||
-+	    allocation_generation != epoch->source_generation)
++	if (!mhi_recovery_can_return_buffer(epoch, allocation_generation) ||
++	    !epoch->retirement_verified)
 +		return false;
 +	return epoch->phase == MHI_RECOVERY_FRESH_PBL ||
 +	       epoch->phase == MHI_RECOVERY_UNAVAILABLE;
@@ -188,9 +237,10 @@ diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
 +}
 +EXPORT_SYMBOL_GPL(mhi_recovery_abort);
 diff --git a/include/linux/mhi-recovery.h b/include/linux/mhi-recovery.h
+new file mode 100644
 --- /dev/null
 +++ b/include/linux/mhi-recovery.h
-@@ -0,0 +1,83 @@
+@@ -0,0 +1,92 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 +#ifndef _LINUX_MHI_RECOVERY_H
@@ -211,6 +261,7 @@ diff --git a/include/linux/mhi-recovery.h b/include/linux/mhi-recovery.h
 +	MHI_RECOVERY_TRANSPORT_READY,
 +	MHI_RECOVERY_QUIESCING,
 +	MHI_RECOVERY_RESETTING,
++	MHI_RECOVERY_DMA_FENCED,
 +	MHI_RECOVERY_FRESH_PBL,
 +	MHI_RECOVERY_OLD_RETIRED,
 +	MHI_RECOVERY_STARTING,
@@ -225,17 +276,21 @@ diff --git a/include/linux/mhi-recovery.h b/include/linux/mhi-recovery.h
 +	enum mhi_recovery_phase phase;
 +	enum mhi_recovery_phase origin_phase;
 +	bool effect_consumed;
++	bool dma_fenced;
 +	bool retirement_verified;
 +	bool old_retired;
 +};
 +
-+/* Produced by the owner that actually blocked and drained old submissions. */
++/*
++ * Device-facing quiescence. A process worker waiting for a DMA-safe stop need
++ * not have exited here; complete process draining gates shared contexts later.
++ */
 +struct mhi_recovery_quiescence {
 +	struct device *endpoint;
 +	struct iommu_domain *domain;
 +	u64 generation;
 +	bool submissions_blocked;
-+	bool callbacks_drained;
++	bool mmio_drained;
 +	bool irqs_drained;
 +};
 +
@@ -263,6 +318,10 @@ diff --git a/include/linux/mhi-recovery.h b/include/linux/mhi-recovery.h
 +int mhi_recovery_admit(struct mhi_recovery_epoch *epoch, u64 generation);
 +int mhi_recovery_effect_begin(struct mhi_recovery_epoch *epoch,
 +			     const struct mhi_recovery_quiescence *proof);
++int mhi_recovery_record_dma_fence(struct mhi_recovery_epoch *epoch,
++				 const struct mhi_recovery_witness *proof);
++bool mhi_recovery_can_return_buffer(const struct mhi_recovery_epoch *epoch,
++				   u64 allocation_generation);
 +int mhi_recovery_fence_complete(struct mhi_recovery_epoch *epoch,
 +			       const struct mhi_recovery_witness *proof);
 +bool mhi_recovery_can_retire(const struct mhi_recovery_epoch *epoch,
@@ -274,3 +333,303 @@ diff --git a/include/linux/mhi-recovery.h b/include/linux/mhi-recovery.h
 +void mhi_recovery_abort(struct mhi_recovery_epoch *epoch);
 +
 +#endif
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -37,6 +37,7 @@
+ #include <linux/phy/phy.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/reset.h>
++#include <linux/sched/task.h>
+ #include <linux/slab.h>
+ #include <linux/types.h>
+ #include <linux/units.h>
+@@ -312,6 +313,13 @@
+ 	struct pci_ops *retained_root_ops;
+ 	struct pci_ops *retained_endpoint_ops;
+ 	struct pci_ops retained_safe_ops;
++	/* Operational ownership is distinct from a terminal diagnostic. */
++	struct iommu_group *recovery_group;
++	struct device *recovery_device;
++	struct task_struct *recovery_task;
++	u64 recovery_generation;
++	bool recovery_domain_user;
++	bool recovery_owned;
+ 
+ 	bool use_pm_opp;
+ };
+@@ -2366,7 +2374,10 @@
+ }
+ 
+ 
+-int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
++static int __qcom_pcie_retained_diagnostic(struct pci_dev *endpoint,
++					 bool *attempted,
++					 int (*before_effect)(void *),
++					 void *data)
+ {
+ 	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
+ 	struct device *host = bridge ? bridge->dev.parent : NULL;
+@@ -2428,6 +2439,11 @@
+ 	pcie->retained_endpoint_ops = endpoint->bus->ops;
+ 	pcie->retained_safe_ops = *endpoint->bus->ops;
+ 	pcie->retained_safe_ops.write = qcom_pcie_retained_safe_write;
++	if (before_effect) {
++		ret = before_effect(data);
++		if (ret)
++			return ret;
++	}
+ 	*attempted = true;
+ 	ret = qcom_pcie_retained_cycle(pcie);
+ 	if (!ret && iommu_get_domain_for_dev(&endpoint->dev) != domain) {
+@@ -2440,6 +2456,11 @@
+ 		 ret, pcie->retained_core_on, pcie->retained_phy_on);
+ 	return ret;
+ }
++
++int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
++{
++	return __qcom_pcie_retained_diagnostic(endpoint, attempted, NULL, NULL);
++}
+ EXPORT_SYMBOL_GPL(qcom_pcie_retained_diagnostic);
+ 
+ /* Caller owns sleep/topology/host/root/endpoint locks throughout. */
+@@ -2595,6 +2616,189 @@
+ }
+ EXPORT_SYMBOL_GPL(qcom_pcie_retained_abort);
+ 
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++static void qcom_pcie_recovery_release(struct qcom_pcie *pcie)
++{
++	pcie->recovery_owned = false;
++	if (pcie->recovery_task) {
++		put_task_struct(pcie->recovery_task);
++		pcie->recovery_task = NULL;
++	}
++	if (pcie->recovery_device) {
++		if (pcie->recovery_domain_user)
++			iommu_device_unuse_default_domain(pcie->recovery_device);
++		pcie->recovery_domain_user = false;
++		put_device(pcie->recovery_device);
++		pcie->recovery_device = NULL;
++	}
++	if (pcie->recovery_group) {
++		iommu_group_put(pcie->recovery_group);
++		pcie->recovery_group = NULL;
++	}
++}
++
++static struct qcom_pcie *qcom_pcie_recovery_owner(struct pci_dev *endpoint,
++						u64 generation)
++{
++	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
++	struct device *host = bridge ? bridge->dev.parent : NULL;
++	struct pci_dev *root = pci_upstream_bridge(endpoint);
++	struct qcom_pcie *pcie;
++
++	if (in_interrupt() || irqs_disabled())
++		return ERR_PTR(-EBUSY);
++	if (!host || !root || !host->driver ||
++	    strcmp(host->driver->name, "qcom-pcie"))
++		return ERR_PTR(-ENODEV);
++	device_lock_assert(host);
++	device_lock_assert(&root->dev);
++	device_lock_assert(&endpoint->dev);
++	pcie = dev_get_drvdata(host);
++	if (!pcie || !pcie->recovery_owned || !pcie->retained_owned ||
++	    pcie->recovery_device != &endpoint->dev ||
++	    pcie->retained_endpoint != endpoint || pcie->retained_root != root ||
++	    !pcie->recovery_group || !pcie->recovery_domain_user)
++		return ERR_PTR(-ESHUTDOWN);
++	if (pcie->recovery_task != current)
++		return ERR_PTR(-EPERM);
++	if (pcie->recovery_generation != generation)
++		return ERR_PTR(-ESTALE);
++	return pcie;
++}
++#endif
++
++int qcom_pcie_recovery_begin(struct pci_dev *endpoint,
++			    struct iommu_domain *expected_domain, u64 generation,
++			    int (*before_effect)(void *), void *data,
++			    bool *attempted)
++{
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
++	struct device *host = bridge ? bridge->dev.parent : NULL;
++	struct pci_dev *root = pci_upstream_bridge(endpoint);
++	struct qcom_pcie *pcie;
++	u64 previous_generation;
++	int ret;
++
++	if (!attempted)
++		return -EINVAL;
++	*attempted = false;
++	if (!before_effect || !expected_domain || generation < 2)
++		return -EINVAL;
++	if (in_interrupt() || irqs_disabled())
++		return -EBUSY;
++	if (!host || !root || !host->driver ||
++	    strcmp(host->driver->name, "qcom-pcie"))
++		return -ENODEV;
++	device_lock_assert(host);
++	device_lock_assert(&root->dev);
++	device_lock_assert(&endpoint->dev);
++	pcie = dev_get_drvdata(host);
++	if (!pcie)
++		return -ENODEV;
++	if (pcie->retained_owned || pcie->recovery_owned)
++		return -EALREADY;
++	if (generation <= pcie->recovery_generation)
++		return -ESTALE;
++	if (expected_domain->type != IOMMU_DOMAIN_DMA ||
++	    iommu_get_domain_for_dev(&endpoint->dev) != expected_domain)
++		return -ESHUTDOWN;
++
++	pcie->recovery_group = iommu_group_get(&endpoint->dev);
++	if (!pcie->recovery_group)
++		return -ENODEV;
++	ret = iommu_device_use_default_domain(&endpoint->dev);
++	if (ret)
++		goto release_group;
++	pcie->recovery_device = get_device(&endpoint->dev);
++	pcie->recovery_domain_user = true;
++	if (iommu_get_domain_for_dev(&endpoint->dev) != expected_domain) {
++		ret = -ESHUTDOWN;
++		goto release_group;
++	}
++	get_task_struct(current);
++	pcie->recovery_task = current;
++	pcie->recovery_owned = true;
++	previous_generation = pcie->recovery_generation;
++	pcie->recovery_generation = generation;
++	ret = __qcom_pcie_retained_diagnostic(endpoint, attempted,
++					     before_effect, data);
++	if (!*attempted) {
++		/* A proved pre-effect refusal does not consume this generation. */
++		pcie->recovery_generation = previous_generation;
++		goto release_group;
++	}
++	/* An attempted operation, including failure, retains all lifetime users. */
++	return ret;
++
++release_group:
++	qcom_pcie_recovery_release(pcie);
++	return ret;
++#else
++	if (attempted)
++		*attempted = false;
++	return -EOPNOTSUPP;
++#endif
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_recovery_begin);
++
++int qcom_pcie_recovery_handoff(struct pci_dev *endpoint, u64 generation)
++{
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++	struct qcom_pcie *pcie = qcom_pcie_recovery_owner(endpoint, generation);
++	struct qcom_pcie *valid;
++	u32 value;
++	int ret;
++
++	if (IS_ERR(pcie))
++		return PTR_ERR(pcie);
++	valid = qcom_pcie_retained_bhi_owner(endpoint);
++	if (IS_ERR(valid))
++		return PTR_ERR(valid);
++	if (valid != pcie || pcie->retained_bhi ||
++	    !pcie->retained_root_ops || !pcie->retained_endpoint_ops)
++		return -ESHUTDOWN;
++	if (!dw_pcie_link_up(pcie->pci))
++		return -ENOLINK;
++	ret = qcom_pcie_retained_read_config(pcie, PCI_VENDOR_ID, 4, &value);
++	if (ret || value != 0x030617cb)
++		return -EIO;
++	ret = qcom_pcie_retained_read_config(pcie, PCI_COMMAND, 2, &value);
++	if (ret || value == 0xffff || (value & PCI_COMMAND_MASTER) ||
++	    !(value & PCI_COMMAND_MEMORY))
++		return -EIO;
++
++	/* Resources are stable and DMA is still disabled. MHI owns their next use. */
++	pci_bus_set_ops(pcie->retained_root->bus, pcie->retained_root_ops);
++	pci_bus_set_ops(endpoint->bus, pcie->retained_endpoint_ops);
++	pcie->retained_config_valid = false;
++	WRITE_ONCE(pcie->retained_owned, false);
++	/* Transfer the existing core/PHY holds, without turning either off. */
++	pcie->retained_core_on = false;
++	pcie->retained_phy_on = false;
++	qcom_pcie_recovery_release(pcie);
++	return 0;
++#else
++	return -EOPNOTSUPP;
++#endif
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_recovery_handoff);
++
++int qcom_pcie_recovery_abort(struct pci_dev *endpoint, u64 generation)
++{
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++	struct qcom_pcie *pcie = qcom_pcie_recovery_owner(endpoint, generation);
++
++	if (IS_ERR(pcie))
++		return PTR_ERR(pcie);
++	/* Assertion can make a failed owner safer; it does not release its memory. */
++	return qcom_pcie_retained_abort(endpoint);
++#else
++	return -EOPNOTSUPP;
++#endif
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_recovery_abort);
++
+ static bool qcom_pcie_fast_link_on(struct qcom_pcie *pcie)
+ {
+ 	struct device *dev = pcie->pci->dev;
+diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained.h
+--- a/include/linux/pci-qcom-retained.h
++++ b/include/linux/pci-qcom-retained.h
+@@ -5,6 +5,7 @@
+ #include <linux/kconfig.h>
+ #include <linux/types.h>
+ struct pci_dev;
++struct iommu_domain;
+ #if IS_REACHABLE(CONFIG_PCIE_QCOM)
+ /* Caller owns system sleep, host, topology, root and endpoint locks. */
+ int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted);
+@@ -12,6 +13,13 @@
+ int qcom_pcie_retained_bhi_prepare(struct pci_dev *endpoint, const void *image,
+ 				 size_t size, dma_addr_t *dma);
+ int qcom_pcie_retained_bhi_dma(struct pci_dev *endpoint, bool enable);
++/* The private callback consumes the MHI epoch immediately before reset. */
++int qcom_pcie_recovery_begin(struct pci_dev *endpoint,
++			    struct iommu_domain *expected_domain, u64 generation,
++			    int (*before_effect)(void *), void *data,
++			    bool *attempted);
++int qcom_pcie_recovery_handoff(struct pci_dev *endpoint, u64 generation);
++int qcom_pcie_recovery_abort(struct pci_dev *endpoint, u64 generation);
+ #else
+ static inline int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
+ {
+@@ -31,5 +39,23 @@
+ {
+ 	return -EOPNOTSUPP;
+ }
++static inline int qcom_pcie_recovery_begin(struct pci_dev *endpoint,
++					 struct iommu_domain *expected_domain,
++					 u64 generation,
++					 int (*before_effect)(void *),
++					 void *data, bool *attempted)
++{
++	if (attempted)
++		*attempted = false;
++	return -EOPNOTSUPP;
++}
++static inline int qcom_pcie_recovery_handoff(struct pci_dev *endpoint, u64 generation)
++{
++	return -EOPNOTSUPP;
++}
++static inline int qcom_pcie_recovery_abort(struct pci_dev *endpoint, u64 generation)
++{
++	return -EOPNOTSUPP;
++}
+ #endif
+ #endif

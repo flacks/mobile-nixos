@@ -12,6 +12,7 @@ def main():
     parser.add_argument("source", type=Path)
     parser.add_argument("--workdir", required=True, type=Path)
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--suite", choices=("epoch", "buffer"), default="epoch")
     args = parser.parse_args()
     core = args.source / "drivers/bus/mhi/host/recovery.c"
     header = args.source / "include/linux/mhi-recovery.h"
@@ -31,8 +32,9 @@ def main():
     command = shlex.split(os.environ.get("HOST_CC", "cc")) + [
         "-std=gnu11", "-Wall", "-Wextra", "-Werror",
         "-I", str(stubs.parent), "-I", str(args.source / "include"),
-        str(core), str(Path(__file__).with_name("epoch.c")),
-        "-o", str(args.workdir / "epoch"),
+        str(core), str(Path(__file__).with_name(
+            "epoch.c" if args.suite == "epoch" else "buffer-gate.c")),
+        "-o", str(args.workdir / args.suite),
     ]
     if args.sanitize:
         command += [
@@ -41,7 +43,7 @@ def main():
         ]
     subprocess.run(command, check=True, timeout=45)
     subprocess.run(
-        [str(args.workdir / "epoch")],
+        [str(args.workdir / args.suite)],
         check=True, timeout=10,
         env={**os.environ, "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1",
              "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"},

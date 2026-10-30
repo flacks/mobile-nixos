@@ -29,9 +29,19 @@ static struct mhi_recovery_quiescence quiet(u64 generation)
 		.endpoint = &endpoint,
 		.domain = &domain,
 		.submissions_blocked = true,
-		.callbacks_drained = true,
+		.mmio_drained = true,
 		.irqs_drained = true,
 	};
+}
+
+static int complete_fence(struct mhi_recovery_epoch *epoch,
+			  const struct mhi_recovery_witness *proof)
+{
+	int ret = mhi_recovery_record_dma_fence(epoch, proof);
+
+	if (ret)
+		return ret;
+	return mhi_recovery_fence_complete(epoch, proof);
 }
 
 static struct mhi_recovery_witness fence(u64 old, u64 current)
@@ -101,7 +111,7 @@ static void test_quiescence_is_required_before_effect(void)
 		if (index == 0)
 			proof.submissions_blocked = false;
 		else if (index == 1)
-			proof.callbacks_drained = false;
+			proof.mmio_drained = false;
 		else
 			proof.irqs_drained = false;
 		assert(mhi_recovery_effect_begin(&epoch, &proof) == -EBUSY);
@@ -140,8 +150,9 @@ static void test_every_fence_component_gates_retirement(void)
 		case 5: proof.contexts_cleared = false; break;
 		case 6: proof.callbacks_drained = false; break;
 		}
-		assert(mhi_recovery_fence_complete(&epoch, &proof) == -EAGAIN);
-		assert(epoch.phase == MHI_RECOVERY_RESETTING);
+		assert(complete_fence(&epoch, &proof) == -EAGAIN);
+		assert(epoch.phase == (index == 6 ? MHI_RECOVERY_DMA_FENCED :
+				      MHI_RECOVERY_RESETTING));
 		assert(!mhi_recovery_can_retire(&epoch, 1));
 		assert(mhi_recovery_retired(&epoch) == -EPERM);
 		assert(mhi_recovery_starting(&epoch) == -EPERM);
@@ -156,15 +167,15 @@ static void test_stale_or_foreign_fence_cannot_release(void)
 
 	attempted(&epoch);
 	proof = fence(0, 2);
-	assert(mhi_recovery_fence_complete(&epoch, &proof) == -ESTALE);
+	assert(complete_fence(&epoch, &proof) == -ESTALE);
 	proof = fence(1, 3);
-	assert(mhi_recovery_fence_complete(&epoch, &proof) == -ESTALE);
+	assert(complete_fence(&epoch, &proof) == -ESTALE);
 	proof = fence(1, 2);
 	proof.endpoint = &other_endpoint;
-	assert(mhi_recovery_fence_complete(&epoch, &proof) == -EXDEV);
+	assert(complete_fence(&epoch, &proof) == -EXDEV);
 	proof = fence(1, 2);
 	proof.domain = &other_domain;
-	assert(mhi_recovery_fence_complete(&epoch, &proof) == -EXDEV);
+	assert(complete_fence(&epoch, &proof) == -EXDEV);
 	assert(!mhi_recovery_can_retire(&epoch, 1));
 	cases += 4;
 }
@@ -176,7 +187,7 @@ static void test_only_the_fenced_old_generation_can_retire(void)
 
 	attempted(&epoch);
 	assert(mhi_recovery_transport_ready(&epoch, 2) == -EPERM);
-	assert(mhi_recovery_fence_complete(&epoch, &proof) == 0);
+	assert(complete_fence(&epoch, &proof) == 0);
 	assert(epoch.phase == MHI_RECOVERY_FRESH_PBL);
 	assert(mhi_recovery_can_retire(&epoch, 1));
 	assert(!mhi_recovery_can_retire(&epoch, 0));
@@ -200,7 +211,7 @@ static void test_repeated_ready_generations_are_distinct(void)
 	struct mhi_recovery_witness f = fence(1, 2);
 
 	attempted(&epoch);
-	assert(mhi_recovery_fence_complete(&epoch, &f) == 0);
+	assert(complete_fence(&epoch, &f) == 0);
 	assert(mhi_recovery_retired(&epoch) == 0);
 	assert(mhi_recovery_starting(&epoch) == 0);
 	assert(mhi_recovery_transport_ready(&epoch, 2) == 0);
@@ -208,9 +219,9 @@ static void test_repeated_ready_generations_are_distinct(void)
 	assert(mhi_recovery_admit(&epoch, 2) == 0);
 	assert(mhi_recovery_effect_begin(&epoch, &q) == 0);
 	assert(epoch.generation == 3 && epoch.source_generation == 2);
-	assert(mhi_recovery_fence_complete(&epoch, &f) == -ESTALE);
+	assert(complete_fence(&epoch, &f) == -ESTALE);
 	f = fence(2, 3);
-	assert(mhi_recovery_fence_complete(&epoch, &f) == 0);
+	assert(complete_fence(&epoch, &f) == 0);
 	assert(mhi_recovery_can_retire(&epoch, 2));
 	assert(!mhi_recovery_can_retire(&epoch, 1));
 	assert(!mhi_recovery_can_retire(&epoch, 3));
