@@ -239,3 +239,26 @@ blocked, publish the original pin/owner before any coherent allocation, and keep
 a published failed startup bound and quarantined for recovery. Early endpoint/
 root/host invalidation, poll/timer closure and guarded remove/shutdown remain
 required before exposing status/control or proposing a physical candidate.
+
+Polling start, whole poll work including its final rearm, health work including
+its final timer/work enqueue, PCI liveness reads and status callbacks now hold
+short operation leases. Detached or unpublished/blocked owners refuse entry;
+status callbacks also tolerate absent PCI driver data. Generic controllers keep
+the existing token-zero path and PM policy.
+
+Recoverable quiescence joins these short producers after blocking admission and
+before cancelling work. It still does not join long cleanup users waiting for
+the physical fence. Permanent CPU closure joins first, shuts the health timer
+down irreversibly, cancels poll/recovery work, then removes CPU IRQ handlers.
+It rejects interrupt and self-cancellation contexts, retains controller/DMA
+metadata and creates no physical-fence or retirement receipt. The close helper
+will be connected by original-owner invalidation and guarded teardown; normal
+probe still does not activate the optional feature.
+
+test-producers.py imports actual MHI enums, constants and adapter declarations,
+and executes the real producers, quiescence and permanent closure against
+threaded SRCU/timer/work peers. Its 60 cases include held enqueues, worker rearm,
+blocked/unpublished/detached states, duplicate closure and self-cancellation
+refusal. test-producer-mutations.py requires 23 unsafe variants to compile and
+fail behaviorally. These tests prove CPU ordering, not physical DMA retirement
+or operational modem readiness.

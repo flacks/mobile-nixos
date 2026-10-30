@@ -33,6 +33,10 @@ static int spin_depth;
 #define write_lock_irq(p) do { (void)(p); spin_depth++; } while (0)
 #define write_unlock_irq(p) do { (void)(p); spin_depth--; } while (0)
 /* ACTUAL_IRQ_RUNTIME */
+static void synchronize_srcu(struct srcu_struct *s)
+{
+	REQUIRE(!spin_depth && !s->readers);
+}
 struct mhi_event { bool offload_ev; unsigned int irq; int task; };
 struct mhi_chan { bool configured; int lock, ccs, completion; };
 struct mhi_controller {
