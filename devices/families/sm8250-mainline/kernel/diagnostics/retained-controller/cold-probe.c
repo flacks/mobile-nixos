@@ -43,7 +43,8 @@ struct iommu_domain {unsigned type;};
 struct event_config {unsigned irq;};
 struct mhi_controller_config {int num_events;struct event_config *event_cfg;};
 struct mhi_device {struct device dev;};
-struct mhi_controller {struct device *cntrl_dev;void *regs;size_t reg_len;dma_addr_t iova_start,iova_stop;void *fw_image,*edl_image,*sahara_fw;bool embedded_sbl,resume_wake_vote,sfr_support,diagnostic_probe_hold;void *read_reg,*write_reg,*status_cb,*runtime_get,*runtime_put,*edl_trigger,*wake_get,*wake_put,*wake_toggle;unsigned mru;const char *name;int pm_state,nr_irqs;int *irq;};
+struct mhi_recovery_runtime;
+struct mhi_controller {struct device *cntrl_dev;void *regs;size_t reg_len;dma_addr_t iova_start,iova_stop;void *fw_image,*edl_image,*sahara_fw;bool embedded_sbl,resume_wake_vote,sfr_support,diagnostic_probe_hold;void *read_reg,*write_reg,*status_cb,*runtime_get,*runtime_put,*edl_trigger,*wake_get,*wake_put,*wake_toggle;unsigned mru;const char *name;int pm_state,nr_irqs;int *irq;struct mhi_recovery_runtime *recovery;};
 struct mhi_pci_dev_info {const char *name;const struct mhi_controller_config *config,*vf_config;unsigned vf_dma_data_width,dma_data_width,bar_num,mru_default;void *fw,*edl,*sahara_fw;bool poll_events,embedded_sbl,reset_on_remove,edl_trigger,sideband_wake,no_m3;};
 struct pci_saved_state {int unused;};
 struct mhi_pci_device {struct mhi_controller mhi_cntrl;const struct mhi_pci_dev_info *info;int retained_mmio_lock,recovery_work,poll_work,health_check_timer;bool reset_on_remove,retained_owned,probe_held,cold_pin;unsigned long status;struct pci_saved_state *pci_state;struct device *cold_pm_devs[3];unsigned cold_pm_held;};
@@ -164,6 +165,11 @@ static void dev_info(struct device *d,const char *fmt,...){
 #define dev_err dev_info
 #define dev_warn dev_info
 static void *pci_get_drvdata(struct pci_dev *p){return p->dev.data;}
+/* These normal/diagnostic probe cases never instantiate an operational owner.
+ * Its real close/remove chain is exercised by the operational teardown suite.
+ */
+static int mhi_pci_recovery_close(struct mhi_pci_device *p)
+{ (void)p;assert(!"operational close entered a legacy-only probe test");return -EOPNOTSUPP; }
 static void pm_runtime_forbid(struct device *d){transport_teardown++;}
 static void pci_disable_sriov(struct pci_dev *p){transport_teardown++;}
 static void timer_delete_sync(int *p){}
