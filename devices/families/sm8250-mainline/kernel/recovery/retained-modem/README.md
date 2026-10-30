@@ -131,3 +131,16 @@ modem as a side effect of an unsupported debug request. Internal SoC error
 requests still notify the same owner without a direct reset. test-admin-guards.py
 runs those complete entry points and checks legacy behavior, zero/held requests
 and refusal before dereferencing a missing MHI child.
+
+The built-in QCOM lifetime keeper retains one original device, driver module,
+IOMMU group and default-domain user for the qualified embedded endpoint. A
+monotonic cookie permits only an unpublished, still-valid owner to abort.
+Publication or observed binding/domain loss preserves the original references
+for this boot; wrong request identity cannot invalidate the real owner. The
+module and unreachable-provider forms refuse without effects.
+test-lifetime-pin.py compiles the actual public header/provider and primary
+IOMMU default-user function bodies. A full kernel source must match those
+bodies byte for byte. test-lifetime-pin-mutations.py requires unsafe variants
+to compile and then fail behavioral assertions. This metadata-only owner is
+not yet connected to probe or recovery; it does not fence DMA, retain MSI/BAR
+resources or prove operational recovery. Those lifecycle guards remain pending.

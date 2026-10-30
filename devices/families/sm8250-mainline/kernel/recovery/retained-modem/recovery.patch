@@ -2851,7 +2851,16 @@ new file mode 100644
 diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
 --- a/drivers/pci/controller/dwc/pcie-qcom.c
 +++ b/drivers/pci/controller/dwc/pcie-qcom.c
-@@ -37,6 +37,7 @@
+@@ -19,6 +19,8 @@
+ #include <linux/iopoll.h>
+ #include <linux/kernel.h>
+ #include <linux/limits.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/init.h>
+ #include <linux/iommu.h>
+ #include <linux/pci-qcom-retained.h>
+@@ -37,6 +39,7 @@
  #include <linux/phy/phy.h>
  #include <linux/regulator/consumer.h>
  #include <linux/reset.h>
@@ -2859,7 +2868,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  #include <linux/slab.h>
  #include <linux/types.h>
  #include <linux/units.h>
-@@ -312,6 +313,13 @@
+@@ -312,6 +315,13 @@
  	struct pci_ops *retained_root_ops;
  	struct pci_ops *retained_endpoint_ops;
  	struct pci_ops retained_safe_ops;
@@ -2873,7 +2882,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  
  	bool use_pm_opp;
  };
-@@ -2366,7 +2374,10 @@
+@@ -2366,7 +2376,10 @@
  }
  
  
@@ -2885,7 +2894,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  {
  	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
  	struct device *host = bridge ? bridge->dev.parent : NULL;
-@@ -2428,6 +2439,11 @@
+@@ -2428,6 +2441,11 @@
  	pcie->retained_endpoint_ops = endpoint->bus->ops;
  	pcie->retained_safe_ops = *endpoint->bus->ops;
  	pcie->retained_safe_ops.write = qcom_pcie_retained_safe_write;
@@ -2897,7 +2906,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  	*attempted = true;
  	ret = qcom_pcie_retained_cycle(pcie);
  	if (!ret && iommu_get_domain_for_dev(&endpoint->dev) != domain) {
-@@ -2439,6 +2455,11 @@
+@@ -2439,6 +2457,11 @@
  	dev_info(host, "retained diagnostic: result=%d core_vote=%d phy_vote=%d; no DMA rearm\n",
  		 ret, pcie->retained_core_on, pcie->retained_phy_on);
  	return ret;
@@ -2909,7 +2918,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  }
  EXPORT_SYMBOL_GPL(qcom_pcie_retained_diagnostic);
  
-@@ -2594,6 +2615,222 @@
+@@ -2594,6 +2617,452 @@
  	return ret;
  }
  EXPORT_SYMBOL_GPL(qcom_pcie_retained_abort);
@@ -2964,6 +2973,236 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +	return pcie;
 +}
 +#endif
++
++/* Recovery domain lifetime owner: CPU metadata only. */
++/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++/* This port has one qualified embedded BDF. Keep one bounded owner rather than
++ * allocate another domain/module lease for every modem generation or retry.
++ */
++struct qcom_pcie_recovery_lifetime {
++	struct device *device;
++	struct pci_driver *driver;
++	struct module *module;
++	struct iommu_group *group;
++	struct iommu_domain *domain;
++	u64 cookie;
++	bool module_held;
++	bool domain_user;
++	bool published;
++	bool invalidated;
++};
++
++static struct qcom_pcie_recovery_lifetime qcom_pcie_modem_lifetime;
++static DEFINE_MUTEX(qcom_pcie_modem_pin_lock);
++static u64 qcom_pcie_modem_sequence;
++
++static int qcom_pcie_recovery_pin_validate(struct pci_dev *endpoint,
++					 struct iommu_domain *domain, u64 cookie)
++{
++	struct qcom_pcie_recovery_lifetime *pin = &qcom_pcie_modem_lifetime;
++	struct iommu_group *group;
++	bool same_group;
++
++	lockdep_assert_held(&qcom_pcie_modem_pin_lock);
++	if (!pin->device || pin->device != &endpoint->dev || !cookie || pin->cookie != cookie)
++		return -ESTALE;
++	/* Wrong request identity is not evidence that the live owner failed. */
++	if (domain != pin->domain)
++		return -EXDEV;
++	if (pin->invalidated)
++		return -ESHUTDOWN;
++	if (!device_is_registered(pin->device) ||
++	    pin->device->driver != &pin->driver->driver || pin->driver->driver_managed_dma) {
++		pin->invalidated = true;
++		return -ENODEV;
++	}
++	group = iommu_group_get(pin->device);
++	same_group = group && group == pin->group;
++	if (group)
++		iommu_group_put(group);
++	if (!same_group || !pin->domain_user || pin->domain->type != IOMMU_DOMAIN_DMA ||
++	    iommu_get_domain_for_dev(pin->device) != pin->domain) {
++		pin->invalidated = true;
++		return -EXDEV;
++	}
++	return 0;
++}
++
++/* Only an unpublished, still-matching owner may unwind these references. */
++static void qcom_pcie_recovery_pin_release(void)
++{
++	struct qcom_pcie_recovery_lifetime *pin = &qcom_pcie_modem_lifetime;
++
++	lockdep_assert_held(&qcom_pcie_modem_pin_lock);
++	if (pin->domain_user)
++		iommu_device_unuse_default_domain(pin->device);
++	if (pin->device)
++		put_device(pin->device);
++	if (pin->module_held)
++		module_put(pin->module);
++	if (pin->group)
++		iommu_group_put(pin->group);
++	memset(pin, 0, sizeof(*pin));
++}
++#endif
++
++int qcom_pcie_recovery_pin(struct pci_dev *endpoint, struct pci_driver *driver,
++			   struct iommu_domain *domain, u64 *cookie)
++{
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++	struct qcom_pcie_recovery_lifetime *pin = &qcom_pcie_modem_lifetime;
++	struct device *dev;
++	int ret;
++
++	if (cookie)
++		*cookie = 0;
++	if (!endpoint || !driver || !domain || !cookie)
++		return -EINVAL;
++	if (in_interrupt() || irqs_disabled())
++		return -EBUSY;
++	dev = &endpoint->dev;
++	device_lock_assert(dev);
++	if (!mutex_trylock(&qcom_pcie_modem_pin_lock))
++		return -EBUSY;
++	if (pin->device || pin->group) {
++		ret = -EALREADY;
++		goto out;
++	}
++	if (qcom_pcie_modem_sequence == U64_MAX) {
++		ret = -EOVERFLOW;
++		goto out;
++	}
++	if (!of_machine_is_compatible("oneplus,instantnoodle") || !endpoint->bus ||
++	    endpoint->vendor != 0x17cb || endpoint->device != 0x0306 ||
++	    endpoint->subsystem_vendor != 0x17cb || endpoint->subsystem_device != 0x010c ||
++	    endpoint->is_virtfn || endpoint->devfn || endpoint->bus->number != 1 ||
++	    pci_domain_nr(endpoint->bus) != 2 || !device_is_registered(dev) ||
++	    dev->driver != &driver->driver || driver->driver_managed_dma) {
++		ret = -ENODEV;
++		goto out;
++	}
++	/* PCI core already owns the default-domain user while this exact normal
++	 * driver is bound. An extra group reference alone would not pin DMA use.
++	 */
++	pin->group = iommu_group_get(dev);
++	if (!pin->group) {
++		ret = -ENODEV;
++		goto out;
++	}
++	if (iommu_get_domain_for_dev(dev) != domain || domain->type != IOMMU_DOMAIN_DMA) {
++		ret = -EXDEV;
++		goto release;
++	}
++	if (!try_module_get(driver->driver.owner)) {
++		ret = -ENODEV;
++		goto release;
++	}
++	pin->module = driver->driver.owner;
++	pin->module_held = true;
++	pin->driver = driver;
++	pin->device = get_device(dev);
++	pin->domain = domain;
++	ret = iommu_device_use_default_domain(dev);
++	if (ret)
++		goto release;
++	pin->domain_user = true;
++	pin->cookie = ++qcom_pcie_modem_sequence;
++	*cookie = pin->cookie;
++	/* Ambiguous loss after acquiring a user retains the exact owner; do not
++	 * accidentally unuse a different group through a changed device.
++	 */
++	ret = qcom_pcie_recovery_pin_validate(endpoint, domain, pin->cookie);
++	goto out;
++release:
++	qcom_pcie_recovery_pin_release();
++out:
++	mutex_unlock(&qcom_pcie_modem_pin_lock);
++	return ret;
++#else
++	if (cookie)
++		*cookie = 0;
++	return -EOPNOTSUPP;
++#endif
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_recovery_pin);
++
++int qcom_pcie_recovery_pin_check(struct pci_dev *endpoint,
++				 struct iommu_domain *domain, u64 cookie)
++{
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++	int ret;
++
++	if (!endpoint || !domain)
++		return -EINVAL;
++	if (in_interrupt() || irqs_disabled())
++		return -EBUSY;
++	device_lock_assert(&endpoint->dev);
++	if (!mutex_trylock(&qcom_pcie_modem_pin_lock))
++		return -EBUSY;
++	ret = qcom_pcie_recovery_pin_validate(endpoint, domain, cookie);
++	mutex_unlock(&qcom_pcie_modem_pin_lock);
++	return ret;
++#else
++	return -EOPNOTSUPP;
++#endif
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_recovery_pin_check);
++
++int qcom_pcie_recovery_pin_publish(struct pci_dev *endpoint, u64 cookie)
++{
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++	struct qcom_pcie_recovery_lifetime *pin = &qcom_pcie_modem_lifetime;
++	int ret;
++
++	if (!endpoint)
++		return -EINVAL;
++	if (in_interrupt() || irqs_disabled())
++		return -EBUSY;
++	device_lock_assert(&endpoint->dev);
++	if (!mutex_trylock(&qcom_pcie_modem_pin_lock))
++		return -EBUSY;
++	ret = qcom_pcie_recovery_pin_validate(endpoint, pin->domain, cookie);
++	if (!ret)
++		pin->published = true;
++	mutex_unlock(&qcom_pcie_modem_pin_lock);
++	return ret;
++#else
++	return -EOPNOTSUPP;
++#endif
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_recovery_pin_publish);
++
++int qcom_pcie_recovery_pin_abort(struct pci_dev *endpoint, u64 cookie)
++{
++#if IS_BUILTIN(CONFIG_PCIE_QCOM)
++	struct qcom_pcie_recovery_lifetime *pin = &qcom_pcie_modem_lifetime;
++	int ret;
++
++	if (!endpoint)
++		return -EINVAL;
++	if (in_interrupt() || irqs_disabled())
++		return -EBUSY;
++	device_lock_assert(&endpoint->dev);
++	if (!mutex_trylock(&qcom_pcie_modem_pin_lock))
++		return -EBUSY;
++	if (!pin->device || pin->device != &endpoint->dev || !cookie || pin->cookie != cookie)
++		ret = -ESTALE;
++	else if (pin->published || pin->invalidated)
++		ret = -EPERM;
++	else {
++		ret = qcom_pcie_recovery_pin_validate(endpoint, pin->domain, cookie);
++		if (!ret)
++			qcom_pcie_recovery_pin_release();
++	}
++	mutex_unlock(&qcom_pcie_modem_pin_lock);
++	return ret;
++#else
++	return -EOPNOTSUPP;
++#endif
++}
++EXPORT_SYMBOL_GPL(qcom_pcie_recovery_pin_abort);
++/* End recovery domain lifetime owner. */
 +
 +int qcom_pcie_recovery_begin(struct pci_dev *endpoint,
 +			    struct iommu_domain *expected_domain, u64 generation,
@@ -3262,15 +3501,27 @@ diff --git a/include/linux/mhi.h b/include/linux/mhi.h
 diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained.h
 --- a/include/linux/pci-qcom-retained.h
 +++ b/include/linux/pci-qcom-retained.h
-@@ -5,6 +5,7 @@
+@@ -5,14 +5,58 @@
  #include <linux/kconfig.h>
  #include <linux/types.h>
  struct pci_dev;
++struct pci_driver;
 +struct iommu_domain;
  #if IS_REACHABLE(CONFIG_PCIE_QCOM)
++/* Metadata lifetime only: caller holds endpoint device lock. A published or
++ * invalidated pin retains the original module/device/group/default-domain user
++ * for this boot; it is not a DMA fence or a transport-ready receipt.
++ */
++int qcom_pcie_recovery_pin(struct pci_dev *endpoint, struct pci_driver *driver,
++			   struct iommu_domain *domain, u64 *cookie);
++int qcom_pcie_recovery_pin_check(struct pci_dev *endpoint,
++				 struct iommu_domain *domain, u64 cookie);
++int qcom_pcie_recovery_pin_publish(struct pci_dev *endpoint, u64 cookie);
++int qcom_pcie_recovery_pin_abort(struct pci_dev *endpoint, u64 cookie);
++
  /* Caller owns system sleep, host, topology, root and endpoint locks. */
  int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted);
-@@ -12,6 +13,16 @@
+ int qcom_pcie_retained_abort(struct pci_dev *endpoint);
  int qcom_pcie_retained_bhi_prepare(struct pci_dev *endpoint, const void *image,
  				 size_t size, dma_addr_t *dma);
  int qcom_pcie_retained_bhi_dma(struct pci_dev *endpoint, bool enable);
@@ -3285,9 +3536,31 @@ diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained
 +			    struct iommu_domain *expected_domain, u64 generation);
 +int qcom_pcie_recovery_abort(struct pci_dev *endpoint, u64 generation);
  #else
++static inline int qcom_pcie_recovery_pin(struct pci_dev *endpoint,
++				       struct pci_driver *driver,
++				       struct iommu_domain *domain, u64 *cookie)
++{
++	if (cookie)
++		*cookie = 0;
++	return -EOPNOTSUPP;
++}
++static inline int qcom_pcie_recovery_pin_check(struct pci_dev *endpoint,
++					     struct iommu_domain *domain, u64 cookie)
++{
++	return -EOPNOTSUPP;
++}
++static inline int qcom_pcie_recovery_pin_publish(struct pci_dev *endpoint, u64 cookie)
++{
++	return -EOPNOTSUPP;
++}
++static inline int qcom_pcie_recovery_pin_abort(struct pci_dev *endpoint, u64 cookie)
++{
++	return -EOPNOTSUPP;
++}
  static inline int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
  {
-@@ -31,5 +42,29 @@
+ 	*attempted = false;
+@@ -31,5 +75,29 @@
  {
  	return -EOPNOTSUPP;
  }
