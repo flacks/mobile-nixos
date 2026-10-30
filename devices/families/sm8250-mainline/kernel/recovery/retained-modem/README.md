@@ -13,6 +13,10 @@ The ordinary BHI helper owns one bounded image per recovery generation, retainin
 it through both successful and ambiguous transfers until complete retirement.
 Duplicate PBL workers return before clearing addresses or republishing firmware.
 The context destructor refuses retirement if the BHI owner cannot be released.
+The private post-fence PCI stage rechecks controller ownership before and after
+joining old users, completes the retirement witness, runs the destructors, then
+returns QCOM ownership with DMA still disabled. A generation-tagged handback
+receipt makes a repeated completed request harmless. This stage is not exposed.
 It does not initialize/enable runtime recovery or assemble the complete
 controller transaction and normal firmware/service restart.
 TRANSPORT_READY does not assert DATA, IMS, SMS, voice or location readiness.
@@ -61,6 +65,9 @@ The controller must still join the old state worker after the physical fence
 and before certifying callbacks drained, retiring contexts or handing back.
 test-drain.py executes the worker/child/SRCU order and duplicate/stale receipt
 checks with deterministic join peers; it does not qualify physical sleep/reset.
+test-controller-retirement.py composes the real post-fence stage, BHI release
+and context destructor with explicit QCOM/worker peers. Failed physical checks
+or joins retain old owners; failed handback cannot publish a successful receipt.
 
 serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
 test-mutations.py executes unsafe source changes and requires behavioral failure,
