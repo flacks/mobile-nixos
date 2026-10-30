@@ -1,0 +1,276 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] bus: mhi: define generation-bound retirement policy
+
+Keep recovery admission, destructive effect consumption and old-allocation
+retirement distinct. Only a complete same-generation controller witness can
+authorize retirement; transport readiness does not claim data/voice readiness.
+This adds the policy contract without enabling a recovery path.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/bus/mhi/host/Makefile b/drivers/bus/mhi/host/Makefile
+--- a/drivers/bus/mhi/host/Makefile
++++ b/drivers/bus/mhi/host/Makefile
+@@ -1,5 +1,6 @@
+ obj-$(CONFIG_MHI_BUS) += mhi.o
+-mhi-y := init.o main.o pm.o boot.o sfr.o retained.o
++mhi-y := init.o main.o pm.o boot.o sfr.o retained.o recovery.o
++CFLAGS_recovery.o += -Werror
+ CFLAGS_retained.o += -Werror
+ # Require warning-clean MHI diagnostics in this development candidate.
+ ccflags-y += -Werror
+diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
+--- /dev/null
++++ b/drivers/bus/mhi/host/recovery.c
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
++#include <linux/errno.h>
++#include <linux/export.h>
++#include <linux/limits.h>
++#include <linux/mhi-recovery.h>
++#include <linux/string.h>
++
++int mhi_recovery_init(struct mhi_recovery_epoch *epoch,
++		      struct device *endpoint, struct iommu_domain *domain)
++{
++	if (!epoch || !endpoint || !domain)
++		return -EINVAL;
++	memset(epoch, 0, sizeof(*epoch));
++	epoch->endpoint = endpoint;
++	epoch->domain = domain;
++	epoch->generation = 1;
++	epoch->phase = MHI_RECOVERY_BOOTING;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_init);
++
++int mhi_recovery_admit(struct mhi_recovery_epoch *epoch, u64 generation)
++{
++	if (!epoch || !epoch->endpoint || !epoch->domain)
++		return -EINVAL;
++	if (epoch->generation != generation)
++		return -ESTALE;
++	if (epoch->phase == MHI_RECOVERY_UNAVAILABLE)
++		return -ESHUTDOWN;
++	if (epoch->phase != MHI_RECOVERY_BOOTING &&
++	    epoch->phase != MHI_RECOVERY_TRANSPORT_READY)
++		return -EBUSY;
++
++	epoch->source_generation = generation;
++	epoch->origin_phase = epoch->phase;
++	epoch->phase = MHI_RECOVERY_QUIESCING;
++	epoch->effect_consumed = false;
++	epoch->retirement_verified = false;
++	epoch->old_retired = false;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_admit);
++
++int mhi_recovery_effect_begin(struct mhi_recovery_epoch *epoch,
++			     const struct mhi_recovery_quiescence *proof)
++{
++	if (!epoch || !proof)
++		return -EINVAL;
++	if (epoch->effect_consumed)
++		return -EALREADY;
++	if (epoch->phase != MHI_RECOVERY_QUIESCING)
++		return -EPERM;
++	if (proof->generation != epoch->source_generation)
++		return -ESTALE;
++	if (proof->endpoint != epoch->endpoint || proof->domain != epoch->domain)
++		return -EXDEV;
++	if (!proof->submissions_blocked || !proof->callbacks_drained ||
++	    !proof->irqs_drained)
++		return -EBUSY;
++	if (epoch->generation == U64_MAX)
++		return -EOVERFLOW;
++
++	/* Consume before the caller may attempt even the first reset write. */
++	epoch->generation++;
++	epoch->effect_consumed = true;
++	epoch->phase = MHI_RECOVERY_RESETTING;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_effect_begin);
++
++int mhi_recovery_fence_complete(struct mhi_recovery_epoch *epoch,
++			       const struct mhi_recovery_witness *proof)
++{
++	if (!epoch || !proof)
++		return -EINVAL;
++	if (epoch->phase != MHI_RECOVERY_RESETTING || !epoch->effect_consumed)
++		return -EPERM;
++	if (proof->generation != epoch->generation ||
++	    proof->source_generation != epoch->source_generation)
++		return -ESTALE;
++	if (proof->endpoint != epoch->endpoint || proof->domain != epoch->domain)
++		return -EXDEV;
++	if (!proof->reset_asserted || !proof->reset_hold_complete ||
++	    !proof->link_restored || !proof->master_clear ||
++	    !proof->pbl_fresh || !proof->contexts_cleared ||
++	    !proof->callbacks_drained)
++		return -EAGAIN;
++
++	epoch->retirement_verified = true;
++	epoch->phase = MHI_RECOVERY_FRESH_PBL;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_fence_complete);
++
++bool mhi_recovery_can_retire(const struct mhi_recovery_epoch *epoch,
++			    u64 allocation_generation)
++{
++	if (!epoch || !epoch->endpoint || !epoch->domain ||
++	    !epoch->effect_consumed || !epoch->retirement_verified ||
++	    epoch->old_retired || !epoch->source_generation ||
++	    epoch->source_generation == U64_MAX ||
++	    epoch->generation != epoch->source_generation + 1 ||
++	    allocation_generation != epoch->source_generation)
++		return false;
++	return epoch->phase == MHI_RECOVERY_FRESH_PBL ||
++	       epoch->phase == MHI_RECOVERY_UNAVAILABLE;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_can_retire);
++
++int mhi_recovery_retired(struct mhi_recovery_epoch *epoch)
++{
++	if (!epoch || !mhi_recovery_can_retire(epoch, epoch->source_generation))
++		return -EPERM;
++	epoch->old_retired = true;
++	if (epoch->phase != MHI_RECOVERY_UNAVAILABLE)
++		epoch->phase = MHI_RECOVERY_OLD_RETIRED;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_retired);
++
++int mhi_recovery_starting(struct mhi_recovery_epoch *epoch)
++{
++	if (!epoch || epoch->phase != MHI_RECOVERY_OLD_RETIRED ||
++	    !epoch->effect_consumed || !epoch->retirement_verified ||
++	    !epoch->old_retired)
++		return -EPERM;
++	epoch->phase = MHI_RECOVERY_STARTING;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_starting);
++
++int mhi_recovery_transport_ready(struct mhi_recovery_epoch *epoch,
++				u64 generation)
++{
++	if (!epoch)
++		return -EINVAL;
++	if (generation != epoch->generation)
++		return -ESTALE;
++	if (epoch->phase != MHI_RECOVERY_BOOTING &&
++	    epoch->phase != MHI_RECOVERY_STARTING)
++		return -EPERM;
++	if (epoch->phase == MHI_RECOVERY_STARTING &&
++	    (!epoch->effect_consumed || !epoch->retirement_verified ||
++	     !epoch->old_retired))
++		return -EPERM;
++	epoch->phase = MHI_RECOVERY_TRANSPORT_READY;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_transport_ready);
++
++void mhi_recovery_abort(struct mhi_recovery_epoch *epoch)
++{
++	if (!epoch)
++		return;
++	if (epoch->phase == MHI_RECOVERY_QUIESCING && !epoch->effect_consumed) {
++		epoch->phase = epoch->origin_phase;
++		return;
++	}
++	if (epoch->effect_consumed &&
++	    epoch->phase != MHI_RECOVERY_TRANSPORT_READY)
++		epoch->phase = MHI_RECOVERY_UNAVAILABLE;
++}
++EXPORT_SYMBOL_GPL(mhi_recovery_abort);
+diff --git a/include/linux/mhi-recovery.h b/include/linux/mhi-recovery.h
+--- /dev/null
++++ b/include/linux/mhi-recovery.h
+@@ -0,0 +1,83 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
++#ifndef _LINUX_MHI_RECOVERY_H
++#define _LINUX_MHI_RECOVERY_H
++
++#include <linux/types.h>
++
++struct device;
++struct iommu_domain;
++
++/*
++ * Transport state, not userspace/data/voice readiness. Callers serialize this
++ * private state under their per-controller recovery owner. No field is a
++ * userspace-settable assertion about hardware.
++ */
++enum mhi_recovery_phase {
++	MHI_RECOVERY_BOOTING,
++	MHI_RECOVERY_TRANSPORT_READY,
++	MHI_RECOVERY_QUIESCING,
++	MHI_RECOVERY_RESETTING,
++	MHI_RECOVERY_FRESH_PBL,
++	MHI_RECOVERY_OLD_RETIRED,
++	MHI_RECOVERY_STARTING,
++	MHI_RECOVERY_UNAVAILABLE,
++};
++
++struct mhi_recovery_epoch {
++	struct device *endpoint;
++	struct iommu_domain *domain;
++	u64 generation;
++	u64 source_generation;
++	enum mhi_recovery_phase phase;
++	enum mhi_recovery_phase origin_phase;
++	bool effect_consumed;
++	bool retirement_verified;
++	bool old_retired;
++};
++
++/* Produced by the owner that actually blocked and drained old submissions. */
++struct mhi_recovery_quiescence {
++	struct device *endpoint;
++	struct iommu_domain *domain;
++	u64 generation;
++	bool submissions_blocked;
++	bool callbacks_drained;
++	bool irqs_drained;
++};
++
++/*
++ * Produced only by the physical/controller owner after checking each
++ * corresponding fact. A software phase or a GPIO value alone is not this
++ * witness. Its production and all release consumers require separate proofs.
++ */
++struct mhi_recovery_witness {
++	struct device *endpoint;
++	struct iommu_domain *domain;
++	u64 generation;
++	u64 source_generation;
++	bool reset_asserted;
++	bool reset_hold_complete;
++	bool link_restored;
++	bool master_clear;
++	bool pbl_fresh;
++	bool contexts_cleared;
++	bool callbacks_drained;
++};
++
++int mhi_recovery_init(struct mhi_recovery_epoch *epoch,
++		      struct device *endpoint, struct iommu_domain *domain);
++int mhi_recovery_admit(struct mhi_recovery_epoch *epoch, u64 generation);
++int mhi_recovery_effect_begin(struct mhi_recovery_epoch *epoch,
++			     const struct mhi_recovery_quiescence *proof);
++int mhi_recovery_fence_complete(struct mhi_recovery_epoch *epoch,
++			       const struct mhi_recovery_witness *proof);
++bool mhi_recovery_can_retire(const struct mhi_recovery_epoch *epoch,
++			    u64 allocation_generation);
++int mhi_recovery_retired(struct mhi_recovery_epoch *epoch);
++int mhi_recovery_starting(struct mhi_recovery_epoch *epoch);
++int mhi_recovery_transport_ready(struct mhi_recovery_epoch *epoch,
++				u64 generation);
++void mhi_recovery_abort(struct mhi_recovery_epoch *epoch);
++
++#endif
