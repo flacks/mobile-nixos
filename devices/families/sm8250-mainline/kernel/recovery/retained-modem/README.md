@@ -304,7 +304,7 @@ init never returns failure after allowing a probe to publish ownership. Listener
 unwind and module exit retain observation through driver removal.
 
 test-owner-invalidation.py composes the actual owner/init/notifier functions with
-actual permanent CPU closure and runtime publication. Its 52 cases cover early
+actual permanent CPU closure and runtime publication. Its 57 cases cover early
 construction deletion, domain mismatch, failed/ambiguous pin acquisition and
 abort, synchronous held-operation invalidation, all three original identities,
 clean rollback, published retention, and init unwind/publication ordering. The
@@ -336,7 +336,7 @@ pm_runtime_enable body only changes protected metadata. Hibernation refuses
 the optional recovery runtime rather than invoking the legacy unfenced context
 destructor; ordinary controllers retain their old freeze/restore behavior.
 
-test-pm-callbacks.py composes 99 actual-C callback/admission/accounting cases
+test-pm-callbacks.py composes 126 actual-C callback/admission/accounting cases
 with the actual SRCU and permanent CPU-close functions. It covers all public
 callbacks, blocked/initializing/detached/retained/missing-data states, legacy
 behavior, held effects, fast and ordinary paired system cycles, error paths and
@@ -346,3 +346,31 @@ The underlying MHI sleep engine is a typed leaf in this suite; this proves the
 caller lifetime contract, not physical suspend or modem recovery. Eighteen
 compiled unsafe PM variants must fail behavioral assertions. Actual private
 probe construction and qualified physical shutdown/control still remain.
+
+First-generation startup now has its own private owner path. It checks the
+original published keeper, real empty BOOTING metadata and the exact first
+generation before consuming one startup. It closes and joins ordinary operations
+before validating fresh PBL and stale-register clearing with MASTER masked. It
+then holds an outer operation lease through preparation, the first MASTER grant
+and readback, async startup and final producer scheduling. The existing restart
+owner now checks the same keeper and retains the same lease through its new
+generation's grant. Neither startup path produces a physical reset or retirement
+receipt. Mission readiness still comes from the real Mission transition.
+
+Initial startup rechecks the full empty state under the action frame and after
+its CPU join; an earlier snapshot cannot authorize a later grant. Startup
+consumption/results are cached so retries do not repeat grants. Failed or
+ambiguous startup retains its current buffers/PM owners and stays unavailable.
+Recovery from that failed current generation remains to integrate before
+operational qualification; ambiguous old reset effects must never be replayed.
+
+CPU publication alone no longer authorizes PM hardware effects. System/runtime
+callbacks require the actual current generation's power-up consumption; inert,
+prepared-but-not-started and stale-generation owners use noresume/noidle
+accounting only. The real keeper check has direct published, invalidated,
+wrong-domain, unpublished and provider-refusal cases. test-first-start.py runs39
+initial PCI caller cases with the actual frame/policy/runtime functions and typed
+MMIO, keeper and protocol leaves; concurrent SRCU/IRQ backing closure and the
+actual fresh-PBL producer remain covered by their separate suites. This is not
+physical startup qualification. No production probe selector or userspace control
+is exposed yet; private construction/rollback and qualified shutdown remain.

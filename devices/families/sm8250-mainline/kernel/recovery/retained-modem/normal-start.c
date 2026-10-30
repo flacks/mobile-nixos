@@ -27,6 +27,8 @@ static void ownerrefs_live(void)
 }
 static struct work_struct *current_work(void)
 { return is("self-worker") ? &active_owner->mhi_cntrl.st_worker : NULL; }
+static int mhi_pci_recovery_owner_check(struct mhi_pci_device *p)
+{ all_locked();REQUIRE(p==active_owner);return is("owner-refuses")?-EXDEV:0; }
 static void notify(struct mhi_controller *c, u64 generation)
 { REQUIRE(c == &active_owner->mhi_cntrl && generation == runtime.context_generation); notifications++; }
 static int pci_read_config_word(struct pci_dev *dev, int reg, u16 *value)
@@ -42,6 +44,7 @@ static void pci_set_master(struct pci_dev *dev)
     all_locked(); REQUIRE(dev == &endpoint && prepares == 1 && !master);
     REQUIRE(runtime.context_generation == 2 && runtime.epoch.phase == MHI_RECOVERY_STARTING);
     REQUIRE(active_owner->mhi_cntrl.mhi_ctxt && !runtime.blocked && !active_owner->retained_owned);
+    REQUIRE(runtime.operations.unused > 0);
     grants++; if (!is("master-grant-ignored")) master = true;
 }
 static int mhi_pci_recovery_fresh_pbl(struct mhi_pci_device *p)
@@ -53,6 +56,7 @@ static int mhi_prepare_for_power_up(struct mhi_controller *c)
 {
     all_locked(); REQUIRE(c == &active_owner->mhi_cntrl && !master);
     REQUIRE(!runtime.blocked && !active_owner->retained_owned && runtime.context_generation == 2);
+    REQUIRE(runtime.operations.unused > 0);
     REQUIRE(host.power.disable_depth == 1 && endpoint.dev.power.disable_depth == 1);
     prepares++;
     if (is("prepare-fails")) return -ENOMEM;
@@ -64,6 +68,7 @@ static void mhi_pci_poll_start(struct mhi_pci_device *p)
 {
     REQUIRE(p == active_owner && !p->retained_owned && !runtime.blocked && startups == 1);
     REQUIRE(p->status & (1UL << MHI_PCI_DEV_STARTED)); polls++;
+    REQUIRE(runtime.operations.unused > 0);
 }
 static void mod_timer(struct timer_list *timer, unsigned long expires)
 { REQUIRE(timer == &active_owner->health_check_timer && expires == jiffies + HEALTH_CHECK_PERIOD); }
@@ -84,6 +89,7 @@ static int mhi_async_power_up(struct mhi_controller *c)
     REQUIRE(endpoint.dev.power.disable_depth == 0 && host.power.disable_depth == 0);
     REQUIRE(root.dev.power.disable_depth == 2 && pm_gets == 3 && !pm_puts && !dev_puts);
     REQUIRE(!runtime.blocked && !active_owner->retained_owned);
+    REQUIRE(runtime.operations.unused > 0);
     REQUIRE(!mhi_recovery_power_up_begin(c, runtime.context_generation));
     startups++;
     if (is("async-fails") || is("repeat-failed")) return -EIO;
@@ -113,6 +119,7 @@ int main(int argc, char **argv)
     runtime.epoch.generation = 2; runtime.epoch.phase = MHI_RECOVERY_OLD_RETIRED;
     runtime.epoch.effect_consumed = runtime.epoch.retirement_verified = runtime.epoch.old_retired = true;
     runtime.blocked = runtime.draining = runtime.users_drained = true; runtime.request = notify;
+    runtime.core_registered = runtime.irqs_registered = true;
     if (!strncmp(mode, "ready-", 6)) {
         runtime.context_generation = runtime.power_up_generation = 2; runtime.blocked = runtime.draining = false;
         runtime.epoch.phase = MHI_RECOVERY_STARTING;

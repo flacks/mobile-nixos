@@ -211,6 +211,16 @@ int main(int argc,char **argv)
         REQUIRE(!mhi_pci_recovery_owner_abort_pin(&p));
         memset(&p.recovery_resources,0,sizeof(p.recovery_resources));p.mhi_cntrl.regs=NULL;p.mhi_cntrl.irq=NULL;
         REQUIRE(!mhi_pci_recovery_owner_release(&p));balanced();
+    }else if(!strncmp(mode,"check-",6)){
+        if(is("check-before-publication"))pin_owner();else publish_owner();
+        if(is("check-invalidated"))REQUIRE(mhi_pci_recovery_invalidate(NULL,BUS_NOTIFY_DEL_DEVICE,&host)==NOTIFY_OK);
+        if(is("check-domain-mismatch"))r.epoch.domain=&foreign_domain;
+        if(is("check-provider-refuses"))check_error=-EXDEV;
+        int before=check_calls,ret=mhi_pci_recovery_owner_check(&p);
+        if(is("check-published"))REQUIRE(!ret&&check_calls==before+1);
+        else if(is("check-provider-refuses"))REQUIRE(ret==-EXDEV&&check_calls==before+1);
+        else REQUIRE(ret<0&&check_calls==before);
+        retained();
     }else if(is("missing-domain")||is("pin-refused")||is("pin-invalidated")){
         reserve_owner();if(is("missing-domain"))r.epoch.domain=NULL;
         if(is("pin-refused"))pin_error=-EIO;

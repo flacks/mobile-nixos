@@ -68,6 +68,8 @@ def main():
         names.insert(0, 'mhi_pci_pm_operation_get')
     if re.search(r'^static void mhi_pci_system_pm_put\(', source, re.M):
         names.insert(0, 'mhi_pci_system_pm_put')
+    if re.search(r'^static bool mhi_pci_recovery_pm_ready\(', source, re.M):
+        names.insert(0, 'mhi_pci_recovery_pm_ready')
     fixture = (directory / 'pm-callbacks.c').read_text()
     fixture = fixture.replace('/* PRIMARY_PM_APIS */', '\n'.join(declarations))
     fixture = fixture.replace('/* ACTUAL_PM_FUNCTIONS */', '\n\n'.join(extract(source, n) for n in names))
@@ -84,11 +86,13 @@ def main():
     subprocess.run(command, check=True)
     actions = ['runtime-suspend', 'runtime-resume', 'system-suspend', 'system-resume',
                'fast-suspend', 'fast-resume', 'freeze', 'restore']
-    states = ['normal', 'legacy', 'blocked', 'initializing', 'detached', 'owned', 'no-data']
+    states = ['normal', 'legacy', 'blocked', 'initializing', 'detached', 'owned', 'no-data',
+              'pre-start', 'prepared-not-started', 'stale-start']
     cases = [(action, state) for action in actions for state in states]
     cases += [(action, 'held') for action in actions if action not in ['freeze', 'restore']]
     cases += [('pair', state) for state in ['normal', 'legacy', 'blocked', 'initializing',
-                                          'detached', 'owned', 'fast', 'get-error', 'close-before-put']]
+                                          'detached', 'owned', 'fast', 'get-error', 'close-before-put',
+                                          'pre-start', 'prepared-not-started', 'stale-start']]
     cases += [('put', state) for state in ['normal', 'legacy', 'blocked', 'initializing', 'detached', 'owned', 'held']]
     cases += [('pair', 'held')]
     cases += [(action, 'error') for action in ['runtime-suspend', 'runtime-resume', 'fast-suspend', 'fast-resume']]

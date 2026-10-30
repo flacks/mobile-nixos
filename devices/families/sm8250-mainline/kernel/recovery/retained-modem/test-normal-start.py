@@ -76,7 +76,7 @@ def main():
     subprocess.run(command, check=True)
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=1',
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
-    cases = ['success', 'disabled', 'stale-generation', 'self-worker',
+    cases = ['success', 'disabled', 'stale-generation', 'self-worker', 'owner-refuses',
              'atomic-context', 'lock-endpoint', 'unavailable', 'wrong-phase',
              'missing-handback', 'missing-join', 'missing-retirement', 'old-context',
              'old-bhi', 'irqs-on', 'not-owned', 'not-blocked', 'old-allocations',

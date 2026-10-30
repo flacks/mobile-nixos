@@ -24,6 +24,7 @@ def main():
              'mhi_pci_recovery_owner_reserve', 'mhi_pci_recovery_owner_pin',
              'mhi_pci_recovery_owner_keep', 'mhi_pci_recovery_owner_abort_pin',
              'mhi_pci_recovery_owner_publish', 'mhi_pci_recovery_owner_release',
+             'mhi_pci_recovery_owner_check',
              'mhi_pci_recovery_invalidate', 'mhi_pci_init', 'mhi_pci_exit']
     # A missing source capability is the initial RED, never a mutation success.
     functions = [extract(source, name) for name in names]
@@ -111,6 +112,8 @@ def main():
              'init', 'init-pci-bus-fails', 'init-platform-bus-fails', 'init-driver-fails',
              'init-deferred', 'init-deferred-driver-fails', 'init-retry-refuses',
              'init-publishes', 'init-publishes-retry-error', 'exit']
+    cases += ['check-published', 'check-invalidated', 'check-domain-mismatch',
+              'check-before-publication', 'check-provider-refuses']
     cases += [event + '-' + device for event in ['unbind', 'delete', 'construct-delete', 'held-unbind']
               for device in ['endpoint', 'root', 'host']]
     cases += ['unrelated', 'late-event', 'duplicate-unbind']

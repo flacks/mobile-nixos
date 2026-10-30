@@ -103,6 +103,7 @@ static void setup_pm(void)
     c->ee=MHI_EE_AMSS;c->pm_state=MHI_PM_M0;
     r.epoch.endpoint=&endpoint.dev;r.epoch.domain=&domain;
     r.epoch.generation=r.context_generation=1;r.core_registered=true;
+    r.power_up_generation=1;c->mhi_ctxt=c;
     r.irqs_registered=r.irqs_enabled=true;
     REQUIRE(!init_srcu_struct(&r.operations));spin_lock_init(&r.lock);mutex_init(&r.irq_lock);spin_lock_init(&p.retained_mmio_lock);
     REQUIRE(!pthread_rwlock_init(&c->pm_lock,NULL));init_waitqueue_head(&c->state_event);
@@ -125,6 +126,9 @@ static void setup_pm(void)
     if(state("absent"))present=false;
     if(state("get-error"))runtime_error=-EIO;
     if(state("fast"))c->dev_state=MHI_STATE_M3_FAST;
+    if(state("pre-start")){r.power_up_generation=0;c->mhi_ctxt=NULL;}
+    if(state("prepared-not-started"))r.power_up_generation=0;
+    if(state("stale-start"))r.power_up_generation=2;
     if(is("put"))usage=1;
     if(c->recovery&&strstr(mode,"resume")&&strncmp(mode,"runtime",7))
         set_bit(MHI_PCI_DEV_SYSTEM_PM_DISABLED,&p.status);
@@ -144,7 +148,7 @@ int main(int argc,char **argv)
         pm_callback=false;REQUIRE(!readers());cleanup_srcu_struct(&r.operations);return 0;
     }
     bool accounting=is("pair")||is("put");
-    bool refused=state("blocked")||state("initializing")||state("detached")||state("owned")||state("no-data");
+    bool refused=state("blocked")||state("initializing")||state("detached")||state("owned")||state("no-data")||state("pre-start")||state("prepared-not-started")||state("stale-start");
     if(state("held")){
         pthread_t actor_thread,close_thread;
         REQUIRE(!pthread_create(&actor_thread,NULL,pm_actor,NULL));
