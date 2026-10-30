@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import shlex
 
@@ -21,6 +22,8 @@ def main():
     args = parser.parse_args()
     source = args.source
     fixture = Path(__file__).with_name('runtime-lifetime.c').read_text()
+    constants = runpy.run_path(str(Path(__file__).with_name('test-mhi-constants.py')))['constants']
+    fixture = fixture.replace('/* ACTUAL_MHI_CONSTANTS */', constants(source))
     for marker, name in [
         ('POLICY_HEADER', 'include/linux/mhi-recovery.h'),
         ('RUNTIME_HEADER', 'drivers/bus/mhi/host/recovery-internal.h'),

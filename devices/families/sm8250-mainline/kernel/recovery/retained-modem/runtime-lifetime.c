@@ -95,6 +95,9 @@ struct mhi_recovery_runtime;
 struct mhi_controller {
 	struct mhi_recovery_runtime *recovery;
 	struct mhi_device *mhi_dev;
+	bool mission_mode_done;
+	int ee;
+	uint32_t pm_state;
 };
 struct mhi_device {
 	struct device dev;
@@ -110,6 +113,7 @@ static int device_for_each_child(struct device *dev, void *data,
 	return dev->child ? callback(dev->child, data) : 0;
 }
 
+/* ACTUAL_MHI_CONSTANTS */
 /* ACTUAL_POLICY_HEADER */
 /* ACTUAL_RUNTIME_HEADER */
 /* ACTUAL_POLICY */

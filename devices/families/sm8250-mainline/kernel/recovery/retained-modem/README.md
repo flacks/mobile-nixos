@@ -86,8 +86,24 @@ are idempotent; an unconsumed refusal can reuse the same PM lease, while attempt
 or ambiguous failures remain unavailable without another reset. The action
 records primary and isolation results separately. test-recovery-action.py uses
 the real frame/policy/action/post-fence bodies and actual QCOM declarations with
-explicit physical/old-memory peers. Ordinary start, initialization/lifecycle
-guards and the public control/status interface are still unfinished/unexposed.
+explicit physical/old-memory peers. Runtime initialization/lifecycle guards and
+the public control/status interface are still unfinished/unexposed.
+
+The private ordinary-start action requires the checked new-generation handback,
+old join/retirement, fresh PBL and MASTER off. It prepares fresh ordinary contexts
+before granting DMA and reuses the normal asynchronous BHI/Sahara startup.
+It restores its own PM disable votes and unlocks device/topology owners before
+client startup, keeping noresume/device/sleep/serialization ownership until the
+action returns. Ambiguous grant/start failure keeps new allocations quarantined;
+an old retirement receipt cannot free them. Duplicate replies cannot replay a
+start. test-normal-start.py composes this action and real generation/PM owners.
+
+Mission readiness is published at the actual successful end of the existing
+Mission transition, after register validation, doorbell setup and client
+creation. The early EE callback is not ready. test-mission-ready.py runs the
+entire real transition with register/client fault peers, including late failures,
+stale generations, duplicate transitions and unchanged generic behavior.
+TRANSPORT_READY is still not DATA/SMS/IMS/voice/location acceptance.
 
 serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
 test-mutations.py executes unsafe source changes and requires behavioral failure,
