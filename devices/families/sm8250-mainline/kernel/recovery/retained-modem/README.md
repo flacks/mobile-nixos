@@ -108,3 +108,26 @@ TRANSPORT_READY is still not DATA/SMS/IMS/voice/location acceptance.
 serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
 test-mutations.py executes unsafe source changes and requires behavioral failure,
 not a compiler error. None of these host peers establish a physical DMA fence.
+
+
+PCI AER/error and slot-reset callbacks now hand runtime recovery to the same
+owner, preserving the old contexts and ordinary generic behavior. Returning
+DISCONNECT refuses this driver's alternate recovery; it is not a physical
+DMA fence or a veto of every PCI-core/firmware reset. test-pci-errors.py executes
+the actual AER, slot and reset callbacks with current/stale request ownership.
+
+Ordinary async startup now claims each context generation before touching PM
+state or registers. Duplicate calls cannot disable an already-running startup.
+Unreadable hardware state and SYS_ERR go back to the retained owner, and a
+failed transition enqueue is reported instead of silently leaving no worker.
+Error notifications name the original generation; late errors cannot block the
+next one. Mission readiness also requires this startup claim. test-async-start.py
+executes the complete ordinary startup and compiles its queue peer against the
+actual production enum/prototype. Lifetime/detach publication remains unfinished.
+
+Raw sysfs SoC reset/EDL and the forced-dump/EDL helpers refuse an operational
+owner. They cannot bypass the expected-generation action or mutate a healthy
+modem as a side effect of an unsupported debug request. Internal SoC error
+requests still notify the same owner without a direct reset. test-admin-guards.py
+runs those complete entry points and checks legacy behavior, zero/held requests
+and refusal before dereferencing a missing MHI child.

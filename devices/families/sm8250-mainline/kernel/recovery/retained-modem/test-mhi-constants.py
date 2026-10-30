@@ -13,7 +13,8 @@ def constants(source: Path) -> str:
     result = ['#define BIT(n) (1UL << (n))', enum.group()]
     names = set(re.findall(r'^#define (MHI_PM_[A-Z0-9_]+)\s+BIT\(', internal, re.M))
     names.update(['MHI_IN_MISSION_MODE', 'MHI_REG_ACCESS_VALID',
-                  'MHI_PM_IN_ERROR_STATE', 'MHI_DB_ACCESS_VALID'])
+                  'MHI_PM_IN_ERROR_STATE', 'MHI_DB_ACCESS_VALID',
+                  'MHI_POWER_UP_CAPABLE', 'MHI_IN_PBL'])
     lines = internal.splitlines(keepends=True)
     for i, line in enumerate(lines):
         define = re.match(r'^#define ([A-Za-z0-9_]+)', line)

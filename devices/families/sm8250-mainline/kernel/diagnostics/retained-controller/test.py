@@ -46,7 +46,12 @@ def main():
             attrs = function(init, "mhi_dev_attr_visible") + "\n" + attrs
         header = (args.source / "include/linux/mhi.h").read_text()
         device_macro = next(line for line in header.splitlines() if line.startswith("#define to_mhi_device("))
-        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* OFFLINE CODE */", offline).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro))
+        state_enum = re.search(r"enum mhi_state \{.*?\n\};", header, re.S)
+        internal = (args.source / "drivers/bus/mhi/host/internal.h").read_text()
+        queue_api = re.search(r"^int mhi_queue_state_transition\([^;]+;", internal, re.M)
+        if not state_enum or not queue_api:
+            raise SystemExit("FAIL: missing production MHI state/queue declarations")
+        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* OFFLINE CODE */", offline).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro).replace("/* PRODUCTION MHI STATE */", state_enum.group()).replace("/* PRODUCTION QUEUE API */", queue_api.group()))
         subprocess.run(command + ["-Wno-sign-compare"], check=True)
         for case in ["register-held-offline", "register-held-transport-child", "register-held-foreign-child", "register-device-add", "register-held", "register-normal", "register-parse", "register-command", "register-workqueue", "register-ida", "register-primary-irq", "register-event-irq", "register-device", "irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
             subprocess.run([str(exe), case], check=True, timeout=10)

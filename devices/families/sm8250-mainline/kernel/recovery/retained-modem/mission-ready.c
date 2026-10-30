@@ -123,7 +123,7 @@ static void notify(struct mhi_controller *c, u64 generation)
 /* ACTUAL_MISSION */
 int main(int argc, char **argv)
 {
-    struct mhi_recovery_runtime runtime = { .context_generation = 2 };
+    struct mhi_recovery_runtime runtime = { .context_generation = 2, .power_up_generation = 2 };
     struct device endpoint;
     struct iommu_domain domain;
     struct mhi_device md;

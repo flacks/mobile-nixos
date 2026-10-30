@@ -98,6 +98,7 @@ struct mhi_controller {
 	bool mission_mode_done;
 	int ee;
 	uint32_t pm_state;
+	void *mhi_ctxt;
 };
 struct mhi_device {
 	struct device dev;

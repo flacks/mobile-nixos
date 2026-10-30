@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 typedef uint32_t u32;
+typedef uint64_t u64;
 typedef uint64_t dma_addr_t;
 typedef int irqreturn_t;
 #define READ_ONCE(x) (x)
@@ -36,7 +37,7 @@ typedef int irqreturn_t;
 #define spin_lock_bh(p) ((void)(p))
 #define spin_unlock_bh(p) ((void)(p))
 #define le64_to_cpu(x) (x)
-enum mhi_state {MHI_STATE_RESET,MHI_STATE_READY,MHI_STATE_SYS_ERR};
+/* PRODUCTION MHI STATE */
 enum mhi_pm_state {dummy_pm};
 enum mhi_ee_type {MHI_EE_PBL,MHI_EE_SBL,MHI_EE_RDDM,MHI_EE_EDL,MHI_EE_PTHRU,MHI_EE_MAX};
 enum dev_st_transition {DEV_ST_TRANSITION_PBL,DEV_ST_TRANSITION_READY};
@@ -118,7 +119,8 @@ static void mhi_set_mhi_state(struct mhi_controller *c,enum mhi_state s){mmio++;
 static int mhi_poll_reg_field(struct mhi_controller *c,void *base,int off,u32 mask,u32 v,u32 interval,unsigned timeout){mmio++;return 0;}
 static const char *mhi_state_str(enum mhi_state s){return "state";}
 static void enable_irq(int irq){irq_enables++;}
-static void mhi_queue_state_transition(struct mhi_controller *c,enum dev_st_transition next){scheduled++;}
+/* PRODUCTION QUEUE API */
+int mhi_queue_state_transition(struct mhi_controller *c,enum dev_st_transition next){scheduled++;return 0;}
 typedef unsigned short umode_t;
 struct kobject {struct device *dev;};
 struct attribute {umode_t mode;};
@@ -221,6 +223,14 @@ static bool mhi_recovery_blocked(struct mhi_controller *c)
  assert(!c->recovery);
  return false;
 }
+
+/* Disabled-owner peers only; the operational suites execute actual owners. */
+u64 mhi_recovery_context_generation(struct mhi_controller *c)
+{ assert(!c->recovery); return 0; }
+int mhi_recovery_power_up_begin(struct mhi_controller *c,u64 generation)
+{ assert(!c->recovery && !generation); return 0; }
+int mhi_recovery_request_generation(struct mhi_controller *c,u64 generation)
+{ (void)c; (void)generation; assert(!"legacy code must not request an operational generation"); return -EOPNOTSUPP; }
 
 /* CORE CODE */
 /* OFFLINE CODE */

@@ -51,6 +51,7 @@ def main():
     for marker, file, name in [
         ('OPEN_NEXT', 'recovery-runtime.c', 'mhi_recovery_open_next'),
         ('REQUEST', 'recovery-runtime.c', 'mhi_recovery_request_generation'),
+        ('CLAIM', 'recovery-runtime.c', 'mhi_recovery_power_up_begin'),
         ('MISSION', 'recovery-runtime.c', 'mhi_recovery_mission_ready'),
         ('LAUNCH', 'pci_generic.c', 'mhi_pci_recovery_frame_launch'),
         ('START', 'pci_generic.c', 'mhi_pci_recovery_start'),
@@ -77,7 +78,7 @@ def main():
              'master-grant-ignored', 'master-readback-fails', 'master-readback-ones',
              'async-fails', 'early-failure', 'early-ready', 'repeat-completed',
              'repeat-failed', 'ready-boot', 'ready-stale', 'ready-blocked',
-             'ready-no-mission', 'ready-bad-ee', 'ready-bad-pm', 'ready-por', 'ready-m2', 'ready-repeat']
+             'ready-no-mission', 'ready-bad-ee', 'ready-bad-pm', 'ready-por', 'ready-m2', 'ready-no-startup', 'ready-repeat']
     for case in cases:
         run = subprocess.run([str(binary), case], env=env, text=True,
                              capture_output=True, timeout=10)

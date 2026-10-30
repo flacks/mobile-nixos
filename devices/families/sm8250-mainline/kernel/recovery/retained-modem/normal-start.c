@@ -69,6 +69,7 @@ static void mod_timer(struct timer_list *timer, unsigned long expires)
 { REQUIRE(timer == &active_owner->health_check_timer && expires == jiffies + HEALTH_CHECK_PERIOD); }
 /* ACTUAL_OPEN_NEXT */
 /* ACTUAL_REQUEST */
+/* ACTUAL_CLAIM */
 /* ACTUAL_MISSION */
 static int mhi_async_power_up(struct mhi_controller *c)
 {
@@ -77,6 +78,7 @@ static int mhi_async_power_up(struct mhi_controller *c)
     REQUIRE(endpoint.dev.power.disable_depth == 0 && host.power.disable_depth == 0);
     REQUIRE(root.dev.power.disable_depth == 2 && pm_gets == 3 && !pm_puts && !dev_puts);
     REQUIRE(!runtime.blocked && !active_owner->retained_owned);
+    REQUIRE(!mhi_recovery_power_up_begin(c, runtime.context_generation));
     startups++;
     if (is("async-fails") || is("repeat-failed")) return -EIO;
     runtime.irqs_enabled = true;
@@ -106,14 +108,15 @@ int main(int argc, char **argv)
     runtime.epoch.effect_consumed = runtime.epoch.retirement_verified = runtime.epoch.old_retired = true;
     runtime.blocked = runtime.draining = runtime.users_drained = true; runtime.request = notify;
     if (!strncmp(mode, "ready-", 6)) {
-        runtime.context_generation = 2; runtime.blocked = runtime.draining = false;
+        runtime.context_generation = runtime.power_up_generation = 2; runtime.blocked = runtime.draining = false;
         runtime.epoch.phase = MHI_RECOVERY_STARTING;
         p.mhi_cntrl.ee = MHI_EE_AMSS; p.mhi_cntrl.pm_state = MHI_PM_M0; p.mhi_cntrl.mission_mode_done = true;
         if (is("ready-boot")) {
             REQUIRE(!mhi_recovery_init(&runtime.epoch, &endpoint.dev, &domain));
-            runtime.context_generation = generation = 1;
+            runtime.context_generation = runtime.power_up_generation = generation = 1;
         }
         if (is("ready-stale")) generation = 1;
+        if (is("ready-no-startup")) runtime.power_up_generation = 0;
         if (is("ready-blocked")) runtime.blocked = true;
         if (is("ready-no-mission")) p.mhi_cntrl.mission_mode_done = false;
         if (is("ready-bad-ee")) p.mhi_cntrl.ee = 0;
