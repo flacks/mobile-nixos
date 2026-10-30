@@ -32,7 +32,7 @@ struct mhi_recovery_epoch { int phase; bool old_retired; u64 generation,source_g
 struct mhi_recovery_runtime { struct mutex irq_lock; bool irqs_enabled,blocked;
  struct { void *image; bool inflight; } bhi;
  struct mhi_recovery_epoch epoch; int lock,fence_event;
- u64 context_generation,retired_generation;
+ u64 context_generation,retired_generation,joined_generation;
  bool requested,draining,users_drained;
  void (*request)(struct mhi_controller*,u64);
 };
@@ -78,7 +78,7 @@ static void mhi_queue_state_transition(struct mhi_controller*c,enum dev_st_trans
 }
 int main(int argc,char**argv) {
  struct mhi_recovery_runtime r={.blocked=true,.requested=true,
-  .draining=true,.users_drained=true,.context_generation=1,.retired_generation=1,
+  .draining=true,.users_drained=true,.context_generation=1,.retired_generation=1,.joined_generation=1,
   .epoch={.phase=MHI_RECOVERY_STARTING,.old_retired=true,.generation=2,.source_generation=1},.request=notified};
  struct mhi_device dev={0}; struct mhi_controller c={.recovery=&r,.mhi_dev=&dev};
  REQUIRE(argc==2); inject_handoff=!strcmp(argv[1],"gap");

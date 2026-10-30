@@ -194,6 +194,7 @@ static void finish(void)
 	REQUIRE(!pthread_mutex_destroy(&r.lock));
 	REQUIRE(!pthread_mutex_destroy(&r.irq_lock.lock));
 	REQUIRE(!pthread_mutex_destroy(&r.retire_lock.lock));
+	REQUIRE(!pthread_mutex_destroy(&r.drain_lock.lock));
 	REQUIRE(!pthread_cond_destroy(&r.fence_event.changed));
 	REQUIRE(!pthread_mutex_destroy(&r.fence_event.lock));
 }
@@ -281,6 +282,10 @@ int main(int argc, char **argv)
 		REQUIRE(!mhi_recovery_fence_complete(&r.epoch, &proof));
 		mhi_recovery_child_retired(&child);
 		REQUIRE(!mhi_recovery_synchronize_users(&c));
+		/* This isolated runtime fixture models the old worker as joined;
+		 * test-drain.py executes the actual receipt-producing join path.
+		 */
+		r.joined_generation = 1;
 		REQUIRE(!mhi_recovery_mark_retired(&c));
 		REQUIRE(!mhi_recovery_starting(&r.epoch));
 		REQUIRE(!mhi_recovery_open_next(&c));
@@ -320,6 +325,7 @@ int main(int argc, char **argv)
 		REQUIRE(!mhi_recovery_fence_complete(&r.epoch, &proof));
 		usleep(20000);
 		REQUIRE(wait_finished == 0);
+		r.joined_generation = 1;
 		REQUIRE(!mhi_recovery_mark_retired(&c));
 		REQUIRE(mhi_recovery_request_generation(&c, 1) == -ESTALE);
 		REQUIRE(requests == 0);
@@ -328,6 +334,24 @@ int main(int argc, char **argv)
 	} else if (!strcmp(argv[1], "premature-retire")) {
 		mhi_recovery_block(&c);
 		REQUIRE(mhi_recovery_mark_retired(&c) == -EPERM);
+	} else if (!strcmp(argv[1], "worker-not-joined") ||
+		   !strcmp(argv[1], "start-without-worker-receipt")) {
+		mhi_recovery_block(&c);
+		proof = reset_epoch();
+		REQUIRE(!mhi_recovery_publish_dma(&c, &proof));
+		mhi_recovery_child_retired(&child);
+		REQUIRE(!mhi_recovery_synchronize_users(&c));
+		proof.callbacks_drained = true;
+		REQUIRE(!mhi_recovery_fence_complete(&r.epoch, &proof));
+		REQUIRE(r.users_drained && !r.joined_generation);
+		REQUIRE(mhi_recovery_mark_retired(&c) == -EPERM && !r.retired_generation);
+		if (!strcmp(argv[1], "start-without-worker-receipt")) {
+			/* Isolate the final start guard from the prior retirement gate. */
+			REQUIRE(!mhi_recovery_retired(&r.epoch));
+			r.retired_generation = 1;
+			REQUIRE(!mhi_recovery_starting(&r.epoch));
+			REQUIRE(mhi_recovery_open_next(&c) == -EPERM && r.blocked);
+		}
 	} else {
 		REQUIRE(false);
 	}

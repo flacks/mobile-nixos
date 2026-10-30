@@ -45,7 +45,8 @@ def main():
         'blocked-new-use', 'blocked-cleanup', 'retired-child', 'stale-child',
         'fence-wait', 'bad-witness', 'failed-fence-retained', 'reader-drain',
         'next-generation', 'early-reopen', 'live-child-refusal',
-        'retirement-not-fence', 'premature-retire', 'stale-request']
+        'retirement-not-fence', 'premature-retire', 'stale-request', 'worker-not-joined',
+        'start-without-worker-receipt']
     for case in cases:
         subprocess.run([str(binary), case], env=env, timeout=10, check=True)
     print(f'PASS: {len(cases)} actual-C concurrent runtime lifetime cases')

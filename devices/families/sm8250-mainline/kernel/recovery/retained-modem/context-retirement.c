@@ -25,7 +25,7 @@ struct mhi_recovery_runtime {
 	struct mhi_recovery_epoch epoch;
 	struct { void *image; bool inflight; } bhi;
 	struct mutex retire_lock;
-	u64 context_generation, retired_generation;
+	u64 context_generation, retired_generation, joined_generation;
 	bool blocked, draining, users_drained, irqs_enabled;
 	int lock, fence_event;
 };
@@ -75,7 +75,7 @@ static int mhi_recovery_release_bhi(struct mhi_controller *c, u64 generation)
 
 int main(int argc, char **argv)
 {
-	struct mhi_recovery_runtime r = { .context_generation = 1, .blocked = true,
+	struct mhi_recovery_runtime r = { .context_generation = 1, .joined_generation = 1, .blocked = true,
 		.draining = true, .users_drained = true };
 	struct mhi_controller c = { .recovery = &r, .cntrl_dev = &endpoint,
 		.mhi_ctxt = &endpoint, .fbc_image = &endpoint, .rddm_image = &endpoint };
@@ -111,6 +111,7 @@ int main(int argc, char **argv)
 		REQUIRE(!mhi_recovery_fence_complete(&r.epoch, &proof));
 	if (!strcmp(name, "irqs-active")) r.irqs_enabled = true;
 	if (!strcmp(name, "unjoined-readers")) r.users_drained = false;
+	if (!strcmp(name, "unjoined-worker")) r.joined_generation = 0;
 	if (!strcmp(name, "wrong-domain")) active_domain = &foreign;
 	if (!strcmp(name, "bhi-refuses")) bhi_refuses = true;
 	ret = mhi_recovery_retire_contexts(&c, !strcmp(name, "stale-generation") ? 0 : 1);

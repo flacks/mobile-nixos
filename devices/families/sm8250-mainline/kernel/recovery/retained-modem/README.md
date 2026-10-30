@@ -45,6 +45,10 @@ execute their respective actual source bodies. Shutdown delegates to the same
 retirement owner instead of maintaining a second set of IRQ disable depths.
 Runtime tests use concurrent SRCU/wait peers: an ordinary DMA fence cannot wake a
 controller teardown waiter before shared contexts have actually been retired.
+The old-user join also requires a physical DMA fence before flushing the state
+worker, removing its children and waiting for SRCU. It records a separate joined
+generation only after balanced old wake/packet refs and the original domain are
+checked. Retirement and startup reject a mere SRCU join without that receipt.
 Ambiguous synchronous buffer cleanup deliberately cannot return on a timeout or
 signal, because the caller could then free memory still accessible to the modem.
 
@@ -55,6 +59,8 @@ generations. Generic successful startup keeps its original allocation lifetime;
 failed BHI status reads now return an error instead of using undefined status.
 The controller must still join the old state worker after the physical fence
 and before certifying callbacks drained, retiring contexts or handing back.
+test-drain.py executes the worker/child/SRCU order and duplicate/stale receipt
+checks with deterministic join peers; it does not qualify physical sleep/reset.
 
 serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
 test-mutations.py executes unsafe source changes and requires behavioral failure,

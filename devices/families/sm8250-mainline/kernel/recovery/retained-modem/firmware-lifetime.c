@@ -219,6 +219,8 @@ static void fence(struct mhi_controller *c, bool complete)
 	REQUIRE(!mhi_recovery_record_dma_fence(&r->epoch, &proof));
 	if (complete) {
 		r->draining = r->users_drained = true;
+		/* Complete-witness peer; the actual worker join has its own suite. */
+		r->joined_generation = old;
 		REQUIRE(!mhi_recovery_fence_complete(&r->epoch, &proof));
 	}
 }
@@ -238,6 +240,7 @@ static void cleanup(struct mhi_controller *c)
 	if (!r->epoch.dma_fenced || r->epoch.source_generation != r->context_generation) fence(c, true);
 	else if (!r->epoch.retirement_verified) {
 		r->draining = r->users_drained = true;
+		r->joined_generation = r->context_generation;
 		struct mhi_recovery_witness proof = { .endpoint = &endpoint, .domain = &domain,
 			.source_generation = r->epoch.source_generation, .generation = r->epoch.generation,
 			.reset_asserted = true, .reset_hold_complete = true, .link_restored = true,

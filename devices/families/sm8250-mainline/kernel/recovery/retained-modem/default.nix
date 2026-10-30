@@ -35,7 +35,7 @@ kernel.overrideAttrs (old: {
       --workdir "$NIX_BUILD_TOP/operational-epoch"
     ${python3}/bin/python3 -B ${tests}/test.py "$PWD" \
       --suite buffer --workdir "$NIX_BUILD_TOP/operational-buffer"
-    for suite in controller channels clients runtime irqs fence shutdown contexts quiescence generation-race bhi; do
+    for suite in controller channels clients runtime irqs fence shutdown contexts quiescence generation-race bhi drain; do
       ${python3}/bin/python3 -B ${tests}/test-$suite.py "$PWD" \
         --workdir "$NIX_BUILD_TOP/operational-$suite"
     done
