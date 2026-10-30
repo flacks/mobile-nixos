@@ -315,3 +315,34 @@ compilation remains required for the full API/driver boundary.
 Original-owner bootstrap, raw/PM gates, qualified physical shutdown and public
 status/control remain unfinished. The normal probe still does not instantiate
 this optional runtime; there is no operational activation parameter.
+
+System/runtime suspend and resume now retain short operation leases through
+PCI/PM effects, recovery enqueue and worker restoration. Blocked, unpublished,
+retained or permanently detached controllers refuse hardware entry. A held
+callback is joined before permanent CPU/resource invalidation can complete.
+Internal fast helpers execute beneath the system callback's lease; ordinary
+non-recovery controllers retain their existing PM behavior.
+
+Runtime get/put still balance a reference when the owner is closed: actual MHI
+queue/cleanup callers ignore get's return and unconditionally put. For those
+closed owners the pinned original device receives get_noresume/put_noidle only,
+without waking hardware or scheduling PM. Healthy get/put retains the lease
+through its normal PM effects, including fast-sleep wake hints and failed gets.
+
+The recovery system-suspend callback records its one runtime-PM disable vote.
+Resume returns that exact vote even if hardware admission has since closed;
+duplicate callbacks cannot add or drop another actor's vote. The pinned primary
+pm_runtime_enable body only changes protected metadata. Hibernation refuses
+the optional recovery runtime rather than invoking the legacy unfenced context
+destructor; ordinary controllers retain their old freeze/restore behavior.
+
+test-pm-callbacks.py composes 99 actual-C callback/admission/accounting cases
+with the actual SRCU and permanent CPU-close functions. It covers all public
+callbacks, blocked/initializing/detached/retained/missing-data states, legacy
+behavior, held effects, fast and ordinary paired system cycles, error paths and
+get/put accounting across closure. Nineteen pinned primary PM/PCI declarations
+and bodies check leaf types, usage accounting and metadata-only enable behavior.
+The underlying MHI sleep engine is a typed leaf in this suite; this proves the
+caller lifetime contract, not physical suspend or modem recovery. Eighteen
+compiled unsafe PM variants must fail behavioral assertions. Actual private
+probe construction and qualified physical shutdown/control still remain.

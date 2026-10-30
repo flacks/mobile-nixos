@@ -1,0 +1,108 @@
+{
+  "source": "/nix/store/61n56xm0f99hn5rzpl9nhj77malkcmzq-source",
+  "headers": {
+    "include/linux/pm_runtime.h": [
+      {
+        "name": "pm_runtime_get",
+        "text": "static inline int pm_runtime_get(struct device *dev)\n{\n\treturn __pm_runtime_resume(dev, RPM_GET_PUT | RPM_ASYNC);\n}",
+        "declaration": "int pm_runtime_get(struct device *dev);"
+      },
+      {
+        "name": "pm_runtime_put",
+        "text": "static inline void pm_runtime_put(struct device *dev)\n{\n\t__pm_runtime_idle(dev, RPM_GET_PUT | RPM_ASYNC);\n}",
+        "declaration": "void pm_runtime_put(struct device *dev);"
+      },
+      {
+        "name": "pm_runtime_put_noidle",
+        "text": "static inline void pm_runtime_put_noidle(struct device *dev)\n{\n\tatomic_add_unless(&dev->power.usage_count, -1, 0);\n}",
+        "declaration": "void pm_runtime_put_noidle(struct device *dev);"
+      },
+      {
+        "name": "pm_runtime_get_noresume",
+        "text": "static inline void pm_runtime_get_noresume(struct device *dev)\n{\n\tatomic_inc(&dev->power.usage_count);\n}",
+        "declaration": "void pm_runtime_get_noresume(struct device *dev);"
+      },
+      {
+        "name": "pm_runtime_disable",
+        "text": "static inline void pm_runtime_disable(struct device *dev)\n{\n\t__pm_runtime_disable(dev, true);\n}",
+        "declaration": "void pm_runtime_disable(struct device *dev);"
+      },
+      {
+        "name": "pm_runtime_mark_last_busy",
+        "text": "static inline void pm_runtime_mark_last_busy(struct device *dev)\n{\n\tWRITE_ONCE(dev->power.last_busy, ktime_get_mono_fast_ns());\n}",
+        "declaration": "void pm_runtime_mark_last_busy(struct device *dev);"
+      },
+      {
+        "name": "pm_runtime_enable",
+        "text": "extern void pm_runtime_enable(struct device *dev);",
+        "declaration": "extern void pm_runtime_enable(struct device *dev);"
+      }
+    ],
+    "include/linux/pm_wakeup.h": [
+      {
+        "name": "device_may_wakeup",
+        "text": "static inline bool device_may_wakeup(struct device *dev)\n{\n\treturn dev->power.can_wakeup && !!dev->power.wakeup;\n}",
+        "declaration": "bool device_may_wakeup(struct device *dev);"
+      },
+      {
+        "name": "pm_wakeup_hard_event",
+        "text": "static inline void pm_wakeup_hard_event(struct device *dev)\n{\n\tpm_wakeup_dev_event(dev, 0, true);\n}",
+        "declaration": "void pm_wakeup_hard_event(struct device *dev);"
+      }
+    ],
+    "include/linux/pci.h": [
+      {
+        "name": "pci_enable_device",
+        "text": "int __must_check pci_enable_device(struct pci_dev *dev);",
+        "declaration": "int __must_check pci_enable_device(struct pci_dev *dev);"
+      },
+      {
+        "name": "pci_disable_device",
+        "text": "void pci_disable_device(struct pci_dev *dev);",
+        "declaration": "void pci_disable_device(struct pci_dev *dev);"
+      },
+      {
+        "name": "pci_set_master",
+        "text": "void pci_set_master(struct pci_dev *dev);",
+        "declaration": "void pci_set_master(struct pci_dev *dev);"
+      },
+      {
+        "name": "pci_device_is_present",
+        "text": "bool pci_device_is_present(struct pci_dev *pdev);",
+        "declaration": "bool pci_device_is_present(struct pci_dev *pdev);"
+      },
+      {
+        "name": "pci_save_state",
+        "text": "int pci_save_state(struct pci_dev *dev);",
+        "declaration": "int pci_save_state(struct pci_dev *dev);"
+      },
+      {
+        "name": "pci_find_host_bridge",
+        "text": "struct pci_host_bridge *pci_find_host_bridge(struct pci_bus *bus);",
+        "declaration": "struct pci_host_bridge *pci_find_host_bridge(struct pci_bus *bus);"
+      },
+      {
+        "name": "pci_wake_from_d3",
+        "text": "static inline int pci_wake_from_d3(struct pci_dev *dev, bool enable)\n{ return 0; }",
+        "declaration": "int pci_wake_from_d3(struct pci_dev *dev, bool enable);"
+      }
+    ],
+    "drivers/base/power/runtime.c": [
+      {
+        "name": "pm_runtime_enable metadata-only body",
+        "text": "void pm_runtime_enable(struct device *dev)\n{\n\tunsigned long flags;\n\n\tspin_lock_irqsave(&dev->power.lock, flags);\n\n\tif (!dev->power.disable_depth) {\n\t\tdev_warn(dev, \"Unbalanced %s!\\n\", __func__);\n\t\tgoto out;\n\t}\n\n\tif (--dev->power.disable_depth > 0)\n\t\tgoto out;\n\n\tif (dev->power.last_status == RPM_BLOCKED) {\n\t\tdev_warn(dev, \"Attempt to enable runtime PM when it is blocked\\n\");\n\t\tdump_stack();\n\t}\n\tdev->power.last_status = RPM_INVALID;\n\tdev->power.accounting_timestamp = ktime_get_mono_fast_ns();\n\n\tif (dev->power.runtime_status == RPM_SUSPENDED &&\n\t    !dev->power.ignore_children &&\n\t    atomic_read(&dev->power.child_count) > 0)\n\t\tdev_warn(dev, \"Enabling runtime PM for inactive device with active children\\n\");\n\nout:\n\tspin_unlock_irqrestore(&dev->power.lock, flags);\n}",
+        "declaration": ""
+      },
+      {
+        "name": "__pm_runtime_resume usage accounting",
+        "text": "int __pm_runtime_resume(struct device *dev, int rpmflags)\n{\n\tunsigned long flags;\n\tint retval;\n\n\tmight_sleep_if(!(rpmflags & RPM_ASYNC) && !dev->power.irq_safe &&\n\t\t\tdev->power.runtime_status != RPM_ACTIVE);\n\n\tif (rpmflags & RPM_GET_PUT)\n\t\tatomic_inc(&dev->power.usage_count);\n\n\tspin_lock_irqsave(&dev->power.lock, flags);\n\tretval = rpm_resume(dev, rpmflags);\n\tspin_unlock_irqrestore(&dev->power.lock, flags);\n\n\treturn retval;\n}",
+        "declaration": ""
+      },
+      {
+        "name": "__pm_runtime_idle usage accounting",
+        "text": "int __pm_runtime_idle(struct device *dev, int rpmflags)\n{\n\tunsigned long flags;\n\tint retval;\n\n\tif (rpmflags & RPM_GET_PUT) {\n\t\tretval = rpm_drop_usage_count(dev);\n\t\tif (retval < 0) {\n\t\t\treturn retval;\n\t\t} else if (retval > 0) {\n\t\t\ttrace_rpm_usage(dev, rpmflags);\n\t\t\treturn 0;\n\t\t}\n\t}\n\n\tmight_sleep_if(!(rpmflags & RPM_ASYNC) && !dev->power.irq_safe);\n\n\tspin_lock_irqsave(&dev->power.lock, flags);\n\tretval = rpm_idle(dev, rpmflags);\n\tspin_unlock_irqrestore(&dev->power.lock, flags);\n\n\treturn retval;\n}",
+        "declaration": ""
+      }
+    ]
+  }
+}
