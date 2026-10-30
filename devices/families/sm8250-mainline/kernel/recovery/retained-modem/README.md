@@ -259,6 +259,27 @@ test-producers.py imports actual MHI enums, constants and adapter declarations,
 and executes the real producers, quiescence and permanent closure against
 threaded SRCU/timer/work peers. Its 60 cases include held enqueues, worker rearm,
 blocked/unpublished/detached states, duplicate closure and self-cancellation
-refusal. test-producer-mutations.py requires 23 unsafe variants to compile and
+refusal. test-producer-mutations.py requires unsafe variants to compile and
 fail behaviorally. These tests prove CPU ordering, not physical DMA retirement
 or operational modem readiness.
+
+Post-launch quarantine retains the same three device/noresume references after
+releasing its runtime-PM disable votes. Frame adoption now accepts that exact
+matched record and reacquires only missing owned disable votes, including an
+accurately recorded partial prefix after failure. It checks original identity,
+generation/domain, active PM state, positive usage and each claimed disable vote.
+Other actors' votes remain balanced. The owner-frame suite executes actual
+launch/put/reacquisition and unlaunched/partial/fault cases; PM mutation tests
+reject lost or duplicated votes. This accounting never grants a reset replay.
+
+Actual PCI remove/shutdown now route operational owners through CPU closure and
+retain their original core/private/DMA metadata. Missing driver data is tolerated;
+the unchanged generic teardown still runs for ordinary controllers. The eight
+teardown cases include generic and repeated/unpublished operational teardown,
+with actual public MHI declarations and four primary PCI references. The
+operational whole-kernel power-state notification still needs a qualified live
+owner before activation; this guard does not infer physical safety from D3hot.
+
+Early endpoint/root/host invalidation and original-owner bootstrap remain
+unfinished. The existing normal probe still does not instantiate this optional
+runtime; there is no operational activation parameter in this development slice.

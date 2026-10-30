@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run real poll/status/timer producers and permanent close with threaded peers."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ def main():
     parser.add_argument('source', type=Path)
     parser.add_argument('--workdir', type=Path, required=True)
     parser.add_argument('--sanitize', action='store_true')
+    parser.add_argument('--teardown', action='store_true')
     args = parser.parse_args()
     directory = Path(__file__).resolve().parent
     extract = runpy.run_path(str(directory / 'test-channels.py'))['function']
@@ -73,7 +75,29 @@ def main():
         if not match:
             raise ValueError(f'missing producer adapter declaration: {name}')
         declarations.append(match.group())
+    if args.teardown:
+        for name in ['mhi_power_down', 'mhi_unprepare_after_power_down',
+                     'mhi_unregister_controller', 'mhi_soc_reset']:
+            match = re.search(r'^void ' + name + r'\([^;]+;', public, re.M)
+            if not match:
+                raise ValueError(f'missing actual teardown declaration: {name}')
+            declarations.append(match.group())
+        reference = json.loads((directory / 'driver-teardown-api-reference.json').read_text())
+        header = args.source / reference['file']
+        full_header = header.read_text() if header.is_file() else None
+        for item in reference['references']:
+            if 'declaration' in item:
+                declarations.append(item['declaration'])
+            if full_header:
+                if 'declaration' in item and item['declaration'] not in full_header:
+                    raise ValueError(f'changed primary teardown declaration: {item["name"]}')
+                if 'definition' in item and extract(full_header, item['name']) != item['definition']:
+                    raise ValueError(f'changed primary teardown body: {item["name"]}')
+        if full_header:
+            print('PASS: four primary PCI teardown references')
     fixture = fixture.replace('/* ACTUAL_PRODUCER_TYPES */', '\n'.join(declarations))
+    fixture = fixture.replace('/* TEARDOWN_PEERS */',
+                              (directory / 'driver-teardown.c').read_text() if args.teardown else '')
     functions = []
     for file, names in [('recovery-runtime.c', ['mhi_recovery_operation_get', 'mhi_recovery_operation_put',
                                                'mhi_recovery_detach', 'mhi_recovery_block', 'mhi_recovery_blocked']),
@@ -88,8 +112,11 @@ def main():
     has_close = re.search(r'^static int (?:__maybe_unused )?mhi_pci_recovery_close\(', source, re.M)
     if has_close:
         functions.append(extract(source, 'mhi_pci_recovery_close'))
+    if args.teardown:
+        functions.extend(extract(source, name) for name in ['mhi_pci_remove', 'mhi_pci_shutdown'])
     fixture = fixture.replace('/* ACTUAL_FUNCTIONS */', '\n\n'.join(functions))
     fixture = fixture.replace('/* CLOSE_AVAILABLE */', '#define HAVE_CLOSE 1' if has_close else '')
+    fixture = fixture.replace('/* TEARDOWN_AVAILABLE */', '#define HAVE_TEARDOWN 1' if args.teardown else '')
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated = args.workdir / 'producers.c'
     generated.write_text(fixture)
@@ -119,11 +146,14 @@ def main():
              'quiesce-held-status', 'quiesce-held-health', 'quiesce-held-health-rearm']
     if has_close:
         cases += ['close', 'close-duplicate', 'close-poll-context', 'close-recovery-context', 'close-interrupt']
+    if args.teardown:
+        cases = ['remove', 'remove-duplicate', 'remove-initializing', 'shutdown',
+                 'remove-no-data', 'shutdown-no-data', 'remove-legacy', 'shutdown-legacy']
     for case in cases:
         run = subprocess.run([str(binary), case], env=env, capture_output=True, text=True, timeout=10)
         if run.returncode:
             raise SystemExit(f'{case}: exit {run.returncode}\n{run.stdout}{run.stderr}')
-    print(f'PASS: {len(cases)} actual-C producer/close lifetime cases')
+    print(f'PASS: {len(cases)} actual-C {"driver teardown" if args.teardown else "producer/close lifetime"} cases')
 
 
 if __name__ == '__main__':

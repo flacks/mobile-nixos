@@ -1,0 +1,23 @@
+{
+  "source": "/nix/store/61n56xm0f99hn5rzpl9nhj77malkcmzq-source",
+  "file": "include/linux/pci.h",
+  "references": [
+    {
+      "name": "pci_disable_sriov",
+      "declaration": "void pci_disable_sriov(struct pci_dev *dev);"
+    },
+    {
+      "name": "pci_pme_capable",
+      "declaration": "bool pci_pme_capable(struct pci_dev *dev, pci_power_t state);"
+    },
+    {
+      "name": "pci_set_power_state",
+      "declaration": "int pci_set_power_state(struct pci_dev *dev, pci_power_t state);"
+    },
+    {
+      "name": "pci_power_name",
+      "definition": "static inline const char *pci_power_name(pci_power_t state)\n{\n\treturn pci_power_names[1 + (__force int) state];\n}",
+      "sha256": "2eecf7dc7c6fb2bb5ac03b60bbbec5699441640e9513fb0137fe79cb0786ff23"
+    }
+  ]
+}

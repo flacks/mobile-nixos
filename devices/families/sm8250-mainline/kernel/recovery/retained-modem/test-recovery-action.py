@@ -23,6 +23,8 @@ def main():
                     '--case', 'success'], check=True, capture_output=True)
     template = (args.workdir / 'frame-control/owner-frame.c').read_text()
     template = template.replace(extract(template, 'main'), '')
+    # This action stops before ordinary startup; it does not consume launch.
+    template = template.replace(extract(template, 'mhi_pci_recovery_frame_launch'), '')
     source = (args.source / 'drivers/bus/mhi/host/pci_generic.c').read_text()
     start = source.index('struct mhi_pci_recovery_effect {')
     effect = source[start:source.index('\n};', start) + 3]

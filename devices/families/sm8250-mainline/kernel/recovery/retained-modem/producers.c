@@ -3,6 +3,8 @@
 #include <stddef.h>
 typedef uint32_t u32;
 typedef uint16_t u16;
+typedef int pci_power_t;
+struct pci_dev;
 #define __maybe_unused
 #define U32_MAX UINT32_MAX
 #define HZ 100
@@ -11,13 +13,14 @@ typedef uint16_t u16;
 /* ACTUAL_RUNTIME_HEADER */
 /* ACTUAL_PRODUCER_TYPES */
 /* CLOSE_AVAILABLE */
+/* TEARDOWN_AVAILABLE */
 struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; };
 struct timer_list { int unused; };
 struct mhi_event { bool offload_ev; unsigned int irq; int task; };
 struct mhi_chan { bool configured; pthread_rwlock_t lock; int ccs, completion; };
 struct mhi_pci_dev_info { bool poll_events; };
-struct pci_dev { struct device dev; bool is_virtfn; void *data; };
+struct pci_dev { struct device dev; bool is_virtfn; void *data; int current_state; };
 struct mhi_pci_device {
     struct mhi_controller mhi_cntrl;
     const struct mhi_pci_dev_info *info;
@@ -28,6 +31,8 @@ struct mhi_pci_device {
     unsigned int poll_count;
     bool retained_owned;
     spinlock_t retained_mmio_lock;
+    void *pci_state;
+    bool probe_held, reset_on_remove;
 };
 static struct mhi_pci_device p;
 static struct mhi_recovery_runtime r;
@@ -46,6 +51,7 @@ static _Thread_local int pm_depth;
 static _Thread_local struct work_struct *this_work;
 static bool interrupt_context;
 static bool quiescing;
+static bool teardown_entry;
 static unsigned long jiffies=17;
 static void *system_long_wq=&p;
 static bool is(const char *s) { return !strcmp(mode+(quiescing?8:0),s); }
@@ -84,7 +90,7 @@ static struct pci_dev *pci_physfn(struct pci_dev *dev) { lease();REQUIRE(dev==&e
 static int pci_read_config_word(const struct pci_dev *dev,int where,u16 *value)
 { lease();REQUIRE(dev==&endpoint&&where==PCI_VENDOR_ID);reads++;*value=(is("alive-dead")||is("health-dead")||is("held-health"))?0:0x17cb;return 0; }
 static void *pci_get_drvdata(struct pci_dev *dev)
-{ lease();REQUIRE(dev==&endpoint);lookups++;return dev->data; }
+{ if(!teardown_entry)lease();REQUIRE(dev==&endpoint);lookups++;return dev->data; }
 static int read_reg(struct mhi_controller *c,void *address,u32 *value)
 { lease();REQUIRE(c==&p.mhi_cntrl&&address&&pm_depth);reads++;*value=0;return 0; }
 void mhi_poll_event_rings(struct mhi_controller *c)
@@ -105,7 +111,7 @@ static void timer_shutdown_sync(struct timer_list *timer)
 static int timer_delete_sync(struct timer_list *timer)
 { REQUIRE(timer==&p.health_check_timer&&!pm_depth&&!readers());timer_stopped=1;while(health_running)usleep(1000);return 1; }
 static bool cancel_work_sync(struct work_struct *work)
-{ REQUIRE(work==&p.recovery_work&&!pm_depth&&(quiescing?timer_stopped:timer_shutdown)&&cancels>0);return true; }
+{ REQUIRE(work==&p.recovery_work&&!pm_depth);if(p.mhi_cntrl.recovery)REQUIRE((quiescing?timer_stopped:timer_shutdown)&&cancels>0);return true; }
 static struct work_struct *current_work(void) { return this_work; }
 static bool in_interrupt(void) { return interrupt_context; }
 static bool irqs_disabled(void) { return false; }
@@ -114,6 +120,7 @@ static void tasklet_kill(int *task) { REQUIRE(task==&event.task&&r.blocked&&(qui
 static void free_irq(int irq,void *data) { REQUIRE(r.detached&&!readers()&&((irq==0&&data==&p.mhi_cntrl)||(irq==1&&data==&event)));irq_frees++; }
 static struct iommu_domain *iommu_get_domain_for_dev(struct device *dev) { REQUIRE(dev==&endpoint.dev);return &domain; }
 static void complete_all(int *completion) { REQUIRE(completion); }
+/* TEARDOWN_PEERS */
 /* ACTUAL_FUNCTIONS */
 static void *actor(void *unused)
 {
@@ -164,6 +171,30 @@ int main(int argc,char **argv)
     if(is("worker-error"))c->pm_state=MHI_PM_SYS_ERR_DETECT;
     if(is("worker-mission"))c->ee=MHI_EE_SBL;
     if(is("status-no-data"))endpoint.data=NULL;
+#ifdef HAVE_TEARDOWN
+    if(!strncmp(mode,"remove",6)||!strncmp(mode,"shutdown",8)){
+        c->mhi_ctxt=c;c->sfr=c;p.pci_state=&info;r.core_registered=true;
+        if(is("remove-initializing")){c->mhi_ctxt=NULL;c->sfr=NULL;r.core_registered=false;}
+        void *context=c->mhi_ctxt,*sfr=c->sfr;
+        if(strstr(mode,"no-data"))endpoint.data=NULL;
+        else if(c->recovery)r.irqs_registered=r.irqs_enabled=true;
+        /* Driver-core owns the endpoint lock for this metadata lookup; the
+         * close entry cannot hold a short operation which it must join.
+         */
+        teardown_entry=true;
+        if(!strncmp(mode,"remove",6))mhi_pci_remove(&endpoint);else mhi_pci_shutdown(&endpoint);
+        teardown_entry=false;
+        if(strstr(mode,"no-data"))REQUIRE(!r.detached&&!legacy_releases&&!power_changes&&!cancels);
+        else if(!c->recovery)REQUIRE(legacy_releases==4&&power_changes==(int)is("shutdown-legacy")&&!r.detached);
+        else{
+            REQUIRE(r.detached&&r.blocked&&p.retained_owned&&timer_shutdown);
+            REQUIRE(c->mhi_ctxt==context&&c->sfr==sfr&&p.pci_state==&info);
+            REQUIRE(r.core_registered==!is("remove-initializing")&&!legacy_releases&&!power_changes);
+            REQUIRE(irq_disables==2&&irq_frees==2&&task_kills==1&&!r.epoch.dma_fenced);
+            if(is("remove-duplicate")){teardown_entry=true;mhi_pci_remove(&endpoint);teardown_entry=false;REQUIRE(irq_disables==2&&irq_frees==2&&task_kills==1);}
+        }
+    }else
+#endif
     if(quiescing||!strncmp(mode,"held-",5)){
         pthread_t run,close;
         if(is("held-start"))clear_bit(MHI_PCI_DEV_POLL_ENABLED,&p.status);

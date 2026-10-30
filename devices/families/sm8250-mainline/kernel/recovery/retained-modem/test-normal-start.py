@@ -27,6 +27,8 @@ def main():
                     '--case', 'success'], check=True, capture_output=True)
     template = (args.workdir / 'frame-control/owner-frame.c').read_text()
     template = template.replace(extract(template, 'main'), '')
+    # The startup fixture supplies its instrumented actual launch below.
+    template = template.replace(extract(template, 'mhi_pci_recovery_frame_launch'), '')
     template = template.replace('struct work_struct st_worker;',
                                 'struct work_struct st_worker; void *mhi_ctxt, *fbc_image, *rddm_image; '
                                 'int ee; uint32_t pm_state; bool mission_mode_done;')
@@ -37,7 +39,11 @@ def main():
     template = 'static void ownerrefs_live(void);\n' + template
     for name in ['put_device', 'pm_runtime_enable', 'pm_runtime_put_noidle']:
         actual = extract(template, name)
-        template = template.replace(actual, actual.replace('all_locked();', 'ownerrefs_live();'))
+        # The shared peers permit reference release after launch. Retain this
+        # fixture's stronger check that device locks are either all held or gone.
+        checked = actual.replace('all_locked();', '')
+        checked = checked.replace('{', '{ ownerrefs_live();', 1)
+        template = template.replace(actual, checked)
     template = template.replace('struct work_struct { int unused; };',
                                 'struct work_struct { int unused; }; struct timer_list { int unused; };')
     template = template.replace('int retained_mmio_lock;',

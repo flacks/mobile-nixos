@@ -23,8 +23,14 @@ def main():
     directory = Path(__file__).resolve().parent
     extract = runpy.run_path(str(directory / 'test-channels.py'))['function']
     source = (args.source / 'drivers/bus/mhi/host/pci_generic.c').read_text()
+    pm_header = args.source / 'include/linux/pm.h'
+    if pm_header.is_file():
+        width = re.search(r'\bdisable_depth\s*:\s*(\d+)', pm_header.read_text())
+        if not width or width[1] != '3':
+            raise ValueError('runtime PM disable-depth width changed; review the frame bound')
     functions = '\n\n'.join(extract(source, name) for name in [
-        'mhi_pci_recovery_frame_put', 'mhi_pci_recovery_frame_get'])
+        'mhi_pci_recovery_frame_put', 'mhi_pci_recovery_frame_get',
+        'mhi_pci_recovery_frame_launch'])
     start = source.index('struct mhi_pci_recovery_frame {')
     frame = source[start:source.index('\n};', start) + 3]
     fixture = (directory / 'owner-frame.c').read_text()
@@ -58,6 +64,12 @@ def main():
               for dev in ['host', 'root', 'endpoint']]
     cases += ['retain', 'duplicate-retain', 'forced-retain', 'adopt-context', 'adopt-domain',
               'adopt-device', 'adopt-inactive', 'partial-retained-record']
+    cases += ['launched-release', 'adopt-launched', 'adopt-prefix-one', 'adopt-prefix-two',
+              'adopt-disabled-overflow', 'adopt-missing-disable']
+    cases += ['adopt-launched-' + state + '-' + dev
+              for state in ['inactive', 'no-usage', 'depth-full'] for dev in ['host', 'root', 'endpoint']]
+    cases += ['depth-full-' + dev for dev in ['host', 'root', 'endpoint']]
+    cases += ['adopt-owned-full']
     if args.case:
         cases = [args.case]
     for case in cases:

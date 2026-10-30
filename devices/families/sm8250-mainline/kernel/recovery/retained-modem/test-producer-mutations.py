@@ -54,6 +54,16 @@ def main():
          'current_work() == &mhi_pdev->poll_work.work ||', 'false ||'),
         ('close-from-recovery-worker', 'mhi_pci_recovery_close',
          'current_work() == &mhi_pdev->recovery_work)', 'false)'),
+        ('remove-with-legacy-release', 'mhi_pci_remove',
+         'if (mhi_cntrl->recovery)', 'if (false && mhi_cntrl->recovery)'),
+        ('remove-without-cpu-close', 'mhi_pci_remove',
+         'if (mhi_pci_recovery_close(mhi_pdev))', 'if (false)'),
+        ('shutdown-unqualified-power-change', 'mhi_pci_shutdown',
+         'if (mhi_pdev->mhi_cntrl.recovery)', 'if (false && mhi_pdev->mhi_cntrl.recovery)'),
+        ('remove-null-drvdata', 'mhi_pci_remove',
+         'if (!mhi_pdev)', 'if (false && !mhi_pdev)'),
+        ('shutdown-null-drvdata', 'mhi_pci_shutdown',
+         'if (!mhi_pdev)', 'if (false && !mhi_pdev)'),
     ]
 
     def run(mutation):
@@ -68,7 +78,8 @@ def main():
             raise ValueError(f'absent or ambiguous mutation: {name}')
         path.write_text(text.replace(target, target.replace(old, new, 1), 1))
         work = output / 'test'
-        command = [sys.executable, '-B', str(directory / 'test-producers.py'),
+        runner = 'test-driver-teardown.py' if scope in ['mhi_pci_remove', 'mhi_pci_shutdown'] else 'test-producers.py'
+        command = [sys.executable, '-B', str(directory / runner),
                    str(source), '--workdir', str(work)]
         if args.sanitize:
             command.append('--sanitize')

@@ -22,7 +22,8 @@ struct device {
 	bool registered;
 	struct device_driver *driver;
 	void *data;
-	struct { int lock, usage_count, disable_depth, runtime_status, runtime_error;
+	struct { int lock, usage_count, runtime_status, runtime_error;
+		unsigned int disable_depth:3;
 		bool idle_notification, request_pending; } power;
 };
 struct pci_bus { int number, domain; struct list_head devices; };
@@ -132,7 +133,7 @@ static void all_locked(void) { for (unsigned i = 0; i < 6; i++) REQUIRE(locks[i]
 static struct device *get_device(struct device *d)
 { all_locked(); d->refs++; dev_gets++; return d; }
 static void put_device(struct device *d)
-{ all_locked(); REQUIRE(d->refs > 1); d->refs--; dev_puts++; }
+{ REQUIRE(locks[0] && locks[1] && !spin_owner && d->refs > 1); d->refs--; dev_puts++; }
 static void pm_runtime_get_noresume(struct device *d)
 { all_locked(); REQUIRE(spin_owner == &d->power.lock); d->power.usage_count++; pm_gets++; }
 static void __pm_runtime_disable(struct device *d, bool resume)
@@ -145,7 +146,7 @@ static void __pm_runtime_disable(struct device *d, bool resume)
 static void pm_runtime_enable(struct device *d)
 { all_locked(); REQUIRE(!spin_owner && d->power.disable_depth > 0); d->power.disable_depth--; enables++; }
 static void pm_runtime_put_noidle(struct device *d)
-{ all_locked(); REQUIRE(!spin_owner && d->power.usage_count > 0); d->power.usage_count--; pm_puts++; }
+{ REQUIRE(locks[0] && locks[1] && !spin_owner && d->power.usage_count > 0); d->power.usage_count--; pm_puts++; }
 
 /* ACTUAL_FRAME */
 /* ACTUAL_FUNCTIONS */
@@ -154,7 +155,11 @@ static void baseline(void)
 {
 	struct device *devs[] = { &host, &root.dev, &endpoint.dev };
 	int usages[] = { 2, 1, 0 }, depths[] = { 0, 2, 0 };
+	if (!strcmp(mode, "adopt-owned-full")) depths[0] = 6;
 	for (unsigned i = 0; i < 3; i++) {
+		char full[64];
+		snprintf(full, sizeof(full), "depth-full-%s", (const char *[]){ "host", "root", "endpoint" }[i]);
+		if (!strcmp(mode, full)) depths[i] = 7;
 		REQUIRE(devs[i]->refs == 1 && devs[i]->power.usage_count == usages[i]);
 		REQUIRE(devs[i]->power.disable_depth == depths[i]);
 	}
@@ -201,30 +206,50 @@ int main(int argc, char **argv)
 		snprintf(name, sizeof(name), "error-%s", names[i]); if (is(name)) devs[i]->power.runtime_error = -EIO;
 		snprintf(name, sizeof(name), "idle-%s", names[i]); if (is(name)) devs[i]->power.idle_notification = true;
 		snprintf(name, sizeof(name), "pending-%s", names[i]); if (is(name)) devs[i]->power.request_pending = true;
+		snprintf(name, sizeof(name), "depth-full-%s", names[i]); if (is(name)) devs[i]->power.disable_depth = 7;
 	}
 	/* Retained-frame faults are applied only after the first successful get. */
 	bool retention = is("retain") || is("duplicate-retain") || is("forced-retain") || !strncmp(mode, "adopt-", 6) || is("partial-retained-record");
 	if (retention) injecting = false;
 	ret = mhi_pci_recovery_frame_get(&p, expected, &frame);
-	if (!strcmp(mode, "success") || !strcmp(mode, "duplicate-release")) {
+	if (!strcmp(mode, "success") || !strcmp(mode, "duplicate-release") || is("launched-release")) {
 		REQUIRE(!ret && pm_gets == 3 && disables == 3 && dev_gets == 3);
+		if (is("launched-release")) mhi_pci_recovery_frame_launch(&frame);
 		mhi_pci_recovery_frame_put(&frame, false); baseline();
 		if (is("duplicate-release")) { mhi_pci_recovery_frame_put(&frame, false); baseline(); }
 	} else if (retention) {
 		REQUIRE(!ret); injecting = true;
+		bool launched = !strncmp(mode, "adopt-launched", 14);
+		unsigned prefix = launched ? 0 : is("adopt-prefix-one") || is("adopt-missing-disable") ? 1 : is("adopt-prefix-two") ? 2 : 3;
+		if (launched) mhi_pci_recovery_frame_launch(&frame);
+		else while (frame.disabled > prefix) pm_runtime_enable(frame.pm_devs[--frame.disabled]);
 		if (is("forced-retain")) runtime.blocked = p.retained_owned = true;
 		mhi_pci_recovery_frame_put(&frame, !is("forced-retain"));
 		if (is("duplicate-retain")) mhi_pci_recovery_frame_put(&frame, false);
-		REQUIRE(p.recovery_pm_held == 3 && p.recovery_pm_disabled == 3);
-		REQUIRE(pm_gets == 3 && !pm_puts && !enables && !dev_puts);
+		REQUIRE(p.recovery_pm_held == 3 && p.recovery_pm_disabled == prefix);
+		REQUIRE(pm_gets == 3 && !pm_puts && enables == 3 - prefix && !dev_puts);
 		for (unsigned i = 0; i < 6; i++) REQUIRE(!locks[i]);
 		if (is("adopt-context")) runtime.context_generation = expected = 2;
 		if (is("adopt-device")) p.recovery_pm_devs[0] = &root.dev;
 		if (is("adopt-inactive")) host.power.runtime_status = 1;
 		if (is("partial-retained-record")) p.recovery_pm_held = 2;
+		if (is("adopt-disabled-overflow")) p.recovery_pm_disabled = 4;
+		if (is("adopt-missing-disable")) host.power.disable_depth = 0;
+		if (is("adopt-owned-full")) host.power.disable_depth = 7;
+		bool bad_launched = false;
+		for (unsigned i = 0; i < 3; i++) {
+			char name[64];
+			snprintf(name, sizeof(name), "adopt-launched-inactive-%s", names[i]);
+			if (is(name)) { devs[i]->power.runtime_status = 1; bad_launched = true; }
+			snprintf(name, sizeof(name), "adopt-launched-no-usage-%s", names[i]);
+			if (is(name)) { devs[i]->power.usage_count = 0; bad_launched = true; }
+			snprintf(name, sizeof(name), "adopt-launched-depth-full-%s", names[i]);
+			if (is(name)) { devs[i]->power.disable_depth = 7; bad_launched = true; }
+		}
 		ret = mhi_pci_recovery_frame_get(&p, expected, &frame);
-		if (is("retain") || is("duplicate-retain") || is("forced-retain")) {
-			REQUIRE(!ret && !p.recovery_pm_held && pm_gets == 3 && disables == 3 && dev_gets == 3);
+		if (is("retain") || is("duplicate-retain") || is("forced-retain") ||
+			(launched && !bad_launched) || is("adopt-prefix-one") || is("adopt-prefix-two") || is("adopt-owned-full")) {
+			REQUIRE(!ret && !p.recovery_pm_held && pm_gets == 3 && disables == 6 - prefix && dev_gets == 3);
 			if (is("forced-retain")) {
 				runtime.epoch.old_retired = true; runtime.epoch.generation = 2;
 				runtime.epoch.source_generation = 1;
@@ -232,11 +257,20 @@ int main(int argc, char **argv)
 			}
 			mhi_pci_recovery_frame_put(&frame, false);
 		} else {
-			REQUIRE(ret < 0 && p.recovery_pm_held && pm_gets == 3 && !pm_puts && !enables && !dev_puts);
+			REQUIRE(ret < 0 && p.recovery_pm_held && pm_gets == 3 && !pm_puts && enables == 3 - prefix && !dev_puts);
 			/* Repair only injected metadata/state to release the test lease. */
 			injecting = false; runtime.context_generation = 1;
 			p.recovery_pm_devs[0] = &host; p.recovery_pm_held = 3;
-			host.power.runtime_status = RPM_ACTIVE;
+			if (!strcmp(mode, "adopt-disabled-overflow")) p.recovery_pm_disabled = 3;
+			if (!strcmp(mode, "adopt-missing-disable")) host.power.disable_depth = 1;
+			int owned_usages[] = { 3, 2, 1 };
+			for (unsigned i = 0; i < 3; i++) {
+				devs[i]->power.runtime_status = RPM_ACTIVE;
+				devs[i]->power.usage_count = owned_usages[i];
+				char name[64];
+				snprintf(name, sizeof(name), "adopt-launched-depth-full-%s", names[i]);
+				if (!strcmp(mode, name)) devs[i]->power.disable_depth = (i == 1 ? 2 : 0) + (i < p.recovery_pm_disabled);
+			}
 			REQUIRE(!mhi_pci_recovery_frame_get(&p, 1, &frame));
 			mhi_pci_recovery_frame_put(&frame, false);
 		}
