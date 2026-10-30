@@ -1,0 +1,12 @@
+{
+  "source_commit": "b1e307e8232a68f706df45b0b7219c801d322e08",
+  "scope": "Guarded owned bodies must remain unchanged from this exact native checkpoint; wrapper behavior is tested separately.",
+  "bodies": {
+    "mhi_gen_tre": "0d1a427e8dbfc7ea7eff480fbeebdda497537de6fa44e7c2473227292d658ad6",
+    "parse_xfer_event": "05c023e228701ce0ec667d2e080a7d687d3d631dcecb37a5f0ffdd79b52e134c",
+    "parse_rsc_event": "d448fb349eb97e75b298850f2c86b26f714643d0631cb9128d069727e6e7f69c",
+    "mhi_reset_chan": "00d07577f99ddcaeda234b184a968813d8798148f2c6a75c88ae8480f33d3ae0",
+    "mhi_init_chan_ctxt": "ab3dfe5eef9f8f3740f7dfbf89e3e97d94a5041c184fdcac7dbd10936a0e8782",
+    "mhi_deinit_chan_ctxt": "74a37723cf7a397fe7b14925fa1c57a852dd03eb0e937f875bcbb37b0650060e"
+  }
+}

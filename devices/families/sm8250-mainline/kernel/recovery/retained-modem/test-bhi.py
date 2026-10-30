@@ -70,7 +70,7 @@ def main():
         'success-retained', 'timeout-retained', 'read-error-retained',
         'partial-address', 'ignored-status-clear', 'ignored-size', 'status-error',
         'status-reserved', 'pm-error', 'blocked-before-load',
-        'blocked-during-allocation', 'zero-size', 'size-limit', 'bad-profile',
+        'blocked-during-allocation', 'detached-during-allocation', 'allocator-detached', 'retire-detached', 'context-detached', 'zero-size', 'size-limit', 'bad-profile',
         'duplicate-success', 'duplicate-failed', 'stale-owner',
         'unowned-transfer', 'retire-before-fence', 'retire-dma-only',
         'retire-inflight', 'retire-stale', 'retire-complete',

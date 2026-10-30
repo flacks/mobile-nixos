@@ -22,7 +22,7 @@ def main():
     directory = Path(__file__).resolve().parent
     function = runpy.run_path(str(directory / 'test-channels.py'))['function']
     functions = []
-    for file, names in [('recovery-runtime.c', ['mhi_recovery_mark_retired']),
+    for file, names in [('recovery-runtime.c', ['mhi_recovery_operation_get', 'mhi_recovery_operation_put', 'mhi_recovery_mark_retired']),
                         ('init.c', ['__mhi_unprepare_after_power_down',
                                     'mhi_unprepare_after_power_down',
                                     'mhi_recovery_retire_contexts'])]:
@@ -30,6 +30,7 @@ def main():
         functions.extend(function(source, name) for name in names)
     fixture = (directory / 'context-retirement.c').read_text()
     fixture = fixture.replace('/* ACTUAL_POLICY_HEADER */', body(args.source / 'include/linux/mhi-recovery.h'))
+    fixture = fixture.replace('/* ACTUAL_RUNTIME_HEADER */', body(args.source / 'drivers/bus/mhi/host/recovery-internal.h'))
     fixture = fixture.replace('/* ACTUAL_POLICY */', body(args.source / 'drivers/bus/mhi/host/recovery.c'))
     fixture = fixture.replace('/* ACTUAL_FUNCTIONS */', '\n\n'.join(functions))
     args.workdir.mkdir(parents=True, exist_ok=True)
@@ -46,7 +47,7 @@ def main():
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     cases = ['legacy', 'public-owner-only', 'before-fence', 'buffer-fence-only',
              'irqs-active', 'unjoined-readers', 'wrong-domain', 'stale-generation',
-              'qualified', 'duplicate', 'bhi-refuses', 'unjoined-worker']
+              'qualified', 'duplicate', 'bhi-refuses', 'unjoined-worker', 'detached', 'late-detach']
     for case in cases:
         subprocess.run([str(binary), case], env=env, check=True, timeout=10)
     print(f'PASS: {len(cases)} actual-C shared-context retirement cases')

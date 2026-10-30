@@ -70,6 +70,11 @@ struct mhi_controller {
  size_t reg_len;
  dma_addr_t iova_start,iova_stop;
 };
+/* PRODUCTION OPERATION API */
+int mhi_recovery_operation_get(struct mhi_controller *c)
+{assert(c && !c->recovery);return 0;}
+void mhi_recovery_operation_put(struct mhi_controller *c,int token)
+{assert(c && !c->recovery && token==0);}
 static bool mhi_recovery_blocked(struct mhi_controller *c)
 {assert(!c->recovery);return false;}
 struct allocation {void *ptr;size_t size;dma_addr_t dma;bool coherent,live;};

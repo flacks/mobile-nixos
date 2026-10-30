@@ -154,3 +154,30 @@ opening and Mission readiness. Concurrent runtime tests cover both join races
 and verify closure creates no DMA-fence/retirement receipt.
 DMA/MMIO call sites, synchronous PCI/host invalidation and IRQ/MSI/BAR cleanup
 are not yet wired through this gate; the feature remains unactivated.
+
+The short gate now covers normal PCI read/write callbacks; BHI allocation and
+release; whole preparation/rollback and context destruction (including existing
+SFR coherent memory); streaming TRE generation, completion/unmap and reset; and
+channel-context allocation/destruction. The unchanged owned bodies sit behind
+typed admission wrappers. No fence wait or child removal runs inside a short
+operation lease. Teardown must close/join before taking locks those operations
+need. The normal embedded profile rejects unsupported BHIE/RDDM preparation.
+
+An unpublished BHI allocation which races blocking/detach keeps one generation
+owner, rather than trying DMA free after its device domain may disappear. A
+refused destructor leaves context/image pointers intact and cannot publish a
+retirement receipt. Completion dispatch propagates refusal before consuming the
+event or returning its client buffer.
+
+test-dma-transactions.py executes the actual preparation/destruction/MMIO owners
+and primary SFR allocation/free bodies, with a typed context allocator peer. A
+full source checks the SFR body provenance. test-dma-admission.py executes real
+streaming/channel wrappers and complete event dispatch with typed owned-body
+peers; it separately verifies the original owned bodies are byte-unchanged from
+b1e307e8 using dma-body-references.json. These peers test admission and lease
+ordering, not the unchanged packet decoder or physical DMA safety.
+test-dma-mutations.py requires compiled unsafe variants to fail assertions.
+
+Synchronous PCI/host invalidation, private/BAR/MSI/IRQ resource lifetime and
+probe/shutdown/status/control publication remain unfinished. The optional
+feature is still unactivated; these guards alone do not qualify modem recovery.

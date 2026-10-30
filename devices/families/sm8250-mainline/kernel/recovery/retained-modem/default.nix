@@ -7,7 +7,7 @@ let
     path = ./.;
     name = "operational-modem-tests";
     filter = path: type:
-      type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
+      type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path || lib.hasSuffix ".json" path;
   };
   oldTests = builtins.path {
     path = ../../diagnostics/retained-controller;
@@ -35,7 +35,7 @@ kernel.overrideAttrs (old: {
       --workdir "$NIX_BUILD_TOP/operational-epoch"
     ${python3}/bin/python3 -B ${tests}/test.py "$PWD" \
       --suite buffer --workdir "$NIX_BUILD_TOP/operational-buffer"
-    for suite in controller channels clients runtime irqs fence shutdown contexts quiescence generation-race bhi drain controller-retirement owner-frame recovery-action normal-start mission-ready pci-errors async-start admin-guards lifetime-pin; do
+    for suite in controller channels clients runtime irqs fence shutdown contexts quiescence generation-race bhi drain controller-retirement owner-frame recovery-action normal-start mission-ready pci-errors async-start admin-guards lifetime-pin dma-transactions dma-admission; do
       ${python3}/bin/python3 -B ${tests}/test-$suite.py "$PWD" \
         --workdir "$NIX_BUILD_TOP/operational-$suite"
     done

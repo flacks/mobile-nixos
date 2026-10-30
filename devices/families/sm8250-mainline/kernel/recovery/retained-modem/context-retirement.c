@@ -21,14 +21,17 @@ static void mutex_lock(struct mutex *m) { REQUIRE(!m->held); m->held = 1; }
 static void mutex_unlock(struct mutex *m) { REQUIRE(m->held); m->held = 0; }
 /* ACTUAL_POLICY_HEADER */
 /* ACTUAL_POLICY */
-struct mhi_recovery_runtime {
-	struct mhi_recovery_epoch epoch;
-	struct { void *image; bool inflight; } bhi;
-	struct mutex retire_lock;
-	u64 context_generation, retired_generation, joined_generation;
-	bool blocked, draining, users_drained, irqs_enabled;
-	int lock, fence_event;
-};
+typedef int spinlock_t;
+typedef int wait_queue_head_t;
+struct srcu_struct { int unused; };
+struct mhi_controller;
+struct mhi_device;
+/* ACTUAL_RUNTIME_HEADER */
+static int srcu_read_lock(struct srcu_struct *s)
+{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
+static void srcu_read_unlock(struct srcu_struct *s, int token)
+{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+
 struct mhi_controller {
 	struct mhi_recovery_runtime *recovery;
 	struct device *cntrl_dev;
@@ -39,10 +42,11 @@ static struct iommu_domain domain, foreign;
 static struct iommu_domain *active_domain = &domain;
 static struct mhi_controller *active_controller;
 static int image_frees, context_frees, notifications;
-static bool bhi_refuses;
+static bool bhi_refuses, late_detach;
 static struct iommu_domain *iommu_get_domain_for_dev(struct device *d)
 {
 	REQUIRE(d == &endpoint);
+	REQUIRE(!active_controller->recovery || active_controller->recovery->operations.unused > 0);
 	return active_domain;
 }
 static void wake_up_all(int *event)
@@ -55,19 +59,22 @@ static void wake_up_all(int *event)
 static void mhi_free_bhie_table(struct mhi_controller *c, void *image)
 {
 	REQUIRE(image);
+	REQUIRE(!c->recovery || c->recovery->operations.unused > 0);
 	REQUIRE(!c->recovery || mhi_recovery_can_retire(&c->recovery->epoch, 1));
 	image_frees++;
 }
 static void mhi_deinit_dev_ctxt(struct mhi_controller *c)
 {
 	REQUIRE(!c->recovery || mhi_recovery_can_retire(&c->recovery->epoch, 1));
+	REQUIRE(!c->recovery || c->recovery->operations.unused > 0);
 	if (c->mhi_ctxt) context_frees++;
 	c->mhi_ctxt = NULL;
 }
-static int mhi_recovery_release_bhi(struct mhi_controller *c, u64 generation)
+int mhi_recovery_release_bhi(struct mhi_controller *c, u64 generation)
 {
 	REQUIRE(c->recovery->retire_lock.held && generation == 1);
 	REQUIRE(mhi_recovery_can_retire(&c->recovery->epoch, generation));
+	if (late_detach) c->recovery->detached = true;
 	return bhi_refuses ? -EBUSY : 0;
 }
 
@@ -114,6 +121,8 @@ int main(int argc, char **argv)
 	if (!strcmp(name, "unjoined-worker")) r.joined_generation = 0;
 	if (!strcmp(name, "wrong-domain")) active_domain = &foreign;
 	if (!strcmp(name, "bhi-refuses")) bhi_refuses = true;
+	if (!strcmp(name, "detached")) r.detached = true;
+	if (!strcmp(name, "late-detach")) late_detach = true;
 	ret = mhi_recovery_retire_contexts(&c, !strcmp(name, "stale-generation") ? 0 : 1);
 	if (!strcmp(name, "qualified") || !strcmp(name, "duplicate")) {
 		REQUIRE(ret == 0 && image_frees == 2 && context_frees == 1 && notifications == 1);
@@ -126,7 +135,7 @@ int main(int argc, char **argv)
 		REQUIRE(ret < 0 && image_frees == 0 && context_frees == 0 && notifications == 0);
 		REQUIRE(!r.epoch.old_retired && r.retired_generation == 0);
 	}
-	REQUIRE(!r.retire_lock.held);
+	REQUIRE(!r.retire_lock.held && !r.operations.unused);
 	printf("PASS: actual shared-context retirement %s\n", name);
 	return 0;
 }

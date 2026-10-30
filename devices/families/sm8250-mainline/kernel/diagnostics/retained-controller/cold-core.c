@@ -67,6 +67,12 @@ struct mhi_controller {
  void (*wake_toggle)(struct mhi_controller*);
  void (*status_cb)(struct mhi_controller*,int);void *runtime_get,*runtime_put,*read_reg,*write_reg;
 };
+/* PRODUCTION OPERATION API */
+/* These compatibility cases never publish an operational runtime. */
+int mhi_recovery_operation_get(struct mhi_controller *c)
+{ assert(c && !c->recovery); return 0; }
+void mhi_recovery_operation_put(struct mhi_controller *c, int token)
+{ assert(c && !c->recovery && token == 0); }
 #define MHI_PCI_DEV_STARTED 0
 #define MHI_PCI_DEV_SUSPENDED 1
 struct mhi_pci_device {struct mhi_controller mhi_cntrl;struct {bool active;} fast_state;unsigned long status;};

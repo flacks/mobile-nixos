@@ -149,7 +149,7 @@ diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
  
  invalid_pm_state:
  
-@@ -309,6 +382,44 @@
+@@ -309,6 +382,48 @@
  
  	dma_free_coherent(mhi_cntrl->cntrl_dev, mhi_buf->len, mhi_buf->buf, mhi_buf->dma_addr);
  	kfree(image_info);
@@ -160,11 +160,14 @@ diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
 +	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
 +	struct image_info *image = NULL;
 +	unsigned long flags;
-+	int ret = 0;
++	int ret = 0, token;
 +
 +	if (!r)
 +		return -EOPNOTSUPP;
 +	lockdep_assert_held(&r->retire_lock);
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return token;
 +	spin_lock_irqsave(&r->lock, flags);
 +	if (generation != r->context_generation)
 +		ret = -ESTALE;
@@ -190,11 +193,44 @@ diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
 +		memset(&r->bhi, 0, sizeof(r->bhi));
 +		spin_unlock_irqrestore(&r->lock, flags);
 +	}
++	mhi_recovery_operation_put(mhi_cntrl, token);
 +	return ret;
  }
  
  void mhi_free_bhie_table(struct mhi_controller *mhi_cntrl,
-@@ -436,10 +547,73 @@
+@@ -330,10 +445,15 @@
+ {
+ 	struct image_info *img_info;
+ 	struct mhi_buf *mhi_buf;
++	int token;
++
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return token;
+ 
+ 	img_info = kzalloc_flex(*img_info, mhi_buf, 1);
+ 	if (!img_info)
+-		return -ENOMEM;
++		goto error_alloc_owner;
+ 
+ 	/* Allocate and populate vector table */
+ 	mhi_buf = img_info->mhi_buf;
+@@ -348,11 +468,14 @@
+ 	img_info->entries = 1;
+ 	*image_info = img_info;
+ 
++	mhi_recovery_operation_put(mhi_cntrl, token);
+ 	return 0;
+ 
+ error_alloc_segment:
+ 	kfree(img_info);
+ 
++error_alloc_owner:
++	mhi_recovery_operation_put(mhi_cntrl, token);
+ 	return -ENOMEM;
+ }
+ 
+@@ -436,10 +559,77 @@
  	}
  }
  
@@ -228,16 +264,20 @@ diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
 +	if (ret)
 +		goto out;
 +	spin_lock_irqsave(&r->lock, flags);
-+	if (r->blocked || generation != r->context_generation) {
-+		spin_unlock_irqrestore(&r->lock, flags);
-+		/* Still private: no address or owner has been published. */
-+		mhi_free_bhi_buffer(mhi_cntrl, image);
-+		ret = -ESHUTDOWN;
-+		goto out;
-+	}
++	/* Own even an unpublished allocation before checking for detach. Its
++	 * DMA backing cannot be freed through a device whose group disappeared.
++	 * This bounded owner blocks a duplicate and is released only by retirement.
++	 */
 +	r->bhi.image = image;
 +	r->bhi.generation = generation;
 +	r->bhi.bytes = size;
++	r->bhi.result = -ESHUTDOWN;
++	r->bhi.inflight = false;
++	if (r->blocked || r->detached || generation != r->context_generation) {
++		spin_unlock_irqrestore(&r->lock, flags);
++		ret = -ESHUTDOWN;
++		goto out;
++	}
 +	r->bhi.result = -EINPROGRESS;
 +	r->bhi.inflight = true;
 +	spin_unlock_irqrestore(&r->lock, flags);
@@ -268,7 +308,7 @@ diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
  
  	ret = mhi_alloc_bhi_buffer(mhi_cntrl, &image, size);
  	if (ret)
-@@ -480,7 +654,25 @@
+@@ -480,7 +670,25 @@
  	const char *fw_name;
  	const u8 *fw_data;
  	size_t size, fw_sz;
@@ -294,7 +334,7 @@ diff --git a/drivers/bus/mhi/host/boot.c b/drivers/bus/mhi/host/boot.c
  
  	if (MHI_PM_IN_ERROR_STATE(mhi_cntrl->pm_state)) {
  		dev_err(dev, "Device MHI is not in valid state\n");
-@@ -660,6 +852,8 @@
+@@ -660,6 +868,8 @@
  	write_unlock_irq(&mhi_cntrl->pm_lock);
  	if (new_state == MHI_PM_FW_DL_ERR)
  		wake_up_all(&mhi_cntrl->state_event);
@@ -336,32 +376,127 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  
  	ret = kstrtoul(buf, 10, &val);
  	if (ret < 0)
-@@ -1159,6 +1168,12 @@
+@@ -646,7 +655,7 @@
+ 	return 0;
+ }
+ 
+-void mhi_deinit_chan_ctxt(struct mhi_controller *mhi_cntrl,
++static void __mhi_deinit_chan_ctxt(struct mhi_controller *mhi_cntrl,
+ 			  struct mhi_chan *mhi_chan)
+ {
+ 	struct mhi_ring *buf_ring;
+@@ -681,7 +690,19 @@
+ 	smp_wmb();
+ }
+ 
+-int mhi_init_chan_ctxt(struct mhi_controller *mhi_cntrl,
++void mhi_deinit_chan_ctxt(struct mhi_controller *mhi_cntrl,
++			  struct mhi_chan *mhi_chan)
++{
++	int token;
++
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return;
++	__mhi_deinit_chan_ctxt(mhi_cntrl, mhi_chan);
++	mhi_recovery_operation_put(mhi_cntrl, token);
++}
++
++static int __mhi_init_chan_ctxt(struct mhi_controller *mhi_cntrl,
+ 		       struct mhi_chan *mhi_chan)
+ {
+ 	struct mhi_ring *buf_ring;
+@@ -727,6 +748,19 @@
+ 	smp_wmb();
+ 
+ 	return 0;
++}
++
++int mhi_init_chan_ctxt(struct mhi_controller *mhi_cntrl,
++		       struct mhi_chan *mhi_chan)
++{
++	int token, ret;
++
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return token;
++	ret = __mhi_init_chan_ctxt(mhi_cntrl, mhi_chan);
++	mhi_recovery_operation_put(mhi_cntrl, token);
++	return ret;
+ }
+ 
+ static int parse_ev_cfg(struct mhi_controller *mhi_cntrl,
+@@ -1151,13 +1185,32 @@
+ {
+ 	struct device *dev;
+ 	u32 bhi_off, bhie_off;
+-	int ret;
++	int ret, token;
+ 
+ 	if (READ_ONCE(mhi_cntrl->diagnostic_probe_hold))
+ 		return -ESHUTDOWN;
+ 	dev = &mhi_cntrl->mhi_dev->dev;
  
  	mutex_lock(&mhi_cntrl->pm_mutex);
- 
++	/* No fence wait or client removal occurs inside this transaction. The
++	 * error path retains its lease through all partial-allocation cleanup.
++	 */
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0) {
++		ret = token;
++		goto error_dev_ctxt;
++	}
++	if (mhi_cntrl->recovery &&
++	    (mhi_cntrl->fbc_download || mhi_cntrl->rddm_size || mhi_cntrl->seg_len)) {
++		ret = -EOPNOTSUPP;
++		goto error_dev_ctxt;
++	}
++
 +	if (mhi_cntrl->recovery &&
 +	    (mhi_recovery_blocked(mhi_cntrl) || mhi_cntrl->mhi_ctxt)) {
 +		ret = -EBUSY;
 +		goto error_dev_ctxt;
 +	}
-+
+ 
  	ret = mhi_init_dev_ctxt(mhi_cntrl);
  	if (ret)
- 		goto error_dev_ctxt;
-@@ -1235,7 +1250,7 @@
+@@ -1221,6 +1274,7 @@
+ 		}
+ 	}
+ 
++	mhi_recovery_operation_put(mhi_cntrl, token);
+ 	mutex_unlock(&mhi_cntrl->pm_mutex);
+ 
+ 	return 0;
+@@ -1229,14 +1283,19 @@
+ 	mhi_deinit_dev_ctxt(mhi_cntrl);
+ 
+ error_dev_ctxt:
++	mhi_recovery_operation_put(mhi_cntrl, token);
+ 	mutex_unlock(&mhi_cntrl->pm_mutex);
+ 
+ 	return ret;
  }
  EXPORT_SYMBOL_GPL(mhi_prepare_for_power_up);
  
 -void mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl)
-+static void __mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl)
- {
+-{
++static int __mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl)
++{
++	int token = mhi_recovery_operation_get(mhi_cntrl);
++
++	if (token < 0)
++		return token;
  	if (mhi_cntrl->fbc_image) {
  		mhi_free_bhie_table(mhi_cntrl, mhi_cntrl->fbc_image);
-@@ -1252,7 +1267,144 @@
+ 		mhi_cntrl->fbc_image = NULL;
+@@ -1251,8 +1310,155 @@
+ 	mhi_cntrl->bhie = NULL;
  
  	mhi_deinit_dev_ctxt(mhi_cntrl);
- }
++	mhi_recovery_operation_put(mhi_cntrl, token);
++	return 0;
++}
 +
 +void mhi_unprepare_after_power_down(struct mhi_controller *mhi_cntrl)
 +{
@@ -372,7 +507,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
 +	if (mhi_cntrl->recovery)
 +		return;
 +	__mhi_unprepare_after_power_down(mhi_cntrl);
-+}
+ }
  EXPORT_SYMBOL_GPL(mhi_unprepare_after_power_down);
 +
 +int mhi_recovery_drain_old_users(struct mhi_controller *c, u64 generation)
@@ -458,11 +593,16 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
 +	struct mhi_recovery_runtime *r = mhi_cntrl->recovery;
 +	unsigned long flags;
 +	bool dispose = false;
-+	int ret;
++	int ret, token = 0;
 +
 +	if (!r)
 +		return -EOPNOTSUPP;
 +	mutex_lock(&r->retire_lock);
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0) {
++		ret = token;
++		goto out;
++	}
 +	if (iommu_get_domain_for_dev(mhi_cntrl->cntrl_dev) != r->epoch.domain) {
 +		ret = -EXDEV;
 +		goto out;
@@ -492,10 +632,13 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
 +		ret = mhi_recovery_release_bhi(mhi_cntrl, generation);
 +		if (ret)
 +			goto out;
-+		__mhi_unprepare_after_power_down(mhi_cntrl);
++		ret = __mhi_unprepare_after_power_down(mhi_cntrl);
++		if (ret)
++			goto out;
 +		ret = mhi_recovery_mark_retired(mhi_cntrl);
 +	}
 +out:
++	mhi_recovery_operation_put(mhi_cntrl, token);
 +	mutex_unlock(&r->retire_lock);
 +	return ret;
 +}
@@ -503,7 +646,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  
  static void mhi_release_device(struct device *dev)
  {
-@@ -1264,10 +1416,10 @@
+@@ -1264,10 +1470,10 @@
  	 * associated with it is NULL. This scenario will happen during the
  	 * controller suspend and resume.
  	 */
@@ -516,7 +659,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  		mhi_dev->dl_chan->mhi_dev = NULL;
  
  	kfree(mhi_dev);
-@@ -1297,6 +1449,7 @@
+@@ -1297,6 +1503,7 @@
  
  	mhi_dev->mhi_cntrl = mhi_cntrl;
  	mhi_dev->dev_wake = 0;
@@ -524,7 +667,7 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
  
  	return mhi_dev;
  }
-@@ -1393,6 +1546,16 @@
+@@ -1393,6 +1600,16 @@
  	if (mhi_dev->dev_type == MHI_DEVICE_CONTROLLER)
  		return;
  
@@ -633,7 +776,90 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  		if (!mhi_chan->configured || mhi_chan->mhi_dev ||
  		    !(mhi_chan->ee_mask & BIT(mhi_cntrl->ee)))
  			continue;
-@@ -1190,7 +1231,7 @@
+@@ -622,7 +663,11 @@
+ 	smp_wmb();
+ }
+ 
+-static int parse_xfer_event(struct mhi_controller *mhi_cntrl,
++/* Streaming owners below hold a short operation lease across mapping,
++ * completion/unmap and atomic client callbacks. No fence wait or child removal
++ * belongs inside them. Teardown joins these before releasing DMA/MMIO backing.
++ */
++static int __parse_xfer_event(struct mhi_controller *mhi_cntrl,
+ 			    struct mhi_ring_element *event,
+ 			    struct mhi_chan *mhi_chan)
+ {
+@@ -754,7 +799,21 @@
+ 	return 0;
+ }
+ 
+-static int parse_rsc_event(struct mhi_controller *mhi_cntrl,
++static int parse_xfer_event(struct mhi_controller *mhi_cntrl,
++			    struct mhi_ring_element *event,
++			    struct mhi_chan *mhi_chan)
++{
++	int token, ret;
++
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return token;
++	ret = __parse_xfer_event(mhi_cntrl, event, mhi_chan);
++	mhi_recovery_operation_put(mhi_cntrl, token);
++	return ret;
++}
++
++static int __parse_rsc_event(struct mhi_controller *mhi_cntrl,
+ 			   struct mhi_ring_element *event,
+ 			   struct mhi_chan *mhi_chan)
+ {
+@@ -816,6 +875,20 @@
+ 	read_unlock_bh(&mhi_chan->lock);
+ 
+ 	return 0;
++}
++
++static int parse_rsc_event(struct mhi_controller *mhi_cntrl,
++			   struct mhi_ring_element *event,
++			   struct mhi_chan *mhi_chan)
++{
++	int token, ret;
++
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return token;
++	ret = __parse_rsc_event(mhi_cntrl, event, mhi_chan);
++	mhi_recovery_operation_put(mhi_cntrl, token);
++	return ret;
+ }
+ 
+ static void mhi_process_cmd_completion(struct mhi_controller *mhi_cntrl,
+@@ -1052,7 +1125,7 @@
+ 	struct mhi_ring *ev_ring = &mhi_event->ring;
+ 	struct mhi_event_ctxt *er_ctxt =
+ 		&mhi_cntrl->mhi_ctxt->er_ctxt[mhi_event->er_index];
+-	int count = 0;
++	int count = 0, ret;
+ 	u32 chan;
+ 	struct mhi_chan *mhi_chan;
+ 	dma_addr_t ptr = le64_to_cpu(er_ctxt->rp);
+@@ -1091,10 +1164,14 @@
+ 			mhi_chan = &mhi_cntrl->mhi_chan[chan];
+ 
+ 			if (likely(type == MHI_PKT_TYPE_TX_EVENT)) {
+-				parse_xfer_event(mhi_cntrl, local_rp, mhi_chan);
++				ret = parse_xfer_event(mhi_cntrl, local_rp, mhi_chan);
++				if (ret)
++					return ret;
+ 				event_quota--;
+ 			} else if (type == MHI_PKT_TYPE_RSC_TX_EVENT) {
+-				parse_rsc_event(mhi_cntrl, local_rp, mhi_chan);
++				ret = parse_rsc_event(mhi_cntrl, local_rp, mhi_chan);
++				if (ret)
++					return ret;
+ 				event_quota--;
+ 			}
+ 		}
+@@ -1190,7 +1267,7 @@
  	return (tmp == ring->rp);
  }
  
@@ -642,13 +868,10 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  		     enum dma_data_direction dir, enum mhi_flags mflags)
  {
  	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
-@@ -1233,6 +1274,20 @@
+@@ -1236,6 +1313,20 @@
+ 	return ret;
+ }
  
- 	read_unlock_irqrestore(&mhi_cntrl->pm_lock, flags);
- 
-+	return ret;
-+}
-+
 +static int mhi_queue(struct mhi_device *mhi_dev, struct mhi_buf_info *buf_info,
 +		     enum dma_data_direction dir, enum mhi_flags mflags)
 +{
@@ -660,10 +883,42 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
 +		return token;
 +	ret = __mhi_queue(mhi_dev, buf_info, dir, mflags);
 +	mhi_recovery_user_put(mhi_dev->mhi_cntrl, token);
++	return ret;
++}
++
+ int mhi_queue_skb(struct mhi_device *mhi_dev, enum dma_data_direction dir,
+ 		  struct sk_buff *skb, size_t len, enum mhi_flags mflags)
+ {
+@@ -1249,7 +1340,7 @@
+ }
+ EXPORT_SYMBOL_GPL(mhi_queue_skb);
+ 
+-int mhi_gen_tre(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
++static int __mhi_gen_tre(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
+ 			struct mhi_buf_info *info, enum mhi_flags flags)
+ {
+ 	struct mhi_ring *buf_ring, *tre_ring;
+@@ -1308,6 +1399,19 @@
  	return ret;
  }
  
-@@ -1321,7 +1376,7 @@
++int mhi_gen_tre(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
++			struct mhi_buf_info *info, enum mhi_flags flags)
++{
++	int token, ret;
++
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return token;
++	ret = __mhi_gen_tre(mhi_cntrl, mhi_chan, info, flags);
++	mhi_recovery_operation_put(mhi_cntrl, token);
++	return ret;
++}
++
+ int mhi_queue_buf(struct mhi_device *mhi_dev, enum dma_data_direction dir,
+ 		  void *buf, size_t len, enum mhi_flags mflags)
+ {
+@@ -1321,7 +1425,7 @@
  }
  EXPORT_SYMBOL_GPL(mhi_queue_buf);
  
@@ -672,7 +927,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  {
  	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
  	struct mhi_chan *mhi_chan = (dir == DMA_TO_DEVICE) ?
-@@ -1329,6 +1384,19 @@
+@@ -1329,6 +1433,19 @@
  	struct mhi_ring *tre_ring = &mhi_chan->tre_ring;
  
  	return mhi_is_ring_full(mhi_cntrl, tre_ring);
@@ -692,7 +947,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  }
  EXPORT_SYMBOL_GPL(mhi_queue_is_full);
  
-@@ -1349,6 +1417,10 @@
+@@ -1349,6 +1466,10 @@
  		chan = mhi_chan->chan;
  
  	spin_lock_bh(&mhi_cmd->lock);
@@ -703,7 +958,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  	if (!get_nr_avail_ring_elements(mhi_cntrl, ring)) {
  		spin_unlock_bh(&mhi_cmd->lock);
  		return -ENOMEM;
-@@ -1480,12 +1552,20 @@
+@@ -1480,12 +1601,20 @@
  static void mhi_unprepare_channel(struct mhi_controller *mhi_cntrl,
  				  struct mhi_chan *mhi_chan)
  {
@@ -726,7 +981,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  		dev_dbg(dev, "Current EE: %s Required EE Mask: 0x%x\n",
  			TO_MHI_EXEC_STR(mhi_cntrl->ee), mhi_chan->ee_mask);
  		goto exit_unprepare_channel;
-@@ -1499,6 +1579,10 @@
+@@ -1499,6 +1628,10 @@
  			mhi_chan->chan);
  
  exit_unprepare_channel:
@@ -737,7 +992,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  	write_lock_irq(&mhi_chan->lock);
  	mhi_chan->ch_state = MHI_CH_STATE_DISABLED;
  	write_unlock_irq(&mhi_chan->lock);
-@@ -1509,6 +1593,7 @@
+@@ -1509,6 +1642,7 @@
  	}
  	dev_dbg(dev, "%d: successfully reset\n", mhi_chan->chan);
  
@@ -745,7 +1000,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  	mutex_unlock(&mhi_chan->mutex);
  }
  
-@@ -1525,6 +1610,10 @@
+@@ -1525,6 +1659,10 @@
  	}
  
  	mutex_lock(&mhi_chan->mutex);
@@ -756,7 +1011,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  
  	/* Check of client manages channel context for offload channels */
  	if (!mhi_chan->offload_ch) {
-@@ -1543,6 +1632,12 @@
+@@ -1543,6 +1681,12 @@
  	return 0;
  
  error_pm_state:
@@ -769,7 +1024,34 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  	if (!mhi_chan->offload_ch)
  		mhi_deinit_chan_ctxt(mhi_cntrl, mhi_chan);
  
-@@ -1679,7 +1774,14 @@
+@@ -1626,7 +1770,7 @@
+ 	}
+ }
+ 
+-void mhi_reset_chan(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan)
++static void __mhi_reset_chan(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan)
+ {
+ 	struct mhi_event *mhi_event;
+ 	struct mhi_event_ctxt *er_ctxt;
+@@ -1645,6 +1789,17 @@
+ 	mhi_reset_data_chan(mhi_cntrl, mhi_chan);
+ 
+ 	read_unlock_bh(&mhi_cntrl->pm_lock);
++}
++
++void mhi_reset_chan(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan)
++{
++	int token;
++
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return;
++	__mhi_reset_chan(mhi_cntrl, mhi_chan);
++	mhi_recovery_operation_put(mhi_cntrl, token);
+ }
+ 
+ static int __mhi_prepare_for_transfer(struct mhi_device *mhi_dev, unsigned int flags)
+@@ -1679,7 +1834,14 @@
  
  int mhi_prepare_for_transfer(struct mhi_device *mhi_dev)
  {
@@ -785,7 +1067,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  }
  EXPORT_SYMBOL_GPL(mhi_prepare_for_transfer);
  
-@@ -1687,7 +1789,11 @@
+@@ -1687,7 +1849,11 @@
  {
  	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
  	struct mhi_chan *mhi_chan;
@@ -798,7 +1080,7 @@ diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
  
  	for (dir = 0; dir < 2; dir++) {
  		mhi_chan = dir ? mhi_dev->ul_chan : mhi_dev->dl_chan;
-@@ -1696,6 +1802,7 @@
+@@ -1696,6 +1862,7 @@
  
  		mhi_unprepare_channel(mhi_cntrl, mhi_chan);
  	}
@@ -844,7 +1126,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	struct iommu_domain *retained_transport_domain;
  	struct mhi_retained_transport_result retained_transport_result;
  	bool probe_held;
-@@ -1247,6 +1261,255 @@
+@@ -1247,25 +1261,280 @@
  	int retained_bhi_revoke_result;
  };
  
@@ -1100,37 +1382,60 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  static int mhi_pci_read_reg(struct mhi_controller *mhi_cntrl,
  			    void __iomem *addr, u32 *out)
  {
-@@ -1254,12 +1517,12 @@
+ 	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
  	unsigned long flags;
- 	int ret = 0;
- 
+-	int ret = 0;
+-
 -	if (!retained_diagnostic) {
++	int ret = 0, token;
++
 +	if (!retained_diagnostic && !mhi_cntrl->recovery) {
  		*out = readl(addr);
  		return 0;
  	}
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0) {
++		*out = U32_MAX;
++		return token;
++	}
  	raw_spin_lock_irqsave(&mhi_pdev->retained_mmio_lock, flags);
 -	if (mhi_pdev->retained_owned) {
 +	if (mhi_pdev->retained_owned || mhi_recovery_blocked(mhi_cntrl)) {
  		*out = U32_MAX;
  		ret = -ESHUTDOWN;
  	} else {
-@@ -1275,12 +1538,12 @@
+ 		*out = readl(addr);
+ 	}
+ 	raw_spin_unlock_irqrestore(&mhi_pdev->retained_mmio_lock, flags);
++	mhi_recovery_operation_put(mhi_cntrl, token);
+ 	return ret;
+ }
+ 
+@@ -1274,15 +1543,20 @@
+ {
  	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
  	unsigned long flags;
- 
+-
 -	if (!retained_diagnostic) {
++	int token;
++
 +	if (!retained_diagnostic && !mhi_cntrl->recovery) {
  		writel(val, addr);
  		return;
  	}
++	token = mhi_recovery_operation_get(mhi_cntrl);
++	if (token < 0)
++		return;
  	raw_spin_lock_irqsave(&mhi_pdev->retained_mmio_lock, flags);
 -	if (!mhi_pdev->retained_owned)
 +	if (!mhi_pdev->retained_owned && !mhi_recovery_blocked(mhi_cntrl))
  		writel(val, addr);
  	raw_spin_unlock_irqrestore(&mhi_pdev->retained_mmio_lock, flags);
++	mhi_recovery_operation_put(mhi_cntrl, token);
  }
-@@ -1423,6 +1686,12 @@
+ 
+ static void mhi_pci_status_cb(struct mhi_controller *mhi_cntrl,
+@@ -1423,6 +1697,12 @@
  static int mhi_pci_runtime_get(struct mhi_controller *mhi_cntrl)
  {
  	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
@@ -1143,7 +1448,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return -ESHUTDOWN;
-@@ -1598,6 +1867,11 @@
+@@ -1598,6 +1878,11 @@
  	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
  	int err;
  
@@ -1155,7 +1460,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
  
-@@ -1683,6 +1957,9 @@
+@@ -1683,6 +1968,9 @@
  	u32 val;
  
  	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
@@ -1165,7 +1470,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return -ESHUTDOWN;
-@@ -1757,6 +2034,622 @@
+@@ -1757,6 +2045,622 @@
  			return -EIO;
  	}
  	return 0;
@@ -1788,7 +2093,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static int mhi_pci_retained_epoch(struct mhi_pci_device *mhi_pdev)
-@@ -2875,6 +3768,11 @@
+@@ -2875,6 +3779,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -1800,7 +2105,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
  
-@@ -2902,6 +3800,11 @@
+@@ -2902,6 +3811,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -1812,7 +2117,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
-@@ -2945,6 +3848,11 @@
+@@ -2945,6 +3859,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -1824,7 +2129,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return PCI_ERS_RESULT_DISCONNECT;
  
-@@ -2971,6 +3879,11 @@
+@@ -2971,6 +3890,11 @@
  static pci_ers_result_t mhi_pci_slot_reset(struct pci_dev *pdev)
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);

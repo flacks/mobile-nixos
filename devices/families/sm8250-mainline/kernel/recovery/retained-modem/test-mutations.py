@@ -3,6 +3,7 @@
 import argparse
 import concurrent.futures
 import json
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -46,7 +47,7 @@ def main():
          'if (mhi_cntrl->recovery)\n\t\treturn;\n\t__mhi_unprepare_after_power_down(mhi_cntrl);',
          'if (false)\n\t\treturn;\n\t__mhi_unprepare_after_power_down(mhi_cntrl);', 'contexts', []),
         ('early-retirement-ack', 'init.c',
-         '__mhi_unprepare_after_power_down(mhi_cntrl);\n\t\tret = mhi_recovery_mark_retired(mhi_cntrl);',
+         'ret = __mhi_unprepare_after_power_down(mhi_cntrl);\n\t\tif (ret)\n\t\t\tgoto out;\n\t\tret = mhi_recovery_mark_retired(mhi_cntrl);',
          'ret = mhi_recovery_mark_retired(mhi_cntrl);\n\t\t__mhi_unprepare_after_power_down(mhi_cntrl);',
          'contexts', []),
         ('bypass-retirement-owner', 'pm.c',
@@ -55,20 +56,22 @@ def main():
          'shutdown', ['--case', 'startup-timeout', 'shared']),
         ('stale-stop-poisons-next-generation', 'pm.c',
          'mhi_recovery_request_generation(mhi_cntrl, generation);',
-         'mhi_recovery_request(mhi_cntrl);', 'generation-race', []),
+         'mhi_recovery_request(mhi_cntrl);', 'generation-race', [], '__mhi_power_down'),
     ]
     directory = Path(__file__).resolve().parent
+    function = runpy.run_path(str(directory / 'test-channels.py'))['function']
 
     def run(mutation):
-        name, relative, old, new, suite, extra = mutation
+        name, relative, old, new, suite, extra, *scope = mutation
         output = args.workdir / name
         source = output / 'source'
         shutil.copytree(args.source, source)
         path = source / 'drivers/bus/mhi/host' / relative
         text = path.read_text()
-        if old not in text:
-            raise RuntimeError(f'mutation target absent: {name}')
-        path.write_text(text.replace(old, new, 1))
+        target = function(text, scope[0]) if scope else text
+        if old not in target or (scope and target.count(old) != 1):
+            raise RuntimeError(f'mutation target absent or ambiguous: {name}')
+        path.write_text(text.replace(target, target.replace(old, new, 1), 1))
         command = [sys.executable, '-B', str(directory / f'test-{suite}.py'),
                    str(source), '--workdir', str(output / 'test'), *extra]
         process = subprocess.run(command, text=True, capture_output=True, timeout=60)

@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define REQUIRE(v) do { if (!(v)) { fprintf(stderr, "failed:%d:%s\n", __LINE__, #v); exit(86); } } while (0)
+#define REQUIRE(v) do { if (!(v)) { fprintf(stderr, "failed:%d:%s\n", __LINE__, #v); _Exit(86); } } while (0)
 typedef uint64_t u64;
 typedef uint32_t u32;
 typedef unsigned char u8;
@@ -106,6 +106,7 @@ static void *dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *dma
 	void *p;
 	(void)flag;
 	REQUIRE(dev == &endpoint && !spin_depth && !pm_depth && size > 0);
+	if (active->recovery) REQUIRE(active->recovery->operations.unused > 0);
 	if (!strcmp(mode, "allocator-failure")) return NULL;
 	p = calloc(1, size);
 	REQUIRE(p);
@@ -113,6 +114,7 @@ static void *dma_alloc_coherent(struct device *dev, size_t size, dma_addr_t *dma
 	allocations++; live++;
 	if (live > maximum_live) maximum_live = live;
 	if (!strcmp(mode, "blocked-during-allocation")) active->recovery->blocked = true;
+	if (!strcmp(mode, "detached-during-allocation")) active->recovery->detached = true;
 	return p;
 }
 static void dma_free_coherent(struct device *dev, size_t size, void *p, dma_addr_t dma)
@@ -120,6 +122,7 @@ static void dma_free_coherent(struct device *dev, size_t size, void *p, dma_addr
 	struct mhi_recovery_runtime *r = active->recovery;
 	REQUIRE(dev == &endpoint && size && p && dma == (dma_addr_t)p);
 	REQUIRE(!spin_depth && !pm_depth && live > 0);
+	if (r) REQUIRE(r->operations.unused > 0);
 	if (r && r->bhi.image && r->bhi.published)
 		REQUIRE(mhi_recovery_can_retire(&r->epoch, r->bhi.generation));
 	free(p); frees++; live--;
@@ -161,6 +164,7 @@ static void wake_up_all(int *event) { (void)event; }
 static unsigned msecs_to_jiffies(unsigned ms) { return ms; }
 #define wait_event_timeout(event, condition, timeout) ({ \
 	(void)(event); (void)(timeout); REQUIRE(!spin_depth && !pm_depth); \
+	REQUIRE(!active->recovery || !active->recovery->operations.unused); \
 	waiting = true; registers[BHI_STATUS] = completion_status << 30; \
 	if (!strcmp(mode, "pm-error")) active->pm_state = MHI_PM_FW_DL_ERR; \
 	long done = !!(condition); waiting = false; done; \
@@ -274,6 +278,7 @@ int main(int argc, char **argv)
 	if (!strcmp(mode, "status-reserved")) completion_status = 1;
 	if (!strcmp(mode, "ignored-status-clear")) registers[BHI_STATUS] = (u32)BHI_STATUS_SUCCESS << 30;
 	if (!strcmp(mode, "blocked-before-load")) r.blocked = true;
+	if (!strcmp(mode, "allocator-detached")) r.detached = true;
 	if (!strcmp(mode, "bad-profile")) c.fbc_download = true;
 	if (!strcmp(mode, "unowned-transfer")) {
 		struct mhi_buf unowned = { .buf = (void *)firmware_bytes, .len = sizeof(firmware_bytes) };
@@ -306,12 +311,19 @@ int main(int argc, char **argv)
 	}
 	if (!strcmp(mode, "zero-size") || !strcmp(mode, "size-limit") ||
 	    !strcmp(mode, "blocked-before-load") || !strcmp(mode, "bad-profile") ||
-	    !strcmp(mode, "allocator-failure")) {
+	    !strcmp(mode, "allocator-failure") || !strcmp(mode, "allocator-detached")) {
 		REQUIRE(ret < 0 && !live && !allocations && !writes);
 		return 0;
 	}
-	if (!strcmp(mode, "blocked-during-allocation")) {
-		REQUIRE(ret < 0 && !writes && !r.bhi.image && allocations == 1 && frees == 1);
+	if (!strcmp(mode, "blocked-during-allocation") || !strcmp(mode, "detached-during-allocation")) {
+		REQUIRE(ret == -ESHUTDOWN && !writes && r.bhi.image && allocations == 1 && !frees);
+		REQUIRE(r.bhi.generation == 1 && r.bhi.bytes == sizeof(firmware_bytes));
+		REQUIRE(!r.bhi.inflight && !r.bhi.published && r.bhi.result == -ESHUTDOWN);
+		REQUIRE(!r.operations.unused);
+		if (r.detached) {
+			/* Host fixture disposal only; no kernel reopen/fence is fabricated. */
+			free(r.bhi.image->mhi_buf->buf); free(r.bhi.image);
+		} else cleanup(&c);
 		return 0;
 	}
 	REQUIRE(allocations == 1 && !frees && live == 1 && r.bhi.image);
@@ -328,6 +340,17 @@ int main(int argc, char **argv)
 		if (!strcmp(mode, "stale-owner")) r.bhi.generation = 0;
 		ret = mhi_load_image_bhi(&c, firmware_bytes, sizeof(firmware_bytes));
 		REQUIRE(ret < 0 && writes == before && allocations == 1 && !frees);
+	}
+	if (!strcmp(mode, "retire-detached") || !strcmp(mode, "context-detached")) {
+		struct image_info *original = r.bhi.image;
+		c.mhi_ctxt = &domain;
+		fence(&c, true); r.detached = true;
+		ret = !strcmp(mode, "retire-detached") ? release_owner(&c, 1) : mhi_recovery_retire_contexts(&c, 1);
+		REQUIRE(ret == -ESHUTDOWN && !frees && !context_frees && r.bhi.image == original && c.mhi_ctxt);
+		REQUIRE(!r.retired_generation && !r.epoch.old_retired && !r.operations.unused);
+		/* End this synthetic process without inventing production retirement. */
+		free(original->mhi_buf->buf); free(original);
+		return 0;
 	}
 	if (!strncmp(mode, "retire-", 7)) {
 		if (strcmp(mode, "retire-before-fence")) fence(&c, strcmp(mode, "retire-dma-only") != 0);
@@ -370,7 +393,7 @@ int main(int argc, char **argv)
 		REQUIRE(mhi_recovery_mark_retired(&c) == -EPERM && !r.retired_generation);
 	}
 	cleanup(&c);
-	REQUIRE(live == 0 && !spin_depth && !pm_depth && !r.retire_lock.held);
+	REQUIRE(live == 0 && !spin_depth && !pm_depth && !r.retire_lock.held && !r.operations.unused);
 	printf("PASS: actual BHI ownership %s\n", mode);
 	return 0;
 }

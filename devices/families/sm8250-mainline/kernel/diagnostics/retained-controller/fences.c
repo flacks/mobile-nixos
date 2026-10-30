@@ -6,6 +6,17 @@
 #include <errno.h>
 #include <stddef.h>
 typedef uint32_t u32;
+typedef uint64_t u64;
+typedef int spinlock_t;
+typedef int wait_queue_head_t;
+struct device;
+struct iommu_domain;
+struct mhi_device;
+struct mhi_controller;
+struct mutex { int unused; };
+struct srcu_struct { int readers; };
+/* PRODUCTION POLICY HEADER */
+/* PRODUCTION RUNTIME HEADER */
 #define __iomem
 #define PCI_COMMAND 4
 #define PCI_COMMAND_MASTER 4
@@ -17,11 +28,15 @@ typedef uint32_t u32;
 #define raw_spin_lock_irqsave(l,f) ((void)(l),(f)=0)
 #define raw_spin_unlock_irqrestore(l,f) ((void)(l),(void)(f))
 struct pci_bus { int unused; };
-struct mhi_controller { void *recovery; };
+struct mhi_controller { struct mhi_recovery_runtime *recovery; };
 struct mhi_pci_device {struct mhi_controller mhi_cntrl;bool retained_owned;int retained_mmio_lock;};
 static bool retained_diagnostic;
-static bool runtime_blocked;
-static bool mhi_recovery_blocked(struct mhi_controller *c) {return c->recovery && runtime_blocked;}
+#define READ_ONCE(v) (v)
+#define spin_lock_irqsave(p,f) ((void)(p),(f)=0)
+#define spin_unlock_irqrestore(p,f) ((void)(p),(void)(f))
+static int srcu_read_lock(struct srcu_struct *s) {assert(s->readers>=0);s->readers++;return 0;}
+static void srcu_read_unlock(struct srcu_struct *s,int token) {assert(!token&&s->readers>0);s->readers--;}
+/* PRODUCTION OPERATION BODIES */
 static struct {unsigned flags;} task,*current=&task;
 static bool busy;
 static int system_transition_mutex;
@@ -33,7 +48,7 @@ static void writel(u32 v,void *p) {writes++;last=v;}
 static int pci_generic_config_write(struct pci_bus *b,unsigned d,int w,int s,u32 v) {writes++;last=v;return 0;}
 /* FENCES CODE */
 int main(void) {
- unsigned flags;u32 out;struct mhi_pci_device p={0};struct pci_bus bus={0};
+ unsigned flags;u32 out;struct mhi_pci_device p={0};struct pci_bus bus={0};struct mhi_recovery_runtime runtime={0};
  for(unsigned initial=0;initial<2;initial++)for(unsigned fail=0;fail<2;fail++) {
   current->flags=initial?PF_NOFREEZE:0;busy=fail;
   assert(trylock_system_sleep(&flags)==!fail);assert(flags==(initial?PF_NOFREEZE:0));
@@ -58,11 +73,12 @@ int main(void) {
  assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
  mhi_pci_write_reg(&p.mhi_cntrl,NULL,99);assert(reads==2&&writes==2&&last==9);
  /* Runtime fencing must not depend on the separate diagnostic parameter. */
- retained_diagnostic=false;p.mhi_cntrl.recovery=&p;
+ retained_diagnostic=false;p.mhi_cntrl.recovery=&runtime;
  assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
  mhi_pci_write_reg(&p.mhi_cntrl,NULL,99);assert(reads==2&&writes==2);
- p.retained_owned=false;runtime_blocked=true;
+ p.retained_owned=false;runtime.blocked=true;
  assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
  mhi_pci_write_reg(&p.mhi_cntrl,NULL,99);assert(reads==2&&writes==2);
+ assert(!runtime.operations.readers);
  puts("PASS: sleep trylock, config quarantine and MHI MMIO fences");return 0;
 }

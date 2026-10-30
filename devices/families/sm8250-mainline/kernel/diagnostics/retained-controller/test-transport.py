@@ -50,7 +50,15 @@ def main():
     layouts += '\n' + '\n'.join(macro(common, n) for n in
                                 ['CHAN_CTX_CHSTATE_MASK', 'CHAN_CTX_BRSTMODE_MASK', 'CHAN_CTX_POLLCFG_MASK', 'EV_CTX_INTMODC_MASK', 'EV_CTX_INTMODT_MASK'])
     layouts += '\n' + '\n'.join(macro(internal, n) for n in ['MHI_PM_DISABLE', 'MHI_PM_POR', 'NR_OF_CMD_RINGS', 'CMD_EL_PER_RING', 'PRIMARY_CMD_RING'])
+    operation_api = ''
+    runtime_header = root / 'drivers/bus/mhi/host/recovery-internal.h'
+    if runtime_header.exists():
+        for name in ['mhi_recovery_operation_get', 'mhi_recovery_operation_put']:
+            match = re.search(r'^(?:int|void) ' + name + r'\([^;]+;', runtime_header.read_text(), re.M)
+            if match:
+                operation_api += match.group() + '\n'
     fixture = Path(__file__).with_name('transport-context.c').read_text()
+    fixture = fixture.replace('/* PRODUCTION OPERATION API */', operation_api)
     fixture = fixture.replace('/* EXACT LAYOUTS AND CONSTANTS */', layouts).replace('/* ACTUAL CONTEXT FUNCTIONS */', code)
     if args.core_only or args.integration_only or args.chain_only:
         core_path = root / 'drivers/bus/mhi/host/retained.c'

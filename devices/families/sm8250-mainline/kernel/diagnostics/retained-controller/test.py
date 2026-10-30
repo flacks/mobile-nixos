@@ -51,7 +51,14 @@ def main():
         queue_api = re.search(r"^int mhi_queue_state_transition\([^;]+;", internal, re.M)
         if not state_enum or not queue_api:
             raise SystemExit("FAIL: missing production MHI state/queue declarations")
-        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* OFFLINE CODE */", offline).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro).replace("/* PRODUCTION MHI STATE */", state_enum.group()).replace("/* PRODUCTION QUEUE API */", queue_api.group()))
+        operation_api = ""
+        runtime_header = args.source / "drivers/bus/mhi/host/recovery-internal.h"
+        if runtime_header.exists():
+            for name in ["mhi_recovery_operation_get", "mhi_recovery_operation_put"]:
+                declaration = re.search(r"^(?:int|void) " + name + r"\([^;]+;", runtime_header.read_text(), re.M)
+                if declaration:
+                    operation_api += declaration.group() + "\n"
+        c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* OFFLINE CODE */", offline).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro).replace("/* PRODUCTION MHI STATE */", state_enum.group()).replace("/* PRODUCTION QUEUE API */", queue_api.group()).replace("/* PRODUCTION OPERATION API */", operation_api))
         subprocess.run(command + ["-Wno-sign-compare"], check=True)
         for case in ["register-held-offline", "register-held-transport-child", "register-held-foreign-child", "register-device-add", "register-held", "register-normal", "register-parse", "register-command", "register-workqueue", "register-ida", "register-primary-irq", "register-event-irq", "register-device", "irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
             subprocess.run([str(exe), case], check=True, timeout=10)
@@ -120,7 +127,16 @@ def main():
         code = function(power, "trylock_system_sleep")
         code += "\n\n" + "\n\n".join(function(source, name) for name in ["qcom_pcie_retained_safe_write", "qcom_pcie_retained_cfg_read", "qcom_pcie_retained_cfg_write"])
         code += "\n\n" + "\n\n".join(function(mhi, name) for name in ["mhi_pci_read_reg", "mhi_pci_write_reg"])
-        c.write_text(Path(__file__).with_name("fences.c").read_text().replace("/* FENCES CODE */", code))
+        policy_header = (args.source / "include/linux/mhi-recovery.h").read_text()
+        runtime_source = (args.source / "drivers/bus/mhi/host/recovery-runtime.c").read_text()
+        strip_includes = lambda value: re.sub(r"^#include [^\n]+\n", "", value, flags=re.M)
+        operation_bodies = "\n\n".join(function(runtime_source, name) for name in
+            ["mhi_recovery_operation_get", "mhi_recovery_operation_put", "mhi_recovery_blocked"])
+        c.write_text(Path(__file__).with_name("fences.c").read_text()
+            .replace("/* FENCES CODE */", code)
+            .replace("/* PRODUCTION POLICY HEADER */", strip_includes(policy_header))
+            .replace("/* PRODUCTION RUNTIME HEADER */", strip_includes(runtime_header.read_text()))
+            .replace("/* PRODUCTION OPERATION BODIES */", operation_bodies))
         subprocess.run(command, check=True)
         subprocess.run([str(exe)], check=True, timeout=10)
         bootstrap = [sys.executable, "-B", str(Path(__file__).with_name("test-bootstrap.py")), str(args.source)]
