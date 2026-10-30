@@ -71,6 +71,13 @@ or joins retain old owners; failed handback cannot publish a successful receipt.
 The controller fixture compiles its peers and consumer against the actual QCOM
 header declarations, so a peer cannot hide a mismatched production signature.
 
+The private owner frame acquires the original system-sleep/topology/device locks
+and active noresume PM/device references. It excludes an old idle callback or
+pending PM request, balances partial acquisition, and preserves prior disable
+depth. An unretired quarantine retains one bounded lease; a permitted retry
+adopts those exact objects and votes. test-owner-frame.py executes these owners
+and refusal/duplicate paths with typed PM/lock peers. Action wiring is pending.
+
 serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
 test-mutations.py executes unsafe source changes and requires behavioral failure,
 not a compiler error. None of these host peers establish a physical DMA fence.
