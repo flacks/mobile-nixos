@@ -14,6 +14,7 @@ typedef int spinlock_t;
 typedef int wait_queue_head_t;
 struct mutex { bool held; };
 struct srcu_struct { int unused; };
+struct work_struct { int unused; };
 struct list_head { bool singular; };
 struct device_driver { const char *name; };
 struct device {
@@ -36,7 +37,7 @@ struct mhi_device { struct device dev; };
 /* ACTUAL_RUNTIME_HEADER */
 struct mhi_controller { struct device *cntrl_dev; struct mhi_device *mhi_dev;
 	struct mhi_recovery_runtime *recovery; bool embedded_sbl, diagnostic_probe_hold,
-	fbc_download; unsigned rddm_size; size_t seg_len; };
+	fbc_download; unsigned rddm_size; size_t seg_len; struct work_struct st_worker; };
 struct mhi_pci_device {
 	struct mhi_controller mhi_cntrl;
 	void *info, *pci_state;
@@ -46,6 +47,8 @@ struct mhi_pci_device {
 	struct iommu_domain *recovery_pm_domain;
 	u64 recovery_pm_context;
 	unsigned recovery_pm_held, recovery_pm_disabled;
+	int recovery_result, recovery_abort_result;
+	bool recovery_attempted;
 };
 #define ARRAY_SIZE(v) (sizeof(v) / sizeof((v)[0]))
 #define READ_ONCE(v) (v)

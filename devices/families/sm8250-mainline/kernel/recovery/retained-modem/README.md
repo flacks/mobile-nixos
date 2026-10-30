@@ -18,7 +18,7 @@ joining old users, completes the retirement witness, runs the destructors, then
 returns QCOM ownership with DMA still disabled. A generation-tagged handback
 receipt makes a repeated completed request harmless. This stage is not exposed.
 It does not initialize/enable runtime recovery or assemble the complete
-controller transaction and normal firmware/service restart.
+normal firmware/service restart.
 TRANSPORT_READY does not assert DATA, IMS, SMS, voice or location readiness.
 Those consumers must qualify the same generation separately.
 
@@ -76,7 +76,18 @@ and active noresume PM/device references. It excludes an old idle callback or
 pending PM request, balances partial acquisition, and preserves prior disable
 depth. An unretired quarantine retains one bounded lease; a permitted retry
 adopts those exact objects and votes. test-owner-frame.py executes these owners
-and refusal/duplicate paths with typed PM/lock peers. Action wiring is pending.
+and refusal/duplicate paths with typed PM/lock peers. The private action below
+uses the same frame.
+
+The private typed recovery action now couples the owner frame, admission,
+live quiescence revalidation at the before-effect callback, existing QCOM reset,
+physical DMA-fence producer and qualified retirement stage. Completed replies
+are idempotent; an unconsumed refusal can reuse the same PM lease, while attempted
+or ambiguous failures remain unavailable without another reset. The action
+records primary and isolation results separately. test-recovery-action.py uses
+the real frame/policy/action/post-fence bodies and actual QCOM declarations with
+explicit physical/old-memory peers. Ordinary start, initialization/lifecycle
+guards and the public control/status interface are still unfinished/unexposed.
 
 serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
 test-mutations.py executes unsafe source changes and requires behavioral failure,
