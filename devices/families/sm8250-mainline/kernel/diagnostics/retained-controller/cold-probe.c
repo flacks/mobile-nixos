@@ -52,7 +52,7 @@ struct pci_device_id {uintptr_t driver_data;};
 static struct event_config events[3];
 static const struct mhi_controller_config config={.num_events=3,.event_cfg=events};
 static const struct mhi_pci_dev_info mhi_embedded_sdx55_info={.name="embedded",.config=&config,.dma_data_width=32,.no_m3=true,.poll_events=true};
-static const struct mhi_pci_dev_info mhi_qcom_qdu100_info={.name="qdu100"};
+static const struct mhi_pci_dev_info mhi_qcom_qdu100_info={.name="qdu100",.config=&config,.dma_data_width=32};
 static int qdu100_sahara_fw;
 static bool retained_diagnostic=true,retained_probe_hold=true,retained_diagnostic_consumed;
 static bool retained_bootstrap,retained_transport;
@@ -66,6 +66,8 @@ static struct iommu_domain domain={IOMMU_DOMAIN_DMA},other={IOMMU_DOMAIN_DMA};
 static struct mhi_pci_device wrapper;
 static struct pci_saved_state saved;
 static const char *tc;
+static unsigned work_inits, delayed_inits, timer_inits, raw_inits;
+static u64 observed_dma_mask;
 static unsigned locks,master_writes,clear_writes,registrations,unregistrations,starts,prepares,timers,polls,module_refs,domain_reads,irq_depth;
 static bool injected;
 static unsigned transport_teardown,power_changes;
@@ -96,13 +98,13 @@ static unsigned pci_domain_nr(struct pci_bus *b){return b->domain;}
 static bool list_is_singular(struct list_head *h){return h->singular;}
 static struct iommu_domain *iommu_get_domain_for_dev(struct device *d){domain_reads++;if(is("domain-null"))return NULL;return is("domain-change")&&domain_reads>1?&other:&domain;}
 static void *devm_kzalloc(struct device *d,size_t n,int g){assert(n==sizeof(wrapper));return is("wrapper")?NULL:&wrapper;}
-static void raw_spin_lock_init(int *p){}
+static void raw_spin_lock_init(int *p){assert(p==&wrapper.retained_mmio_lock);raw_inits++;}
 static void mhi_pci_recovery_work(void){}
 static void mhi_pci_poll_worker(void){}
 static void health_check(void){}
-#define INIT_WORK(p,f) ((void)(p),(void)(f))
-#define INIT_DELAYED_WORK INIT_WORK
-#define timer_setup(p,f,n) INIT_WORK(p,f)
+#define INIT_WORK(p,f) ((void)(p),(void)(f),work_inits++)
+#define INIT_DELAYED_WORK(p,f) ((void)(p),(void)(f),delayed_inits++)
+#define timer_setup(p,f,n) ((void)(p),(void)(f),(void)(n),timer_inits++)
 static int mhi_pci_read_reg(void){return 0;}
 static void mhi_pci_write_reg(void){}
 static void mhi_pci_status_cb(void){}
@@ -116,7 +118,7 @@ static int pcim_enable_device(struct pci_dev *p){return is("enable")?-EIO:0;}
 static void *pcim_iomap_region(struct pci_dev *p,unsigned n,const char *name){return is("map")?(void*)(intptr_t)-ENOMEM:(void*)0x1000;}
 static const char *pci_name(struct pci_dev *p){return "endpoint";}
 static size_t pci_resource_len(struct pci_dev *p,unsigned n){return 4096;}
-static int dma_set_mask_and_coherent(struct device *d,u64 mask){return is("mask")?-EINVAL:0;}
+static int dma_set_mask_and_coherent(struct device *d,u64 mask){observed_dma_mask=mask;return is("mask")?-EINVAL:0;}
 static void pci_set_master(struct pci_dev *p){master_writes++;p->is_busmaster=true;command|=PCI_COMMAND_MASTER;}
 static void pci_clear_master(struct pci_dev *p){clear_writes++;p->is_busmaster=false;if(!is("master"))command&=~PCI_COMMAND_MASTER;}
 static int pci_read_config_word(struct pci_dev *p,unsigned reg,u16 *v){
@@ -137,6 +139,7 @@ static struct pci_saved_state *pci_store_saved_state(struct pci_dev *p){return i
 static int pci_load_saved_state(struct pci_dev *p,struct pci_saved_state *s){return 0;}
 static int mhi_register_controller(struct mhi_controller *c,const struct mhi_controller_config *cfg){
  registrations++;
+ if(!strncmp(tc,"normal",6)){const struct mhi_pci_dev_info *i=wrapper.info;assert(cfg==(ep.is_virtfn&&i->vf_config?i->vf_config:i->config));}
  if(retained_probe_hold){assert(c->diagnostic_probe_hold&&wrapper.retained_owned&&c->pm_state==MHI_PM_DISABLE);assert(!(command&PCI_COMMAND_MASTER));assert(ep.dev.data==&wrapper);assert(locks==31);}
  if(is("registration"))return -EIO;
  irq_depth=4;return 0;
@@ -187,7 +190,26 @@ int main(int argc,char **argv){
  if(is("transport"))retained_bootstrap=true;
  if(is("transport-no-diagnostic")){retained_bootstrap=true;retained_diagnostic=false;}
  if(is("transport-no-hold")){retained_bootstrap=true;retained_probe_hold=false;}
- if(is("normal"))retained_probe_hold=false;
+ bool normal=!strncmp(tc,"normal",6);
+ struct mhi_pci_dev_info info=mhi_embedded_sdx55_info;
+ static struct mhi_controller_config vf_config;
+ static int custom_sahara, custom_fw, custom_edl;
+ if(normal){
+  retained_probe_hold=false;
+  if(!is("normal")){
+   info.name="generic";info.fw=&custom_fw;info.edl=&custom_edl;
+   info.embedded_sbl=true;info.reset_on_remove=true;info.mru_default=2112;
+   info.dma_data_width=36;info.config=&config;id.driver_data=(uintptr_t)&info;
+   if(is("normal-vf")){ep.is_virtfn=true;info.vf_config=&vf_config;info.vf_dma_data_width=40;}
+   if(is("normal-vf-fallback"))ep.is_virtfn=true;
+   if(is("normal-sideband"))info.sideband_wake=true;
+   if(is("normal-edl"))info.edl_trigger=true;
+   if(is("normal-no-poll"))info.poll_events=false;
+   if(is("normal-sahara"))info.sahara_fw=&custom_sahara;
+   if(is("normal-qdu100"))id.driver_data=(uintptr_t)&mhi_qcom_qdu100_info;
+   if(is("normal-qdu100-name"))info.name="qcom-qdu100";
+  }
+ }
  if(is("disabled"))retained_diagnostic=false;
  if(is("consumed"))retained_diagnostic_consumed=true;
  if(is("generic"))id.driver_data=(uintptr_t)&mhi_qcom_qdu100_info;
@@ -216,8 +238,31 @@ int main(int argc,char **argv){
  if(expected_stage){char expected[160];snprintf(expected,sizeof(expected),"[retained-cold-probe] stage=%s result=%d\n",expected_stage,ret);assert(probe_logs==1);assert(!strcmp(probe_log,expected));}
  if(is("cold")||is("normal")||is("cold-remove")||is("cold-consumed-remove"))assert(!probe_logs);
  assert(probe_logs<=1);
- bool removing=is("cold-remove")||is("cold-consumed-remove");bool ok=is("cold")||is("transport")||is("normal")||removing;assert((ret==0)==ok);assert(!locks);
- if(is("normal")){assert(prepares==1&&starts==1&&master_writes==1&&timers==1&&polls==1);return 0;}
+ bool removing=is("cold-remove")||is("cold-consumed-remove");bool ok=is("cold")||is("transport")||normal||removing;assert((ret==0)==ok);assert(!locks);
+ if(normal){
+  struct mhi_controller *c=&wrapper.mhi_cntrl;
+  const struct mhi_pci_dev_info *chosen=(void *)id.driver_data;
+  assert(prepares==1&&starts==1&&master_writes==1&&timers==(unsigned)!ep.is_virtfn&&polls==1);
+  assert(raw_inits==1&&work_inits==1&&timer_inits==(unsigned)!ep.is_virtfn);
+  assert(delayed_inits==(unsigned)chosen->poll_events&&wrapper.info==chosen);
+  assert(c->cntrl_dev==&ep.dev&&c->iova_start==0&&observed_dma_mask==c->iova_stop);
+  unsigned width=(ep.is_virtfn&&chosen->vf_dma_data_width)?chosen->vf_dma_data_width:chosen->dma_data_width;
+  assert(observed_dma_mask==DMA_BIT_MASK(width));
+  assert(c->fw_image==chosen->fw&&c->edl_image==chosen->edl&&c->embedded_sbl==chosen->embedded_sbl);
+  assert(c->resume_wake_vote==(chosen==&mhi_embedded_sdx55_info)&&c->sfr_support==c->resume_wake_vote);
+  assert(c->read_reg==mhi_pci_read_reg&&c->write_reg==mhi_pci_write_reg&&c->status_cb==mhi_pci_status_cb);
+  assert(c->runtime_get==mhi_pci_runtime_get&&c->runtime_put==mhi_pci_runtime_put);
+  assert(c->mru==chosen->mru_default&&c->name==chosen->name);
+  assert(wrapper.reset_on_remove==(!ep.is_virtfn&&chosen->reset_on_remove));
+  assert(c->edl_trigger==(chosen->edl_trigger?(void *)mhi_pci_generic_edl_trigger:NULL));
+  assert(c->wake_get==(chosen->sideband_wake?(void *)mhi_pci_wake_get_nop:NULL));
+  assert(c->wake_put==(chosen->sideband_wake?(void *)mhi_pci_wake_put_nop:NULL));
+  assert(c->wake_toggle==(chosen->sideband_wake?(void *)mhi_pci_wake_toggle_nop:NULL));
+  void *sahara=chosen->sahara_fw;
+  if(!sahara&&(chosen==&mhi_qcom_qdu100_info||!strcmp(chosen->name,"qcom-qdu100")))sahara=&qdu100_sahara_fw;
+  assert(c->sahara_fw==sahara);
+  printf("PASS: normal constructor %s\n",tc);return 0;
+ }
  assert(!prepares&&!starts&&!master_writes&&!timers&&!polls&&!wrapper.status);
  if(ok){assert(wrapper.probe_held&&wrapper.retained_owned&&wrapper.mhi_cntrl.diagnostic_probe_hold);assert(module_refs==1&&irq_depth==4);assert(wrapper.cold_pm_held==3);for(unsigned i=0;i<3;i++){struct device *d=i==0?&host:i==1?&root.dev:&ep.dev;assert(d->refs==1&&d->power.usage==1);}}
  else{assert(!module_refs&&!irq_depth&&!wrapper.cold_pm_held);assert(!host.refs&&!root.dev.refs&&!ep.dev.refs);assert(!host.power.usage&&!root.dev.power.usage&&!ep.dev.power.usage);if(registrations&&!is("registration"))assert(unregistrations==1);}

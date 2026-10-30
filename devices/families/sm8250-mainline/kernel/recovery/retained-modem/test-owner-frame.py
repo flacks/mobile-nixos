@@ -70,6 +70,7 @@ def main():
               for state in ['inactive', 'no-usage', 'depth-full'] for dev in ['host', 'root', 'endpoint']]
     cases += ['depth-full-' + dev for dev in ['host', 'root', 'endpoint']]
     cases += ['adopt-owned-full']
+    cases += ['pre-runtime-' + state for state in ['retain', 'forced-retain', 'release', 'duplicate']]
     if args.case:
         cases = [args.case]
     for case in cases:

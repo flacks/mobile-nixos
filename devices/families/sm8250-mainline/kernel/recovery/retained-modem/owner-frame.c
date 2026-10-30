@@ -42,7 +42,7 @@ struct mhi_controller { struct device *cntrl_dev; struct mhi_device *mhi_dev;
 struct mhi_pci_device {
 	struct mhi_controller mhi_cntrl;
 	void *info, *pci_state;
-	bool retained_owned;
+	bool retained_owned, recovery_private;
 	u64 recovery_handoff_generation;
 	struct device *recovery_pm_devs[3];
 	struct iommu_domain *recovery_pm_domain;
@@ -75,7 +75,7 @@ static struct pci_dev endpoint = { .dev = { .id = 2, .refs = 1, .registered = tr
 static struct pci_host_bridge bridge = { .dev.parent = &host };
 static struct iommu_domain domain = { IOMMU_DOMAIN_DMA }, foreign = { IOMMU_DOMAIN_DMA };
 static struct mhi_recovery_runtime runtime;
-static bool locks[6];
+static bool locks[6], probe_mode;
 static void *spin_owner;
 static unsigned pm_gets, pm_puts, disables, enables, dev_gets, dev_puts, domain_reads;
 static const char *mode;
@@ -107,7 +107,7 @@ static void pci_unlock_rescan_remove(void)
 static bool pci_dev_trylock(struct pci_dev *dev)
 { unsigned i = dev == &root ? 4 : 5; REQUIRE(locks[i - 1]); if (is(i == 4 ? "lock-root" : "lock-endpoint")) return false; return locks[i] = true; }
 static void pci_dev_unlock(struct pci_dev *dev)
-{ unsigned i = dev == &root ? 4 : 5; REQUIRE(locks[i] && (i == 5 || !locks[5])); locks[i] = false; }
+{ unsigned i = dev == &root ? 4 : 5; REQUIRE(locks[i] && (i == 5 || !locks[5] || probe_mode)); locks[i] = false; }
 static bool of_machine_is_compatible(const char *name)
 { REQUIRE(!strcmp(name, "oneplus,instantnoodle")); return board; }
 static struct pci_dev *to_pci_dev(struct device *d)
@@ -212,7 +212,31 @@ int main(int argc, char **argv)
 	bool retention = is("retain") || is("duplicate-retain") || is("forced-retain") || !strncmp(mode, "adopt-", 6) || is("partial-retained-record");
 	if (retention) injecting = false;
 	ret = mhi_pci_recovery_frame_get(&p, expected, &frame);
-	if (!strcmp(mode, "success") || !strcmp(mode, "duplicate-release") || is("launched-release")) {
+	if (!strncmp(mode, "pre-runtime-", 12)) {
+		REQUIRE(!ret && pm_gets == 3 && disables == 3 && dev_gets == 3);
+		p.mhi_cntrl.recovery = NULL;
+		p.recovery_private = true;
+		p.retained_owned = !is("pre-runtime-release");
+		mhi_pci_recovery_frame_put(&frame, is("pre-runtime-retain"));
+		if (is("pre-runtime-release")) baseline();
+		else {
+			REQUIRE(p.recovery_pm_held == 3 && p.recovery_pm_disabled == 3);
+			REQUIRE(p.recovery_pm_context == 0 && p.recovery_pm_domain == &domain);
+			REQUIRE(!pm_puts && !enables && !dev_puts);
+			for (unsigned i = 0; i < 6; i++) REQUIRE(!locks[i]);
+			if (is("pre-runtime-duplicate")) {
+				mhi_pci_recovery_frame_put(&frame, false);
+				REQUIRE(p.recovery_pm_held == 3 && !pm_puts);
+			}
+			/* Fixture-only cleanup restores the artificial state used to
+			 * obtain the frame. Production cannot promote context-zero votes.
+			 */
+			p.mhi_cntrl.recovery = &runtime; p.recovery_pm_context = 1;
+			p.retained_owned = false;
+			REQUIRE(!mhi_pci_recovery_frame_get(&p, 1, &frame));
+			mhi_pci_recovery_frame_put(&frame, false); baseline();
+		}
+	} else if (!strcmp(mode, "success") || !strcmp(mode, "duplicate-release") || is("launched-release")) {
 		REQUIRE(!ret && pm_gets == 3 && disables == 3 && dev_gets == 3);
 		if (is("launched-release")) mhi_pci_recovery_frame_launch(&frame);
 		mhi_pci_recovery_frame_put(&frame, false); baseline();

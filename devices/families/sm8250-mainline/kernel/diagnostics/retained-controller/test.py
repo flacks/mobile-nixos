@@ -74,12 +74,13 @@ def main():
         if args.cold_core_only:
             return
         mhi = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()
-        probe_names = ["mhi_pci_probe_hold_put", "mhi_pci_probe_hold", "mhi_pci_probe", "mhi_pci_remove"]
+        probe_names = ["mhi_pci_controller_init", "mhi_pci_probe_hold_put", "mhi_pci_probe_hold", "mhi_pci_probe", "mhi_pci_remove"]
         probe = function(mhi, "mhi_pci_claim") + "\n\n" + function(mhi, "mhi_pci_get_irqs") + "\n\n"
-        probe += "\n\n".join(function(mhi, n) for n in probe_names if re.search(r"(?m)^static .*\b" + n + r"\(", mhi))
+        probe += "\n\n".join(function(mhi, n) for n in probe_names if re.search(r"(?m)^static [^;{}]*?\b" + n + r"\(", mhi))
         c.write_text(Path(__file__).with_name("cold-probe.c").read_text().replace("/* PROBE CODE */", probe))
         subprocess.run(command, check=True)
         cases = ["transport", "transport-no-bootstrap", "transport-no-diagnostic", "transport-no-hold", "cold", "cold-remove", "cold-consumed-remove", "normal", "disabled", "consumed", "generic", "board", "subsystem", "vf", "wrong-rc", "wrong-host", "removed", "extra-endpoint", "domain-null", "domain-type", "domain-change", "serial", "sleep", "host-lock", "rescan", "root-lock", "inactive-host", "inactive-root", "transition-endpoint", "pm-error", "wrapper", "enable", "map", "mask", "vectors", "irq-array", "save", "store", "registration", "not-offline", "master", "all-ones", "command-read", "late-master", "claim-master", "claim-all-ones", "claim-command-read", "late-all-ones", "late-command-read"]
+        cases += ["normal-" + variant for variant in ["vf", "vf-fallback", "sideband", "edl", "no-poll", "sahara", "qdu100", "qdu100-name"]]
         for case in cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print(f"PASS: {len(cases)} cold probe/normal/failure cases")

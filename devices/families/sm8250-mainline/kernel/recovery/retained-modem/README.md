@@ -374,3 +374,33 @@ MMIO, keeper and protocol leaves; concurrent SRCU/IRQ backing closure and the
 actual fresh-PBL producer remain covered by their separate suites. This is not
 physical startup qualification. No production probe selector or userspace control
 is exposed yet; private construction/rollback and qualified shutdown remain.
+
+
+Private construction checkpoint (still unselected by normal PCI probing):
+`mhi_pci_controller_init` shares the original generic/VF/Sahara setup, while
+`mhi_pci_recovery_probe` uses a zeroed non-devm wrapper with embedded runtime.
+It borrows the PCI probe endpoint lock and try-acquires the serialized original
+parent/domain/PM frame. Reservation precedes manual BAR/vector allocation;
+runtime and keeper precede core registration from the private event clone.
+Successful publication parks generation-one PM refs without preparing coherent
+contexts, granting MASTER, resetting hardware or starting firmware under probe.
+A later typed control must perform the first start after the borrowed lock ends.
+The notification callback is a required typed constructor argument.
+
+Empty rollback joins CPU access, aborts the exact unpublished keeper, removes
+only completed core metadata, releases manual resources and the reservation,
+then disposes the initialized SRCU domains and private object. Ambiguous cleanup
+retains the original bound owner and refs. A pre-runtime quarantine parks
+context-zero PM refs without dereferencing a missing runtime or inventing a
+recoverable generation; it cannot be promoted into a generation-one owner.
+Published/quarantined metadata remains pinned for the boot.
+
+Verification adds 47 actual bootstrap-frame cases, 34 composed constructor cases
+and four pre-runtime frame cases. The constructor suite executes real resource,
+runtime-init, policy, reservation/pin/publication/rollback and PM-frame bodies;
+PCI/provider/core registration and allocator operations are typed peers. The
+actual core/IRQ close chain and concurrent invalidation run in separate suites.
+The eight extra legacy constructor cases preserve VF configuration/DMA width,
+Sahara fallback, sideband/EDL callbacks and normal work/timer setup. None of this
+is physical startup/recovery acceptance. Qualified shutdown/control, generation
+startup failure recovery, Mission-bound PM lifetime and actual selection remain.
