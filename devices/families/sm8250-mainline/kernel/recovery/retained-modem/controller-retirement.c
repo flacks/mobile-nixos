@@ -12,7 +12,7 @@ struct mhi_pci_device {
 	u64 recovery_handoff_generation;
 };
 static unsigned owner_checks, old_joins, handoffs;
-static int qcom_pcie_recovery_check(struct pci_dev *pci, struct iommu_domain *d, u64 generation)
+int qcom_pcie_recovery_check(struct pci_dev *pci, struct iommu_domain *d, u64 generation)
 {
 	REQUIRE(pci == to_pci_dev(&endpoint) && d == &domain && generation == 2);
 	REQUIRE(active->recovery->blocked && !active->recovery->irqs_enabled);
@@ -36,10 +36,10 @@ int mhi_recovery_drain_old_users(struct mhi_controller *c, u64 generation)
 	if (!strcmp(mode, "owner-context-release-refused")) r->bhi.generation = 0;
 	return 0;
 }
-static int qcom_pcie_recovery_handoff(struct pci_dev *pci, struct iommu_domain *d, u64 generation)
+int qcom_pcie_recovery_handoff(struct pci_dev *pci, u64 generation)
 {
 	struct mhi_recovery_runtime *r = active->recovery;
-	REQUIRE(pci == to_pci_dev(&endpoint) && d == &domain && generation == 2);
+	REQUIRE(pci == to_pci_dev(&endpoint) && r->epoch.domain == &domain && generation == 2);
 	REQUIRE(owner_checks == 2 && old_joins == 1 && r->epoch.old_retired);
 	REQUIRE(r->retired_generation == 1 && !r->bhi.image && !r->bhi.bytes);
 	REQUIRE(!active->mhi_ctxt && context_frees == 1 && frees == 1);

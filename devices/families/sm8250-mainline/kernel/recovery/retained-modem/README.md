@@ -68,6 +68,8 @@ checks with deterministic join peers; it does not qualify physical sleep/reset.
 test-controller-retirement.py composes the real post-fence stage, BHI release
 and context destructor with explicit QCOM/worker peers. Failed physical checks
 or joins retain old owners; failed handback cannot publish a successful receipt.
+The controller fixture compiles its peers and consumer against the actual QCOM
+header declarations, so a peer cannot hide a mismatched production signature.
 
 serialize.py proves byte-exact GNU-fuzz0 reconstruction from the accepted base.
 test-mutations.py executes unsafe source changes and requires behavioral failure,

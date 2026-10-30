@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import subprocess
@@ -26,6 +27,11 @@ def main():
                      'mhi_pci_recovery_retire')
     template = template.replace(extract(template, 'main'), '')
     fixture = (directory / 'controller-retirement.c').read_text()
+    # Compile peers and the consumer against the production declarations.
+    # A convenient but inaccurate peer signature must never hide an API error.
+    header = (args.source / 'include/linux/pci-qcom-retained.h').read_text()
+    header = re.sub(r'^#include [^\n]+\n', '', header, flags=re.M)
+    template += '\n#define IS_REACHABLE(option) 1\n' + header + '\n'
     template += fixture.replace('/* ACTUAL_CONTROLLER_RETIRE */', actual)
     generated = args.workdir / 'controller-retirement.c'
     generated.write_text(template)

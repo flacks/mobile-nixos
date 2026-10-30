@@ -1139,7 +1139,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +	/* Ownership return is after actual destructors and their receipt. The
 +	 * existing QCOM handback checks identity/config and cannot enable DMA.
 +	 */
-+	ret = qcom_pcie_recovery_handoff(endpoint, proof.domain, proof.generation);
++	ret = qcom_pcie_recovery_handoff(endpoint, proof.generation);
 +	if (ret)
 +		goto unavailable;
 +	spin_lock_irqsave(&r->lock, flags);
