@@ -17,8 +17,12 @@ def main():
     function = runpy.run_path(str(Path(__file__).with_name('test-channels.py')))['function']
     source = (args.source / 'drivers/bus/mhi/host/recovery-irq.c').read_text()
     functions = '\n\n'.join(function(source, name) for name in [
-        'mhi_recovery_irq_enable', 'mhi_recovery_irq_quiesce'])
+        'mhi_recovery_irq_enable', 'mhi_recovery_irq_quiesce_locked', 'mhi_recovery_irq_quiesce'])
+    runtime = (args.source / 'drivers/bus/mhi/host/recovery-runtime.c').read_text()
+    functions = '\n\n'.join(function(runtime, name) for name in
+        ['mhi_recovery_operation_get', 'mhi_recovery_operation_put']) + '\n\n' + functions
     fixture = Path(__file__).with_name('irq-lifecycle.c').read_text()
+    fixture = runpy.run_path(str(Path(__file__).with_name('test-irq-support.py')))['irq_fixture'](fixture, args.source)
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated = args.workdir / 'irqs.c'
     generated.write_text(fixture.replace('/* ACTUAL_FUNCTIONS */', functions))

@@ -158,6 +158,29 @@ int main(int argc,char **argv)
         if(is("close-in-mmio"))refused=false; /* Already-admitted access still owns its lease. */
         REQUIRE(reads==(unsigned)(!write&&!refused) && writes==(unsigned)(write&&!refused));
         if(!write)REQUIRE(ret==(refused?-ESHUTDOWN:0) && value==(refused?U32_MAX:42));
+    }else if(is("empty-destroy") || !strncmp(mode,"orphan-",7)){
+        active->bhi=active->bhie=registers+0x40;
+        struct mhi_sfr *orphan_sfr=NULL;
+        if(is("orphan-sfr-destroy")){
+            orphan_sfr=calloc(1,sizeof(*orphan_sfr));REQUIRE(orphan_sfr);
+            orphan_sfr->buf=calloc(1,MHI_SFR_LEN);REQUIRE(orphan_sfr->buf);
+            orphan_sfr->dma=(dma_addr_t)orphan_sfr->buf;active->sfr=orphan_sfr;
+        }
+        if(is("orphan-fbc-destroy"))active->fbc_image=(struct image_info *)&endpoint;
+        if(is("orphan-rddm-destroy"))active->rddm_image=(struct image_info *)&endpoint;
+        if(is("orphan-bhi-destroy"))runtime.bhi.image=(struct image_info *)&endpoint;
+        if(is("orphan-inflight-destroy"))runtime.bhi.inflight=true;
+        int ret=__mhi_unprepare_after_power_down(active);
+        REQUIRE(!context_frees && !dma_frees);
+        if(is("empty-destroy"))REQUIRE(!ret && !active->bhi && !active->bhie);
+        else{
+            REQUIRE(ret==-EUCLEAN && active->bhi==registers+0x40 && active->bhie==registers+0x40);
+            if(orphan_sfr){REQUIRE(active->sfr==orphan_sfr);free(orphan_sfr->buf);free(orphan_sfr);}
+            if(is("orphan-fbc-destroy"))REQUIRE(active->fbc_image==(struct image_info *)&endpoint);
+            if(is("orphan-rddm-destroy"))REQUIRE(active->rddm_image==(struct image_info *)&endpoint);
+            if(is("orphan-bhi-destroy"))REQUIRE(runtime.bhi.image==(struct image_info *)&endpoint);
+            if(is("orphan-inflight-destroy"))REQUIRE(runtime.bhi.inflight);
+        }
     }else{
         if(is("detached-prepare"))runtime.detached=true;
         if(is("blocked-prepare"))runtime.blocked=true;

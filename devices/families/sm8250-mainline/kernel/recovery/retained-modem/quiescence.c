@@ -32,13 +32,7 @@ static int spin_depth;
 #define raw_spin_unlock_irqrestore(p,f) spin_unlock_irqrestore(p,f)
 #define write_lock_irq(p) do { (void)(p); spin_depth++; } while (0)
 #define write_unlock_irq(p) do { (void)(p); spin_depth--; } while (0)
-struct mhi_recovery_runtime {
-	struct mhi_recovery_epoch epoch;
-	struct mutex irq_lock;
-	u64 context_generation;
-	bool blocked, irqs_enabled;
-	int lock;
-};
+/* ACTUAL_IRQ_RUNTIME */
 struct mhi_event { bool offload_ev; unsigned int irq; int task; };
 struct mhi_chan { bool configured; int lock, ccs, completion; };
 struct mhi_controller {
@@ -68,8 +62,8 @@ static struct iommu_domain *iommu_get_domain_for_dev(struct device *d)
 	REQUIRE(d == &endpoint);
 	return active_domain;
 }
-static bool mhi_recovery_blocked(struct mhi_controller *c) { return c->recovery->blocked; }
-static void mhi_recovery_block(struct mhi_controller *c) { c->recovery->blocked = true; }
+bool mhi_recovery_blocked(struct mhi_controller *c) { return c->recovery->blocked; }
+void mhi_recovery_block(struct mhi_controller *c) { c->recovery->blocked = true; }
 static void clear_bit(unsigned int bit, unsigned long *status) { *status &= ~(1UL << bit); }
 static void timer_delete_sync(int *timer)
 {
@@ -98,7 +92,7 @@ static void tasklet_kill(int *task) { (void)task; REQUIRE(!spin_depth); kills++;
 
 int main(int argc, char **argv)
 {
-	struct mhi_recovery_runtime r = { .context_generation = 1, .irqs_enabled = true };
+	struct mhi_recovery_runtime r = { .context_generation = 1, .irqs_registered = true, .irqs_enabled = true };
 	struct mhi_event events[3] = { { .irq = 1 }, { .irq = 2 }, { .irq = 3 } };
 	struct mhi_chan channels[2] = { { .configured = true }, {0} };
 	int irqs[4] = {0, 1, 2, 3};

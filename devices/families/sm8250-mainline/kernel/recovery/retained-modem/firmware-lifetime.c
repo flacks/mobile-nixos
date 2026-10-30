@@ -63,6 +63,7 @@ struct mhi_buf { void *buf; const char *name; dma_addr_t dma_addr; size_t len; }
 struct image_info { void *bhi_vec; u32 entries; struct mhi_buf mhi_buf[]; };
 struct mhi_device { struct device dev; };
 struct mhi_controller;
+struct mhi_sfr;
 /* ACTUAL_POLICY_HEADER */
 /* ACTUAL_RUNTIME_HEADER */
 /* ACTUAL_POLICY */
@@ -80,6 +81,7 @@ struct mhi_controller {
 	const u8 *fw_data;
 	const char *fw_image, *edl_image;
 	struct image_info *fbc_image, *rddm_image;
+	struct mhi_sfr *sfr;
 };
 struct firmware { const u8 *data; size_t size; };
 static struct device endpoint;

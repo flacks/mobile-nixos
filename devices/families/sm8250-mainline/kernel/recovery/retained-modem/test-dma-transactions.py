@@ -45,7 +45,8 @@ def main():
         ['mhi_recovery_operation_get', 'mhi_recovery_operation_put', 'mhi_recovery_blocked']))
     source = (root / 'init.c').read_text()
     fixture = fixture.replace('/* ACTUAL_PREPARE */', extract(source, 'mhi_prepare_for_power_up'))
-    fixture = fixture.replace('/* ACTUAL_DESTROY */', extract(source, '__mhi_unprepare_after_power_down'))
+    fixture = fixture.replace('/* ACTUAL_DESTROY */', '\n'.join(extract(source, name) for name in
+        ['mhi_recovery_orphaned_contexts', '__mhi_unprepare_after_power_down']))
     source = (root / 'pci_generic.c').read_text()
     fixture = fixture.replace('/* ACTUAL_MMIO */', '\n'.join(extract(source, name) for name in
         ['mhi_pci_read_reg', 'mhi_pci_write_reg']))
@@ -65,7 +66,9 @@ def main():
              'unsupported-rddm', 'unsupported-seg', 'destroy', 'detached-destroy',
              'read', 'write', 'legacy-read', 'legacy-write', 'blocked-read',
              'blocked-write', 'detached-read', 'detached-write', 'owned-read',
-             'owned-write', 'close-in-mmio']
+             'owned-write', 'close-in-mmio', 'empty-destroy', 'orphan-sfr-destroy',
+             'orphan-fbc-destroy', 'orphan-rddm-destroy', 'orphan-bhi-destroy',
+             'orphan-inflight-destroy']
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=1',
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     for case in cases:

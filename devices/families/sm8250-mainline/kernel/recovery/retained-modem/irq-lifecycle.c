@@ -9,7 +9,7 @@
 struct mutex { int depth; };
 static void mutex_lock(struct mutex *m) { REQUIRE(m->depth++ == 0); }
 static void mutex_unlock(struct mutex *m) { REQUIRE(--m->depth == 0); }
-struct mhi_recovery_runtime { struct mutex irq_lock; bool irqs_enabled, blocked; };
+/* ACTUAL_IRQ_RUNTIME */
 struct mhi_event { bool offload_ev; unsigned int irq; int task; };
 struct mhi_controller {
 	struct mhi_recovery_runtime *recovery;
@@ -18,7 +18,7 @@ struct mhi_controller {
 	int *irq;
 };
 static int depths[4], enabled, disabled, killed;
-static bool mhi_recovery_blocked(struct mhi_controller *c) { return c->recovery->blocked; }
+bool mhi_recovery_blocked(struct mhi_controller *c) { return c->recovery->blocked; }
 static void enable_irq(int irq) { REQUIRE(depths[irq] > 0); depths[irq]--; enabled++; }
 static void disable_irq(int irq) { depths[irq]++; disabled++; }
 static void tasklet_kill(int *task) { (void)task; REQUIRE(depths[0] > 0); killed++; }
@@ -27,7 +27,7 @@ static void tasklet_kill(int *task) { (void)task; REQUIRE(depths[0] > 0); killed
 
 int main(int argc, char **argv)
 {
-	struct mhi_recovery_runtime r = {0};
+	struct mhi_recovery_runtime r = { .irqs_registered = true };
 	struct mhi_event ev[3] = { { .irq = 1 }, { .irq = 2 }, { .irq = 3 } };
 	int irqs[4] = {0, 1, 2, 3};
 	struct mhi_controller c = { .recovery = &r, .mhi_event = ev,

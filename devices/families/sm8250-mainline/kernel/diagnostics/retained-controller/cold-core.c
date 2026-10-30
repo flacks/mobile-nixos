@@ -13,6 +13,7 @@ typedef uint64_t u64;
 typedef uint64_t dma_addr_t;
 typedef int irqreturn_t;
 #define READ_ONCE(x) (x)
+#define WRITE_ONCE(x,v) ((x)=(v))
 #define IRQ_HANDLED 1
 #define IRQ_WAKE_THREAD 2
 #define IRQF_SHARED 1
@@ -45,6 +46,7 @@ enum {MHI_CB_PENDING_DATA,MHI_CB_EE_RDDM,MHI_CB_FATAL_ERROR};
 enum child_kind {WAKEUP_CHILD=1,TRANSPORT_CHILD=2,FOREIGN_CHILD=4};
 struct device {int dummy;int kobj;bool registered,wake;unsigned children;const void *bus,*class;};
 struct mhi_controller;
+struct mhi_recovery_runtime;
 struct mhi_device {struct device dev;struct mhi_controller *mhi_cntrl;int dev_type,dev_wake;const char *name;};
 struct mhi_ring {void *rp;};
 struct mhi_event_ctxt {dma_addr_t rp;};
@@ -54,7 +56,7 @@ struct list_head {int dummy;};
 struct mhi_controller;
 struct mhi_event {struct mhi_controller *mhi_cntrl;struct mhi_ring ring;unsigned er_index,irq,intmod;int data_type,lock;bool cl_manage,offload_ev;struct mhi_chan *mhi_chan;int task;};
 struct mhi_controller {
- void *recovery; /* Legacy/cold cases must keep operational recovery disabled. */
+ struct mhi_recovery_runtime *recovery; /* Legacy/cold cases keep this disabled. */
  bool diagnostic_probe_hold,embedded_sbl,mission_mode_done,fbc_download,bounce_buf;
  struct mhi_device *mhi_dev; struct mhi_event *mhi_event;struct device *cntrl_dev;
  struct {struct mhi_event_ctxt *er_ctxt;} *mhi_ctxt;
@@ -67,6 +69,11 @@ struct mhi_controller {
  void (*wake_toggle)(struct mhi_controller*);
  void (*status_cb)(struct mhi_controller*,int);void *runtime_get,*runtime_put,*read_reg,*write_reg;
 };
+typedef int spinlock_t;
+typedef int wait_queue_head_t;
+struct srcu_struct { int unused; };
+struct mutex { int held; };
+struct iommu_domain;
 /* PRODUCTION OPERATION API */
 /* These compatibility cases never publish an operational runtime. */
 int mhi_recovery_operation_get(struct mhi_controller *c)
@@ -106,8 +113,11 @@ static enum mhi_pm_state mhi_tryset_pm_state(struct mhi_controller *c,int state)
 static bool mhi_is_active(struct mhi_controller *c){return false;}
 static void mhi_uevent_notify(struct mhi_controller *c,int ee){notifications++;}
 static void mhi_pm_sys_err_handler(struct mhi_controller *c){scheduled++;}
-static void mutex_lock(int *p){assert(!*p);*p=1;}
-static void mutex_unlock(int *p){assert(*p);*p=0;}
+static void cold_mutex_lock(int *p){assert(!*p);*p=1;}
+static void cold_mutex_unlock(int *p){assert(*p);*p=0;}
+static void cold_runtime_lock(struct mutex *p){(void)p;assert(!"legacy/cold code must not lock an operational owner");}
+#define mutex_lock(p) _Generic((p), int *: cold_mutex_lock, struct mutex *: cold_runtime_lock)(p)
+#define mutex_unlock(p) _Generic((p), int *: cold_mutex_unlock, struct mutex *: cold_runtime_lock)(p)
 static int mhi_init_dev_ctxt(struct mhi_controller *c){allocations++;return -ENOMEM;}
 static void mhi_deinit_dev_ctxt(struct mhi_controller *c){}
 static void mhi_sfr_prepare(struct mhi_controller *c){}
@@ -218,15 +228,25 @@ static void sysfs_remove_file(void *k,struct attribute *attr){edl_removes++;}
 static void mhi_create_debugfs(struct mhi_controller *c){debugfs_creates++;c->debugfs_dentry=(void*)1;}
 static void mhi_destroy_debugfs(struct mhi_controller *c){c->debugfs_dentry=NULL;}
 /* ATTRIBUTE CODE */
-static int mhi_recovery_irq_enable(struct mhi_controller *c)
+int mhi_recovery_irq_enable(struct mhi_controller *c)
 {
  (void)c;
  assert(!"legacy/cold source must not enter the operational IRQ owner");
  return -EOPNOTSUPP;
 }
-static bool mhi_recovery_blocked(struct mhi_controller *c)
+int mhi_recovery_irq_detach(struct mhi_controller *c)
 {
+ (void)c;
+ assert(!"legacy/cold source must not detach an operational IRQ owner");
+ return -EOPNOTSUPP;
+}
+bool mhi_recovery_blocked(struct mhi_controller *c)
+{
+#ifdef COLD_HAS_RECOVERY_RUNTIME
+ if(c->recovery)return c->recovery->blocked || c->recovery->detached;
+#else
  assert(!c->recovery);
+#endif
  return false;
 }
 
@@ -284,6 +304,19 @@ int main(int argc,char **argv){
   dev.mhi_cntrl=&c;struct kobject k={.dev=&dev.dev};bool held=!strcmp(argv[1],"visibility");c.diagnostic_probe_hold=held;
   for(int i=0;mhi_dev_attrs[i];i++){umode_t mode=mhi_dev_group.is_visible?mhi_dev_group.is_visible(&k,mhi_dev_attrs[i],i):mhi_dev_attrs[i]->mode;assert(mode==(held?0:mhi_dev_attrs[i]->mode));}return 0;
  }
+#ifdef COLD_HAS_RECOVERY_RUNTIME
+ else if(!strncmp(argv[1],"unregistered-",13)||!strncmp(argv[1],"blocked-irq-",12)){
+  struct mhi_recovery_runtime runtime={0};c.recovery=&runtime;c.diagnostic_probe_hold=false;
+  bool blocked=!strncmp(argv[1],"blocked-irq-",12);
+  runtime.irqs_registered=blocked;runtime.blocked=blocked;
+  const char *kind=argv[1]+(blocked?12:13);
+  if(!strcmp(kind,"primary"))assert(mhi_intvec_handler(1,&c)==IRQ_HANDLED);
+  else if(!strcmp(kind,"threaded"))assert(mhi_intvec_threaded_handler(1,&c)==IRQ_HANDLED);
+  else{assert(!strcmp(kind,"event"));assert(mhi_irq_handler(1,&ev)==IRQ_HANDLED);}
+  assert(!waiter_wakes&&!mmio&&!scheduled&&!allocations&&!irq_enables&&!notifications);
+  return 0;
+ }
+#endif
  else if(!strcmp(argv[1],"primary"))assert(mhi_intvec_handler(1,&c)==IRQ_HANDLED);
  else if(!strcmp(argv[1],"threaded"))assert(mhi_intvec_threaded_handler(1,&c)==IRQ_HANDLED);
  else if(!strcmp(argv[1],"event"))assert(mhi_irq_handler(1,&ev)==IRQ_HANDLED);

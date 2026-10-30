@@ -23,7 +23,7 @@ def main():
     function = runpy.run_path(str(directory / 'test-channels.py'))['function']
     functions = []
     for file, names in [('recovery-runtime.c', ['mhi_recovery_operation_get', 'mhi_recovery_operation_put', 'mhi_recovery_mark_retired']),
-                        ('init.c', ['__mhi_unprepare_after_power_down',
+                        ('init.c', ['mhi_recovery_orphaned_contexts', '__mhi_unprepare_after_power_down',
                                     'mhi_unprepare_after_power_down',
                                     'mhi_recovery_retire_contexts'])]:
         source = (args.source / 'drivers/bus/mhi/host' / file).read_text()
@@ -47,7 +47,9 @@ def main():
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
     cases = ['legacy', 'public-owner-only', 'before-fence', 'buffer-fence-only',
              'irqs-active', 'unjoined-readers', 'wrong-domain', 'stale-generation',
-              'qualified', 'duplicate', 'bhi-refuses', 'unjoined-worker', 'detached', 'late-detach']
+              'qualified', 'duplicate', 'bhi-refuses', 'unjoined-worker', 'detached', 'late-detach',
+              'empty-qualified', 'empty-duplicate', 'empty-before-fence',
+              'orphan-sfr', 'orphan-fbc', 'orphan-rddm', 'orphan-bhi', 'orphan-inflight']
     for case in cases:
         subprocess.run([str(binary), case], env=env, check=True, timeout=10)
     print(f'PASS: {len(cases)} actual-C shared-context retirement cases')

@@ -45,7 +45,7 @@ struct mhi_cmd { struct mhi_ring ring; };
 struct mhi_cmd_ctxt { uint64_t rp,wp,rbase; };
 struct mhi_event_ctxt { uint64_t rp,wp,rbase; };
 struct mhi_ctxt { struct mhi_cmd_ctxt*cmd_ctxt; struct mhi_event_ctxt*er_ctxt; };
-struct mhi_recovery_runtime { struct mutex irq_lock; bool irqs_enabled,blocked; };
+/* ACTUAL_IRQ_RUNTIME */
 enum mhi_pm_state { MHI_PM_DISABLE,MHI_PM_M0,MHI_PM_SHUTDOWN_PROCESS,MHI_PM_LD_ERR_FATAL_DETECT };
 enum dev_st_transition { DEV_ST_TRANSITION_DISABLE_DESTROY_DEVICE,DEV_ST_TRANSITION_DISABLE };
 struct mhi_controller { struct mhi_recovery_runtime*recovery; struct mhi_device*mhi_dev;
@@ -56,12 +56,11 @@ struct mhi_controller { struct mhi_recovery_runtime*recovery; struct mhi_device*
 static int depths[4],enabled,disabled,killed;
 static int requested,retirement_waits,legacy_destroy;
 static u64 generation=1;
-static void mhi_recovery_request(struct mhi_controller*c) { c->recovery->blocked=true; requested++; }
-static u64 mhi_recovery_context_generation(struct mhi_controller*c) { (void)c; return generation; }
-static int mhi_recovery_request_generation(struct mhi_controller*c,u64 expected)
+void mhi_recovery_request(struct mhi_controller*c) { c->recovery->blocked=true; requested++; }
+u64 mhi_recovery_context_generation(struct mhi_controller*c) { (void)c; return generation; }
+int mhi_recovery_request_generation(struct mhi_controller*c,u64 expected)
 {REQUIRE(expected==generation);mhi_recovery_request(c);return 0;}
-static void mhi_recovery_wait_for_retirement(struct mhi_controller*,u64);
-static bool mhi_recovery_blocked(struct mhi_controller*c) { return c->recovery->blocked; }
+bool mhi_recovery_blocked(struct mhi_controller*c) { return c->recovery->blocked; }
 static void enable_irq(int irq) { REQUIRE(depths[irq]>0); depths[irq]--; enabled++; }
 static void disable_irq(int irq) { depths[irq]++; disabled++; }
 static void tasklet_kill(int*t) { (void)t; killed++; }
@@ -83,7 +82,7 @@ static int mhi_async_power_up(struct mhi_controller*);
 /* This synthetic independent owner stands in for the separately tested physical
  * fence/retirement chain; the shutdown and IRQ callers above are unmodified C.
  */
-static void mhi_recovery_wait_for_retirement(struct mhi_controller*c,u64 old_generation) {
+void mhi_recovery_wait_for_retirement(struct mhi_controller*c,u64 old_generation) {
  REQUIRE(old_generation==generation && requested);
  REQUIRE(!c->pm_mutex.depth && !c->recovery->irq_lock.depth);
  REQUIRE(c->recovery->blocked);
@@ -100,7 +99,7 @@ static int mhi_async_power_up(struct mhi_controller*c) {
  return ret;
 }
 int main(int argc,char**argv) {
- struct mhi_recovery_runtime r={0}; struct mhi_device dev={0};
+ struct mhi_recovery_runtime r={ .irqs_registered=true }; struct mhi_device dev={0};
  struct mhi_event events[3]={{.irq=1},{.irq=2},{.irq=3}};
  struct mhi_cmd command={0}; struct mhi_cmd_ctxt command_context={0};
  struct mhi_event_ctxt event_contexts[3]={0};

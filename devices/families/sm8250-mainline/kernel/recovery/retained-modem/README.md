@@ -152,8 +152,9 @@ Runtime creation unwinds the first SRCU owner if the second cannot initialize.
 Detached owners reject new users, recovery frames, startup, next-generation
 opening and Mission readiness. Concurrent runtime tests cover both join races
 and verify closure creates no DMA-fence/retirement receipt.
-DMA/MMIO call sites, synchronous PCI/host invalidation and IRQ/MSI/BAR cleanup
-are not yet wired through this gate; the feature remains unactivated.
+The following slices wire DMA/MMIO and IRQ owners through this gate.
+Synchronous PCI/host invalidation and private/MSI/BAR ownership remain pending;
+the feature remains unactivated.
 
 The short gate now covers normal PCI read/write callbacks; BHI allocation and
 release; whole preparation/rollback and context destruction (including existing
@@ -178,6 +179,31 @@ b1e307e8 using dma-body-references.json. These peers test admission and lease
 ordering, not the unchanged packet decoder or physical DMA safety.
 test-dma-mutations.py requires compiled unsafe variants to fail assertions.
 
-Synchronous PCI/host invalidation, private/BAR/MSI/IRQ resource lifetime and
-probe/shutdown/status/control publication remain unfinished. The optional
-feature is still unactivated; these guards alone do not qualify modem recovery.
+State-transition submission now retains its short lease from allocation through
+queue_work, so detach joins the final enqueue before cancellation. The worker
+itself holds no such lease across firmware or client work. test-state-queue.py
+checks a held enqueue against real concurrent detach and rejects late callers.
+
+Qualified retirement tolerates an unprepared generation without invoking the
+context destructor with NULL. It still requires the physical fence and old-user
+join. Unexpected SFR/image/inflight ownership without a context returns EUCLEAN
+before any release; duplicate retirement cannot hide that inconsistency.
+
+IRQ registration records ownership only after all handlers are installed and
+disabled. Incomplete registration and recovery blocking prevent the actual hard
+and threaded handlers from touching unpublished controller state. Setup, enable
+and quiesce hold short leases. Permanent IRQ detach closes and joins those
+operations before taking irq_lock, then disables handlers, joins tasklets and
+frees each registered handler once, including shared vectors. It creates no DMA
+fence or retirement receipt and does not authorize freeing controller metadata.
+test-irq-registration.py composes the real constructors, IRQ owners and detach,
+including concurrent enable and an unrelated held short operation. The legacy
+core suite executes all three actual handler entry points with unpublished and
+blocked operational owners. Composed IRQ tests import the real runtime header.
+test-state-irq-mutations.py requires unsafe variants to compile and fail behavior.
+
+Synchronous PCI/host invalidation, private/BAR/MSI ownership and guarded
+probe/shutdown/status/control publication remain unfinished. In particular, the
+legacy unregister/free path is not a valid published operational-owner teardown.
+The optional feature is still unactivated; these guards alone do not qualify
+modem recovery.

@@ -38,7 +38,7 @@ def main():
                     'mhi_recovery_release_bhi', 'mhi_alloc_bhi_buffer',
                     'mhi_recovery_load_bhi', 'mhi_load_image_bhi',
                     'mhi_fw_load_type_get', 'mhi_fw_load_handler']),
-        ('init.c', ['__mhi_unprepare_after_power_down',
+        ('init.c', ['mhi_recovery_orphaned_contexts', '__mhi_unprepare_after_power_down',
                     'mhi_recovery_retire_contexts']),
     ]:
         text = (args.source / 'drivers/bus/mhi/host' / file).read_text()

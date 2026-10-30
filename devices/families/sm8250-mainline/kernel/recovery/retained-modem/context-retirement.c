@@ -26,6 +26,7 @@ typedef int wait_queue_head_t;
 struct srcu_struct { int unused; };
 struct mhi_controller;
 struct mhi_device;
+struct mhi_sfr;
 /* ACTUAL_RUNTIME_HEADER */
 static int srcu_read_lock(struct srcu_struct *s)
 { REQUIRE(s->unused >= 0); s->unused++; return 0; }
@@ -36,12 +37,13 @@ struct mhi_controller {
 	struct mhi_recovery_runtime *recovery;
 	struct device *cntrl_dev;
 	void *mhi_ctxt, *bhi, *bhie, *fbc_image, *rddm_image;
+	struct mhi_sfr *sfr;
 };
 static struct device endpoint;
 static struct iommu_domain domain, foreign;
 static struct iommu_domain *active_domain = &domain;
 static struct mhi_controller *active_controller;
-static int image_frees, context_frees, notifications;
+static int image_frees, context_frees, notifications, release_bhi_calls;
 static bool bhi_refuses, late_detach;
 static struct iommu_domain *iommu_get_domain_for_dev(struct device *d)
 {
@@ -53,7 +55,7 @@ static void wake_up_all(int *event)
 {
 	(void)event;
 	REQUIRE(!active_controller->mhi_ctxt && !active_controller->fbc_image &&
-		!active_controller->rddm_image);
+		!active_controller->rddm_image && !active_controller->sfr);
 	notifications++;
 }
 static void mhi_free_bhie_table(struct mhi_controller *c, void *image)
@@ -67,13 +69,16 @@ static void mhi_deinit_dev_ctxt(struct mhi_controller *c)
 {
 	REQUIRE(!c->recovery || mhi_recovery_can_retire(&c->recovery->epoch, 1));
 	REQUIRE(!c->recovery || c->recovery->operations.unused > 0);
-	if (c->mhi_ctxt) context_frees++;
+	REQUIRE(c->mhi_ctxt);
+	context_frees++;
 	c->mhi_ctxt = NULL;
+	c->sfr = NULL;
 }
 int mhi_recovery_release_bhi(struct mhi_controller *c, u64 generation)
 {
 	REQUIRE(c->recovery->retire_lock.held && generation == 1);
 	REQUIRE(mhi_recovery_can_retire(&c->recovery->epoch, generation));
+	release_bhi_calls++;
 	if (late_detach) c->recovery->detached = true;
 	return bhi_refuses ? -EBUSY : 0;
 }
@@ -98,6 +103,17 @@ int main(int argc, char **argv)
 	REQUIRE(argc == 2);
 	name = argv[1];
 	active_controller = &c;
+	bool empty = !strncmp(name, "empty-", 6);
+	bool orphan = !strncmp(name, "orphan-", 7);
+	if (empty || orphan) {
+		c.mhi_ctxt = c.fbc_image = c.rddm_image = NULL;
+		c.bhi = c.bhie = &endpoint;
+		if (!strcmp(name, "orphan-sfr")) c.sfr = (struct mhi_sfr *)&endpoint;
+		if (!strcmp(name, "orphan-fbc")) c.fbc_image = &endpoint;
+		if (!strcmp(name, "orphan-rddm")) c.rddm_image = &endpoint;
+		if (!strcmp(name, "orphan-bhi")) r.bhi.image = (struct image_info *)&endpoint;
+		if (!strcmp(name, "orphan-inflight")) r.bhi.inflight = true;
+	}
 	REQUIRE(!mhi_recovery_init(&r.epoch, &endpoint, &domain));
 	if (!strcmp(name, "legacy")) {
 		c.recovery = NULL;
@@ -112,9 +128,9 @@ int main(int argc, char **argv)
 	}
 	REQUIRE(!mhi_recovery_admit(&r.epoch, 1));
 	REQUIRE(!mhi_recovery_effect_begin(&r.epoch, &q));
-	if (strcmp(name, "before-fence"))
+	if (strcmp(name, "before-fence") && strcmp(name, "empty-before-fence"))
 		REQUIRE(!mhi_recovery_record_dma_fence(&r.epoch, &proof));
-	if (strcmp(name, "before-fence") && strcmp(name, "buffer-fence-only"))
+	if (strcmp(name, "before-fence") && strcmp(name, "empty-before-fence") && strcmp(name, "buffer-fence-only"))
 		REQUIRE(!mhi_recovery_fence_complete(&r.epoch, &proof));
 	if (!strcmp(name, "irqs-active")) r.irqs_enabled = true;
 	if (!strcmp(name, "unjoined-readers")) r.users_drained = false;
@@ -131,9 +147,25 @@ int main(int argc, char **argv)
 			REQUIRE(!mhi_recovery_retire_contexts(&c, 1));
 			REQUIRE(image_frees == 2 && context_frees == 1 && notifications == 1);
 		}
+	} else if (empty && strcmp(name, "empty-before-fence")) {
+		REQUIRE(!ret && !image_frees && !context_frees && notifications == 1);
+		REQUIRE(r.retired_generation == 1 && r.epoch.old_retired && release_bhi_calls == 1);
+		REQUIRE(!c.bhi && !c.bhie);
+		if (!strcmp(name, "empty-duplicate")) {
+			REQUIRE(!mhi_recovery_retire_contexts(&c, 1));
+			REQUIRE(!image_frees && !context_frees && notifications == 1 && release_bhi_calls == 1);
+		}
 	} else {
 		REQUIRE(ret < 0 && image_frees == 0 && context_frees == 0 && notifications == 0);
 		REQUIRE(!r.epoch.old_retired && r.retired_generation == 0);
+		if (orphan) {
+			REQUIRE(ret == -EUCLEAN && !release_bhi_calls && c.bhi == &endpoint && c.bhie == &endpoint);
+			if (!strcmp(name, "orphan-sfr")) REQUIRE(c.sfr == (struct mhi_sfr *)&endpoint);
+			if (!strcmp(name, "orphan-fbc")) REQUIRE(c.fbc_image == &endpoint);
+			if (!strcmp(name, "orphan-rddm")) REQUIRE(c.rddm_image == &endpoint);
+			if (!strcmp(name, "orphan-bhi")) REQUIRE(r.bhi.image == (struct image_info *)&endpoint);
+			if (!strcmp(name, "orphan-inflight")) REQUIRE(r.bhi.inflight);
+		}
 	}
 	REQUIRE(!r.retire_lock.held && !r.operations.unused);
 	printf("PASS: actual shared-context retirement %s\n", name);

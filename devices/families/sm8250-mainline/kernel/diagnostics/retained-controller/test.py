@@ -54,15 +54,18 @@ def main():
         operation_api = ""
         runtime_header = args.source / "drivers/bus/mhi/host/recovery-internal.h"
         if runtime_header.exists():
-            for name in ["mhi_recovery_operation_get", "mhi_recovery_operation_put"]:
-                declaration = re.search(r"^(?:int|void) " + name + r"\([^;]+;", runtime_header.read_text(), re.M)
-                if declaration:
-                    operation_api += declaration.group() + "\n"
+            operation_api = "#define COLD_HAS_RECOVERY_RUNTIME 1\n"
+            for path in [args.source / "include/linux/mhi-recovery.h", runtime_header]:
+                operation_api += re.sub(r'^#include [^\n]+\n', '', path.read_text(), flags=re.M) + "\n"
         c.write_text(Path(__file__).with_name("cold-core.c").read_text().replace("/* CORE CODE */", cold).replace("/* OFFLINE CODE */", offline).replace("/* ATTRIBUTE CODE */", attrs).replace("/* MHI DEVICE MACRO */", device_macro).replace("/* PRODUCTION MHI STATE */", state_enum.group()).replace("/* PRODUCTION QUEUE API */", queue_api.group()).replace("/* PRODUCTION OPERATION API */", operation_api))
         subprocess.run(command + ["-Wno-sign-compare"], check=True)
-        for case in ["register-held-offline", "register-held-transport-child", "register-held-foreign-child", "register-device-add", "register-held", "register-normal", "register-parse", "register-command", "register-workqueue", "register-ida", "register-primary-irq", "register-event-irq", "register-device", "irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]:
+        core_cases = ["register-held-offline", "register-held-transport-child", "register-held-foreign-child", "register-device-add", "register-held", "register-normal", "register-parse", "register-command", "register-workqueue", "register-ida", "register-primary-irq", "register-event-irq", "register-device", "irq-setup", "irq-setup-error", "visibility", "normal-visibility", "primary", "threaded", "event", "prepare", "start", "normal-primary", "normal-prepare", "normal-start"]
+        if runtime_header.exists():
+            core_cases += [f'{prefix}{kind}' for prefix in ['unregistered-', 'blocked-irq-']
+                           for kind in ['primary', 'threaded', 'event']]
+        for case in core_cases:
             subprocess.run([str(exe), case], check=True, timeout=10)
-        print("PASS: 25 cold/normal core/registration-to-offline cases")
+        print(f"PASS: {len(core_cases)} cold/normal core/registration-to-offline cases")
         if args.cold_core_only:
             return
         mhi = (args.source / "drivers/bus/mhi/host/pci_generic.c").read_text()

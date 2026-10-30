@@ -18,36 +18,11 @@ def main():
     directory = Path(__file__).resolve().parent
     function = runpy.run_path(str(directory / 'test-channels.py'))['function']
     prefix = (directory / 'shutdown-lifecycle.c').read_text().split('/* ACTUAL_FUNCTIONS */')[0]
-    old_runtime = 'struct mhi_recovery_runtime { struct mutex irq_lock; bool irqs_enabled,blocked; };'
-    runtime = r'''
-#define MHI_RECOVERY_STARTING 7
-#define READ_ONCE(v) (v)
-#define WRITE_ONCE(v,x) ((v)=(x))
-#define spin_lock_irqsave(p,f) do { (void)(p); (f)=0; } while(0)
-#define spin_unlock_irqrestore(p,f) do { (void)(p); (void)(f); } while(0)
+    prefix = runpy.run_path(str(directory / 'test-irq-support.py'))['irq_fixture'](prefix, args.source)
+    prefix += r"""
 #define might_sleep() ((void)0)
 #define wait_event(w,condition) do { (void)(w); REQUIRE(condition); } while(0)
-struct srcu_struct { int unused; };
-/* Single-thread SRCU peer; runtime-lifetime.c covers concurrent closure. */
-static int srcu_read_lock(struct srcu_struct *s)
-{ REQUIRE(s->unused >= 0); s->unused++; return 0; }
-static void srcu_read_unlock(struct srcu_struct *s, int token)
-{ REQUIRE(token == 0 && s->unused > 0); s->unused--; }
-
-struct mhi_controller;
-struct mhi_recovery_epoch { int phase; bool old_retired; u64 generation,source_generation; };
-struct mhi_recovery_runtime { struct mutex irq_lock; bool irqs_enabled,blocked;
- struct { void *image; bool inflight; } bhi;
- struct mhi_recovery_epoch epoch; int lock,fence_event;
- u64 context_generation,retired_generation,joined_generation;
- bool requested,draining,users_drained,detached;
- struct srcu_struct operations;
- void (*request)(struct mhi_controller*,u64);
-};
-'''
-    if old_runtime not in prefix:
-        raise SystemExit('shutdown fixture runtime shape changed')
-    prefix = prefix.replace(old_runtime, runtime)
+"""
     # Replace only the test leaves with the actual generation-aware functions.
     for name in ['mhi_recovery_request', 'mhi_recovery_context_generation',
                  'mhi_recovery_request_generation']:

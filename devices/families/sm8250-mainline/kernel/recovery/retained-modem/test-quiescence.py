@@ -22,11 +22,13 @@ def main():
     directory = Path(__file__).resolve().parent
     function = runpy.run_path(str(directory / 'test-channels.py'))['function']
     functions = []
-    for file, names in [('recovery-irq.c', ['mhi_recovery_irq_enable', 'mhi_recovery_irq_quiesce']),
+    for file, names in [('recovery-runtime.c', ['mhi_recovery_operation_get', 'mhi_recovery_operation_put']),
+                        ('recovery-irq.c', ['mhi_recovery_irq_enable', 'mhi_recovery_irq_quiesce_locked', 'mhi_recovery_irq_quiesce']),
                         ('pci_generic.c', ['mhi_pci_recovery_quiesce'])]:
         source = (args.source / 'drivers/bus/mhi/host' / file).read_text()
         functions.extend(function(source, name) for name in names)
     fixture = (directory / 'quiescence.c').read_text()
+    fixture = runpy.run_path(str(directory / 'test-irq-support.py'))['irq_fixture'](fixture, args.source)
     fixture = fixture.replace('/* ACTUAL_POLICY_HEADER */', body(args.source / 'include/linux/mhi-recovery.h'))
     fixture = fixture.replace('/* ACTUAL_POLICY */', body(args.source / 'drivers/bus/mhi/host/recovery.c'))
     fixture = fixture.replace('/* ACTUAL_FUNCTIONS */', '\n\n'.join(functions))
