@@ -5392,7 +5392,7 @@ diff --git a/drivers/bus/mhi/host/recovery-runtime.c b/drivers/bus/mhi/host/reco
 new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-runtime.c
-@@ -0,0 +1,466 @@
+@@ -0,0 +1,467 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 +#include <linux/errno.h>
@@ -5637,6 +5637,7 @@ new file mode 100644
 +	mhi_recovery_operation_put(mhi_cntrl, token);
 +	return ret;
 +}
++EXPORT_SYMBOL_GPL(mhi_recovery_request_generation);
 +
 +void mhi_recovery_request(struct mhi_controller *mhi_cntrl)
 +{
