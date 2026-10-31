@@ -11,7 +11,21 @@ outside its authority.
 
 ```text
 mhi-sahara-readonly <sahara-character-device> <firmware-directory> <manifest>
+mhi-sahara-readonly --transport-fd <fd> <firmware-directory> <manifest>
 ```
+
+The descriptor form lets a generation-aware coordinator open and validate the
+fresh modem channel, then pass that exact open file to the loader. The loader
+duplicates it with `F_DUPFD_CLOEXEC`; it never reopens a device name or
+`/proc/self/fd`. Only a blocking, read/write character descriptor is accepted.
+The duplicate belongs to the loader; its caller's descriptor remains open on
+success or failure. The coordinator still owns topology/generation checks,
+child cancellation/join and current Mission/service qualification. A descriptor
+alone does not authorize recovery or prove firmware readiness.
+
+Both forms use the same manifest parser and image protocol. Firmware and EFS
+sources retain their existing read-only restrictions; transport access does not
+grant persistent partition writes.
 
 The manifest is an ASCII, tab-separated file with this exact header:
 

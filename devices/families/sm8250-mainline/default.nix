@@ -38,6 +38,7 @@ let
     fileset = lib.fileset.unions [
       ./modem/mhi-sahara-readonly.c
       ./modem/tests/test-sahara-protocol.c
+      ./modem/tests/test-sahara-transport-fd.c
     ];
   };
   saharaLoader = pkgs.stdenv.mkDerivation {
@@ -66,6 +67,9 @@ let
       $CC -std=gnu11 -O2 -Wall -Wextra -Wpedantic -Werror -pthread \
         ${saharaProtocolTests}/tests/test-sahara-protocol.c -o test-sahara-protocol
       ./test-sahara-protocol
+      $CC -std=gnu11 -O2 -Wall -Wextra -Wpedantic -Werror \
+        ${saharaProtocolTests}/tests/test-sahara-transport-fd.c -o test-sahara-transport-fd
+      ./test-sahara-transport-fd
       runHook postCheck
     '';
     installPhase = ''

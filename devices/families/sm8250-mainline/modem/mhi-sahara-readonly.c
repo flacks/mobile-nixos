@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <linux/fs.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -741,29 +742,68 @@ static int sahara_protocol_run(int modem_fd, const struct image_manifest *manife
 	return SAHARA_RESULT_COMPLETE;
 }
 
+/* Duplicate the coordinator's already validated channel, rather than reopening
+ * a name (including /proc/self/fd) whose character minor can be recycled. The
+ * caller retains its fd; this process owns only the close-on-exec duplicate.
+ */
+static int inherited_transport_open(const char *text)
+{
+	uint64_t number;
+	struct stat st;
+	int fd, flags, error;
+
+	if (!text || parse_canonical_u64(text, INT_MAX, &number) < 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	fd = fcntl((int)number, F_DUPFD_CLOEXEC, 3);
+	if (fd < 0)
+		return -1;
+	flags = fcntl(fd, F_GETFL);
+	if (flags < 0 || fstat(fd, &st) < 0)
+		goto fail;
+	if (!S_ISCHR(st.st_mode) || (flags & O_ACCMODE) != O_RDWR ||
+	    (flags & O_NONBLOCK)) {
+		errno = EINVAL;
+		goto fail;
+	}
+	return fd;
+fail:
+	error = errno;
+	(void)close(fd);
+	errno = error;
+	return -1;
+}
+
 int main(int argc, char **argv)
 {
 	struct image_manifest manifest = { 0 };
+	bool inherited = argc > 1 && strcmp(argv[1], "--transport-fd") == 0;
+	const char *firmware_dir, *manifest_path;
 	int modem_fd;
 	int result;
 
-	if (argc != 4) {
+	if ((inherited && argc != 5) || (!inherited && argc != 4)) {
 		fprintf(stderr,
-			"usage: %s <mhi-sahara-chardev> <firmware-directory> <manifest>\n",
-			argv[0]);
+			"usage: %s <mhi-sahara-chardev> <firmware-directory> <manifest>\n"
+			"       %s --transport-fd <fd> <firmware-directory> <manifest>\n",
+			argv[0], argv[0]);
 		return 2;
 	}
-	if (manifest_load(argv[3], &manifest) < 0) {
+	firmware_dir = argv[inherited ? 3 : 2];
+	manifest_path = argv[inherited ? 4 : 3];
+	if (manifest_load(manifest_path, &manifest) < 0) {
 		perror("load Sahara image manifest");
 		return 1;
 	}
-	modem_fd = open(argv[1], O_RDWR | O_CLOEXEC);
+	modem_fd = inherited ? inherited_transport_open(argv[2]) :
+		open(argv[1], O_RDWR | O_CLOEXEC);
 	if (modem_fd < 0) {
 		perror("open MHI Sahara channel");
 		manifest_destroy(&manifest);
 		return 1;
 	}
-	result = sahara_protocol_run(modem_fd, &manifest, argv[2],
+	result = sahara_protocol_run(modem_fd, &manifest, firmware_dir,
 				     BLOCK_SOURCE_DIRECTORY,
 				     SYS_DEV_BLOCK_DIRECTORY);
 	if (result < 0)

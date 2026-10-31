@@ -10,17 +10,38 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static int loader_open(const char *path, int flags, ...);
+static int loader_fstat(int fd, struct stat *st);
 
 #define open loader_open
+#define fstat loader_fstat
 #define main sahara_loader_main
 #include "../mhi-sahara-readonly.c"
 #undef main
 #undef open
+#undef fstat
 
 static int loader_channel = -1;
+static bool loader_inherited;
+
+/* A socket supplies the WWAN byte stream. Only that stream's inode receives
+ * the character-device type from this explicit hardware peer. Manifest/image
+ * metadata and all fd duplication/access/close operations remain real libc.
+ */
+static int loader_fstat(int fd, struct stat *st)
+{
+	struct stat channel;
+	int result = fstat(fd, st);
+
+	if (!result && loader_channel >= 0 && S_ISSOCK(st->st_mode) &&
+	    fstat(loader_channel, &channel) == 0 && st->st_dev == channel.st_dev &&
+	    st->st_ino == channel.st_ino)
+		st->st_mode = (st->st_mode & ~S_IFMT) | S_IFCHR;
+	return result;
+}
 
 /* Redirect only the device open; manifest and image reads use real files. */
 static int loader_open(const char *path, int flags, ...)
@@ -334,7 +355,17 @@ static void *run_loader(void *opaque)
 	char *argv[] = { "sahara-test", "/test-sahara-channel",
 		(char *)thread->directory, (char *)thread->manifest, NULL };
 
-	thread->result = sahara_loader_main(4, argv);
+	if (loader_inherited) {
+		char text[32];
+		int n = snprintf(text, sizeof(text), "%d", loader_channel);
+		char *inherited[] = { "sahara-test", "--transport-fd", text,
+			(char *)thread->directory, (char *)thread->manifest, NULL };
+
+		assert(n > 0 && (size_t)n < sizeof(text));
+		thread->result = sahara_loader_main(5, inherited);
+	} else {
+		thread->result = sahara_loader_main(4, argv);
+	}
 	return NULL;
 }
 
@@ -381,9 +412,16 @@ static void expect_loader_outcome(const char *dir, const char *manifest_path,
 		fprintf(stderr, "loader phase=%d command=%#x: expected exit %d, got %d\n",
 			phase, le32toh(packet.cmd), expected, thread.result);
 	assert(thread.result == expected);
-	/* main must close the channel before returning, without sending bytes. */
-	errno = 0;
-	assert(fcntl(sockets[1], F_GETFD) == -1 && errno == EBADF);
+	/* Legacy owns its opened channel; inherited mode closes only its duplicate.
+	 * The caller's fd remains live until this test closes it explicitly.
+	 */
+	if (loader_inherited) {
+		assert(fcntl(sockets[1], F_GETFD) >= 0);
+		assert(close(sockets[1]) == 0);
+	} else {
+		errno = 0;
+		assert(fcntl(sockets[1], F_GETFD) == -1 && errno == EBADF);
+	}
 	assert(recv(sockets[0], &response, 1, 0) == 0);
 	assert(close(sockets[0]) == 0);
 	loader_channel = -1;
@@ -454,7 +492,13 @@ int main(void)
 	test_out_of_order(dir, &manifest);
 	test_invalid_reads(dir, &manifest);
 	test_invalid_eoi(dir, &manifest);
-	test_debug_exit(dir, manifest_path);
+	for (int mode = 0; mode < 2; mode++) {
+		loader_inherited = mode != 0;
+		test_debug_exit(dir, manifest_path);
+		expect_loader_outcome(dir, manifest_path, DONE_REPLY,
+			done_resp(SAHARA_MODE_IMAGE_TX_COMPLETE), 12, 0);
+	}
+	loader_inherited = false;
 	manifest_destroy(&manifest);
 	return 0;
 }
