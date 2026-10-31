@@ -8,7 +8,7 @@
 #include <string.h>
 #include <errno.h>
 #define REQUIRE(v) do { if (!(v)) { fprintf(stderr, "failed:%d:%s\n", __LINE__, #v); exit(86); } } while (0)
-#define __maybe_unused
+#define __maybe_unused __attribute__((unused))
 typedef uint64_t u64;
 typedef int spinlock_t;
 typedef int wait_queue_head_t;
@@ -18,6 +18,7 @@ struct work_struct { int unused; };
 struct list_head { bool singular; };
 struct device_driver { const char *name; };
 struct device {
+	struct device *parent;
 	int id, refs;
 	bool registered;
 	struct device_driver *driver;
@@ -80,7 +81,9 @@ static void *spin_owner;
 static unsigned pm_gets, pm_puts, disables, enables, dev_gets, dev_puts, domain_reads;
 static const char *mode;
 static bool board = true, injecting = true;
-static bool is(const char *name) { return injecting && !strcmp(mode, name); }
+static bool is(const char *name)
+{ const char *test = !strncmp(mode, "shutdown-", 9) ? mode + 9 : mode;
+  return injecting && !strcmp(test, name); }
 static bool in_interrupt(void) { return is("atomic-context"); }
 static bool irqs_disabled(void) { return is("irqs-disabled"); }
 static void spin_enter(void *lock) { REQUIRE(!spin_owner); spin_owner = lock; }
@@ -103,11 +106,11 @@ static void device_unlock(struct device *d)
 static bool pci_trylock_rescan_remove(void)
 { REQUIRE(locks[2]); if (is("lock-rescan")) return false; return locks[3] = true; }
 static void pci_unlock_rescan_remove(void)
-{ REQUIRE(locks[3] && !locks[4]); locks[3] = false; }
+{ REQUIRE(locks[3] && (!locks[4] || !strncmp(mode, "shutdown-", 9))); locks[3] = false; }
 static bool pci_dev_trylock(struct pci_dev *dev)
-{ unsigned i = dev == &root ? 4 : 5; REQUIRE(locks[i - 1]); if (is(i == 4 ? "lock-root" : "lock-endpoint")) return false; return locks[i] = true; }
+{ unsigned i = dev == &root ? 4 : 5; REQUIRE(locks[i - 1]); if (locks[i] || is(i == 4 ? "lock-root" : "lock-endpoint")) return false; return locks[i] = true; }
 static void pci_dev_unlock(struct pci_dev *dev)
-{ unsigned i = dev == &root ? 4 : 5; REQUIRE(locks[i] && (i == 5 || !locks[5] || probe_mode)); locks[i] = false; }
+{ unsigned i = dev == &root ? 4 : 5; REQUIRE(strncmp(mode, "shutdown-", 9)); REQUIRE(locks[i] && (i == 5 || !locks[5] || probe_mode)); locks[i] = false; }
 static bool of_machine_is_compatible(const char *name)
 { REQUIRE(!strcmp(name, "oneplus,instantnoodle")); return board; }
 static struct pci_dev *to_pci_dev(struct device *d)
@@ -159,7 +162,7 @@ static void baseline(void)
 	for (unsigned i = 0; i < 3; i++) {
 		char full[64];
 		snprintf(full, sizeof(full), "depth-full-%s", (const char *[]){ "host", "root", "endpoint" }[i]);
-		if (!strcmp(mode, full)) depths[i] = 7;
+		if (is(full)) depths[i] = 7;
 		REQUIRE(devs[i]->refs == 1 && devs[i]->power.usage_count == usages[i]);
 		REQUIRE(devs[i]->power.disable_depth == depths[i]);
 	}
@@ -208,6 +211,36 @@ int main(int argc, char **argv)
 		snprintf(name, sizeof(name), "pending-%s", names[i]); if (is(name)) devs[i]->power.request_pending = true;
 		snprintf(name, sizeof(name), "depth-full-%s", names[i]); if (is(name)) devs[i]->power.disable_depth = 7;
 	}
+	if (!strncmp(mode, "shutdown-", 9)) {
+		bool success = is("restart") || is("halt") || is("poweroff") ||
+			is("retain") || is("duplicate-release") || is("adopted");
+		system_state = is("halt") ? SYSTEM_HALT : is("poweroff") ? SYSTEM_POWER_OFF :
+			is("running") ? SYSTEM_RUNNING : is("suspend") ? SYSTEM_SUSPEND : SYSTEM_RESTART;
+		endpoint.dev.parent = is("parent") ? &host : &root.dev;
+		locks[4] = locks[5] = true;
+		ret = mhi_pci_recovery_shutdown_frame_get(&p, expected, &frame);
+		if (success) {
+			REQUIRE(!ret && !frame.root_locked && !frame.endpoint_locked);
+			REQUIRE(pm_gets == 3 && disables == 3 && dev_gets == 3);
+			mhi_pci_recovery_frame_put(&frame, is("retain") || is("adopted"));
+			if (is("duplicate-release")) mhi_pci_recovery_frame_put(&frame, false);
+			if (is("retain") || is("adopted")) {
+				REQUIRE(p.recovery_pm_held == 3 && p.recovery_pm_context == 1);
+				injecting = false;
+				REQUIRE(!mhi_pci_recovery_shutdown_frame_get(&p, 1, &frame));
+				REQUIRE(frame.adopted && pm_gets == 3 && dev_gets == 3);
+				mhi_pci_recovery_frame_put(&frame, false);
+			}
+		} else {
+			REQUIRE(ret < 0 && !p.recovery_pm_held);
+		}
+		REQUIRE(locks[4] && locks[5]);
+		locks[4] = locks[5] = false;
+		baseline();
+		printf("PASS: actual borrowed shutdown frame %s\n", mode);
+		return 0;
+	}
+
 	/* Retained-frame faults are applied only after the first successful get. */
 	bool retention = is("retain") || is("duplicate-retain") || is("forced-retain") || !strncmp(mode, "adopt-", 6) || is("partial-retained-record");
 	if (retention) injecting = false;

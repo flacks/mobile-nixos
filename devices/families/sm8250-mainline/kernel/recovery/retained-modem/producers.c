@@ -186,6 +186,7 @@ int main(int argc,char **argv)
         teardown_entry=true;
         if(!strncmp(mode,"remove",6))mhi_pci_remove(&endpoint);else mhi_pci_shutdown(&endpoint);
         teardown_entry=false;
+        if(is("shutdown"))REQUIRE(qualified_shutdown_calls==1);
         if(strstr(mode,"no-data"))REQUIRE(!r.detached&&!legacy_releases&&!power_changes&&!cancels);
         else if(p.recovery_private&&!c->recovery)REQUIRE(!legacy_releases&&!power_changes&&!r.detached&&!cancels&&c->mhi_ctxt==context&&c->sfr==sfr);
         else if(!c->recovery)REQUIRE(legacy_releases==4&&power_changes==(int)is("shutdown-legacy")&&!r.detached);

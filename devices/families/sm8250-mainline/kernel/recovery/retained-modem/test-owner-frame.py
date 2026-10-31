@@ -29,8 +29,15 @@ def main():
         if not width or width[1] != '3':
             raise ValueError('runtime PM disable-depth width changed; review the frame bound')
     functions = '\n\n'.join(extract(source, name) for name in [
-        'mhi_pci_recovery_frame_put', 'mhi_pci_recovery_frame_get',
+        'mhi_pci_recovery_frame_put', 'mhi_pci_recovery_frame_get_mode',
+        'mhi_pci_recovery_frame_get', 'mhi_pci_recovery_shutdown_frame_get',
         'mhi_pci_recovery_frame_launch'])
+    functions = '''
+enum { SYSTEM_RUNNING, SYSTEM_HALT, SYSTEM_POWER_OFF, SYSTEM_RESTART, SYSTEM_SUSPEND };
+static int system_state = SYSTEM_RUNNING;
+static void device_lock_assert(struct device *dev)
+{ REQUIRE((dev == &root.dev && locks[4]) || (dev == &endpoint.dev && locks[5])); }
+''' + functions
     start = source.index('struct mhi_pci_recovery_frame {')
     frame = source[start:source.index('\n};', start) + 3]
     fixture = (directory / 'owner-frame.c').read_text()
@@ -71,6 +78,12 @@ def main():
     cases += ['depth-full-' + dev for dev in ['host', 'root', 'endpoint']]
     cases += ['adopt-owned-full']
     cases += ['pre-runtime-' + state for state in ['retain', 'forced-retain', 'release', 'duplicate']]
+    cases += ['shutdown-' + case for case in [
+        'restart', 'halt', 'poweroff', 'running', 'suspend', 'parent', 'retain',
+        'duplicate-release', 'adopted', 'stale-context', 'detached', 'domain-change',
+        'lock-serial', 'lock-sleep', 'lock-host', 'lock-rescan', 'wrong-board',
+        'inactive-host', 'inactive-root', 'inactive-endpoint', 'pending-endpoint',
+        'depth-full-host', 'depth-full-root', 'depth-full-endpoint']]
     if args.case:
         cases = [args.case]
     for case in cases:

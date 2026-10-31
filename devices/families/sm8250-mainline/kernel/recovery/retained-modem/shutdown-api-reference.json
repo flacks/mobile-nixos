@@ -1,0 +1,26 @@
+{
+  "source": "/nix/store/61n56xm0f99hn5rzpl9nhj77malkcmzq-source",
+  "scope": "Primary shutdown lock contract and global declaration/export,not physical evidence",
+  "references": [
+    {
+      "file": "drivers/base/core.c",
+      "name": "device_shutdown",
+      "definition": "void device_shutdown(void)\n{\n\tstruct device *dev, *parent;\n\n\twait_for_device_probe();\n\tdevice_block_probing();\n\n\tcpufreq_suspend();\n\n\tspin_lock(&devices_kset->list_lock);\n\t/*\n\t * Walk the devices list backward, shutting down each in turn.\n\t * Beware that device unplug events may also start pulling\n\t * devices offline, even as the system is shutting down.\n\t */\n\twhile (!list_empty(&devices_kset->list)) {\n\t\tdev = list_entry(devices_kset->list.prev, struct device,\n\t\t\t\tkobj.entry);\n\n\t\t/*\n\t\t * hold reference count of device's parent to\n\t\t * prevent it from being freed because parent's\n\t\t * lock is to be held\n\t\t */\n\t\tparent = get_device(dev->parent);\n\t\tget_device(dev);\n\t\t/*\n\t\t * Make sure the device is off the kset list, in the\n\t\t * event that dev->*->shutdown() doesn't remove it.\n\t\t */\n\t\tlist_del_init(&dev->kobj.entry);\n\t\tspin_unlock(&devices_kset->list_lock);\n\n\t\t/* hold lock to avoid race with probe/release */\n\t\tif (parent)\n\t\t\tdevice_lock(parent);\n\t\tdevice_lock(dev);\n\n\t\t/* Don't allow any more runtime suspends */\n\t\tpm_runtime_get_noresume(dev);\n\t\tpm_runtime_barrier(dev);\n\n\t\tif (dev->class && dev->class->shutdown_pre) {\n\t\t\tif (initcall_debug)\n\t\t\t\tdev_info(dev, \"shutdown_pre\\n\");\n\t\t\tdev->class->shutdown_pre(dev);\n\t\t}\n\t\tif (dev->bus && dev->bus->shutdown) {\n\t\t\tif (initcall_debug)\n\t\t\t\tdev_info(dev, \"shutdown\\n\");\n\t\t\tdev->bus->shutdown(dev);\n\t\t} else if (dev->driver && dev->driver->shutdown) {\n\t\t\tif (initcall_debug)\n\t\t\t\tdev_info(dev, \"shutdown\\n\");\n\t\t\tdev->driver->shutdown(dev);\n\t\t}\n\n\t\tdevice_unlock(dev);\n\t\tif (parent)\n\t\t\tdevice_unlock(parent);\n\n\t\tput_device(dev);\n\t\tput_device(parent);\n\n\t\tspin_lock(&devices_kset->list_lock);\n\t}\n\tspin_unlock(&devices_kset->list_lock);\n}"
+    },
+    {
+      "file": "drivers/pci/pci-driver.c",
+      "name": "pci_device_shutdown",
+      "definition": "static void pci_device_shutdown(struct device *dev)\n{\n\tstruct pci_dev *pci_dev = to_pci_dev(dev);\n\tstruct pci_driver *drv = pci_dev->driver;\n\n\tpm_runtime_resume(dev);\n\n\tif (drv && drv->shutdown)\n\t\tdrv->shutdown(pci_dev);\n\n\t/*\n\t * If this is a kexec reboot, turn off Bus Master bit on the\n\t * device to tell it to not continue to do DMA. Don't touch\n\t * devices in D3cold or unknown states.\n\t * If it is not a kexec reboot, firmware will hit the PCI\n\t * devices with big hammer and stop their DMA any way.\n\t */\n\tif (kexec_in_progress && (pci_dev->current_state <= PCI_D3hot))\n\t\tpci_clear_master(pci_dev);\n}"
+    },
+    {
+      "file": "include/linux/kernel.h",
+      "name": "system_state_declaration",
+      "declaration": "extern enum system_states system_state;"
+    },
+    {
+      "file": "init/main.c",
+      "name": "system_state_export",
+      "declaration": "EXPORT_SYMBOL(system_state);"
+    }
+  ]
+}

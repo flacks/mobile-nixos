@@ -37,7 +37,10 @@ def main():
     peers = peers.replace('old_owners--; retirements++;', 'c->mhi_ctxt=NULL; old_owners--; retirements++;', 1)
     for marker, name in [('BEFORE_EFFECT', 'mhi_pci_recovery_before_effect'),
                          ('RETIRE', 'mhi_pci_recovery_retire'), ('ACTION', 'mhi_pci_recovery_run')]:
-        peers = peers.replace('/* ACTUAL_' + marker + ' */', extract(pci, name))
+        code = extract(pci, name)
+        if marker == 'ACTION':
+            code = extract(pci, 'mhi_pci_recovery_run_mode') + '\n' + code
+        peers = peers.replace('/* ACTUAL_' + marker + ' */', code)
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated = args.workdir / 'start-recovery-chain.c'
     generated.write_text(template + '\n' + effect + '\n' + peers + (directory / 'start-recovery-chain.c').read_text())

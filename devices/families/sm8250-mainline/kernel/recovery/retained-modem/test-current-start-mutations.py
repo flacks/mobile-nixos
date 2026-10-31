@@ -47,7 +47,7 @@ def main():
          'p->recovery_start_result = result;', 'p->recovery_start_result = 0; (void)result;', 'current-start'),
         ('failure-terminalizes-current-context', 'pci_generic.c', 'mhi_pci_recovery_record_start_failure',
          'mhi_recovery_start_failed(&r->epoch, generation)', '1', 'current-start'),
-        ('action-omits-original-keeper', 'pci_generic.c', 'mhi_pci_recovery_run',
+        ('action-omits-original-keeper', 'pci_generic.c', 'mhi_pci_recovery_run_mode',
          'ret = mhi_pci_recovery_owner_check(p);', 'ret = 0;', 'recovery-action'),
         ('policy-accepts-missing-retirement', 'recovery.c', 'mhi_recovery_start_context_valid',
          'epoch->retirement_verified && epoch->old_retired;', 'true;', 'epoch'),

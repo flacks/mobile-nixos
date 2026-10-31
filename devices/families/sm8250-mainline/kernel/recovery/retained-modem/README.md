@@ -444,3 +444,29 @@ and concurrent-worker producers remain separately tested; no source-only chain
 proves operational DATA/SMS/voice or hardware recovery. Typed control/selection,
 qualified physical shutdown and generation-bound firmware/service integration
 remain before activation or phone qualification.
+
+
+### Qualified terminal shutdown
+
+The ordinary and shutdown action frames share original topology/domain,
+serialization and bounded runtime-PM acquisition/adoption. Shutdown verifies
+that driver core's borrowed parent is the original upstream root, asserts the
+borrowed root/endpoint locks,and never reacquires or releases them. Hardware
+access still requires actual active/no-error/no-pending PM evidence; PCI bus
+shutdown's ignored resume result is not that evidence.
+
+The real PCI shutdown callback dispatches operational runtimes to a terminal
+stop. It uses the same generation admission,quiescence,distinct physical reset
+and fresh MASTER-off/PBL/context-clearing fence as recovery. It retains old
+allocations,controller/domain and PM owners rather than invoking child
+retirement under driver-core locks. Completed handbacks require complete actual
+empty-context/destructor/join/witness receipts plus fresh MASTER/PBL checks.
+Every admitted/refused stop then closes CPU admission permanently without
+legacy teardown; unsupported interrupt/self-worker/live-system entry refuses
+before joins. An uncertain consumed reset cannot be replayed.
+
+The new shutdown-action suite exercises actual frame/policy/action/terminal-stop
+logic with explicit physical/MMIO/CPU-close peers. Existing producer/close and
+PCI callback fixtures cover real closure/dispatch separately. These checks do
+not qualify phone shutdown or physical DMA safety. Production probe/control
+selection remains unimplemented and default source behavior remains generic.

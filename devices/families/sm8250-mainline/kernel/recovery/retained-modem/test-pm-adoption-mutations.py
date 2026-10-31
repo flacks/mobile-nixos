@@ -42,7 +42,7 @@ def main():
         shutil.copytree(args.source, source)
         path = source / 'drivers/bus/mhi/host/pci_generic.c'
         text = path.read_text()
-        target = extract(text, 'mhi_pci_recovery_frame_get')
+        target = extract(text, 'mhi_pci_recovery_frame_get_mode')
         if target.count(old) != 1:
             raise ValueError(f'absent or ambiguous mutation: {name}')
         path.write_text(text.replace(target, target.replace(old, new, 1), 1))

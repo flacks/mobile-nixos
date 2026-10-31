@@ -25,3 +25,11 @@ int pci_set_power_state(struct pci_dev *dev,pci_power_t state)
 { REQUIRE(dev==&endpoint&&state==PCI_D3hot&&!p.mhi_cntrl.recovery);power_changes++;dev->current_state=state;return 0; }
 static const char *pci_power_name(pci_power_t state)
 { REQUIRE(state==PCI_D3hot);return "D3hot"; }
+
+/* The dedicated shutdown suite executes its real action; this boundary peer
+ * checks that the real PCI callback dispatches there, then uses actual close.
+ */
+static int qualified_shutdown_calls;
+static int mhi_pci_recovery_close(struct mhi_pci_device *owner);
+static int mhi_pci_recovery_shutdown(struct mhi_pci_device *owner)
+{ qualified_shutdown_calls++; return mhi_pci_recovery_close(owner); }

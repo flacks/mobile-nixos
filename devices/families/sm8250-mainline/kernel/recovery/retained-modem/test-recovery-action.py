@@ -42,7 +42,10 @@ def main():
     for marker, name in [('BEFORE_EFFECT', 'mhi_pci_recovery_before_effect'),
                          ('RETIRE', 'mhi_pci_recovery_retire'),
                          ('ACTION', 'mhi_pci_recovery_run')]:
-        fixture = fixture.replace(f'/* ACTUAL_{marker} */', extract(source, name))
+        code = extract(source, name)
+        if marker == 'ACTION':
+            code = extract(source, 'mhi_pci_recovery_run_mode') + '\n' + code
+        fixture = fixture.replace(f'/* ACTUAL_{marker} */', code)
     generated = args.workdir / 'recovery-action.c'
     generated.write_text(template + fixture)
     binary = args.workdir / 'recovery-action'
