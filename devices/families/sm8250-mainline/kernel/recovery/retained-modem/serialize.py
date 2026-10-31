@@ -26,7 +26,7 @@ def main():
               'Subject: [PATCH] mhi: retain generation owners through modem recovery\n\n'
               'Separate MMIO/IRQ quiescence, physical DMA fencing and final shared-context\n'
               'retirement. Bind old client and controller ownership to their generation.\n'
-              'This development slice does not activate operational recovery.\n\n'
+              'Operational recovery stays default-off and requires explicit opt-in.\n\n'
               'Signed-off-by: Jean Lucas <jean@4ray.co>\n---\n')
     chunks = [header]
     changed = {}

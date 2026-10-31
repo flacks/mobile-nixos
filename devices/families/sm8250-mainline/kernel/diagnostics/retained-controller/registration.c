@@ -28,8 +28,9 @@ struct pci_driver {
 	const struct attribute_group **groups, **dev_groups;
 	struct { int lock, list; } dynids;
 };
-struct mhi_pci_device { const void *info; };
+struct mhi_pci_device { const void *info; bool recovery_private; };
 static bool retained_diagnostic;
+static bool operational_recovery __attribute__((unused));
 static bool retained_bootstrap,retained_probe_hold,retained_transport;
 static int mhi_embedded_sdx55_info, generic_info, pci_bus_type;
 static struct device *kobj_to_dev(struct kobject *k) { return k->dev; }

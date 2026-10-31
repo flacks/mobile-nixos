@@ -2,6 +2,85 @@
 
 Author: Jean Lucas <jean@4ray.co>.
 
+## Current control and probe boundary
+
+This source-only profile now provides an immutable, default-off
+`mhi_pci_generic.operational_recovery` parameter. When explicitly enabled it
+selects the inert private constructor for the exact embedded OnePlus 8 modem.
+Mixed diagnostic modes, other boards/device identities, virtual functions and
+consumed diagnostic ownership are refused before allocation; a private probe
+error never falls back to legacy startup. With the flag off, generic and
+existing diagnostic behavior remains unchanged. No production configuration
+imports this development profile.
+
+The device has root-only `operational_recovery_status` (0400, read) and
+`operational_recovery_control` (0200, write) attributes. Control additionally
+requires `CAP_SYS_ADMIN`. The only commands are canonical ASCII
+`v1 start <epoch>` and `v1 recover <current-context>`, with at most one final
+newline and at most 32 bytes. Generations are nonzero decimal u64 values without
+leading zeros. Malformed, extra, embedded-NUL and overflowing input is refused
+before action dispatch. Shutdown-time writes are refused. There is no force,
+manual-ready or raw-reset command.
+
+`start 1` uses the first-generation startup owner. Later starts require the
+existing qualified retirement/handback receipt. `recover` names the current
+context, rather than guessing the next epoch. Actual helpers enforce owner,
+generation and cached-result checks; replay cannot regrant DMA or repeat an
+uncertain reset. A successful write reports the accepted action, not firmware,
+network or voice service readiness. Userspace must recheck current Cellular
+intent before each admitted action; this kernel interface does not infer On.
+
+Status is version-1 JSON. `runtime:false` is an explicit unavailable
+pre-runtime quarantine with generation zero and an error result. `runtime:true`
+reports a runtime-lock-protected snapshot of epoch/context/source generations,
+phase, cached start/reset results, admission/retirement flags and retained
+ownership. `transport_ready` requires the real current-generation Mission
+receipt, consumed power-up and live CPU/IRQ admission. It never asserts DATA,
+SMS, IMS, voice or location readiness. Status reads perform no hardware action,
+lookup, allocation or readiness mutation, and contain no addresses or subscriber
+identifiers.
+
+Before the first control action, a process-context lookup acquires one referenced
+status kernfs node for the original owner. Publication rechecks lifetime under
+the runtime lock, and duplicate lookup drops only its extra reference. Failure
+to establish observation refuses the action. This one reference survives all
+recovery generations and terminal retained ownership; clean constructor rollback
+occurs before attribute installation and cannot own it. Request callbacks run
+inside the real operation lease and use IRQ-safe `sysfs_notify_dirent`, outside
+the runtime lock. No additional driver notification/reset workqueue is added.
+
+A coordinator must read and reconcile status before waiting, including any
+request raised before the observation node existed. Poll the status descriptor
+for `POLLPRI|POLLERR`, then seek to zero and read again. Ordinary `POLLIN` is
+always ready and would busy-loop. The pinned kernfs code snapshots its event
+before show and registers the poll waitqueue before comparing events, preserving
+racing notifications. Notifications are advisory: not every asynchronous startup
+or Mission transition emits one. Use bounded status observation during admitted
+startup; avoid a permanent rapid poll for a healthy serving modem. Reconcile
+kernel generations and intent again after coordinator restart or a lost reply.
+
+The control tests execute actual parser, status, visibility, dispatch, request
+and notification functions. Probe tests preserve legacy behavior and forbid
+allocation/startup on refused or delegated selection. The composed chain runs
+actual constructor, owner publication, control, first start, failure, retirement,
+handback and later startup through repeated generations. Hardware/core/sysfs
+leaves remain explicit typed peers. Compiled mutation checks must fail behavior,
+not merely fail extraction or compilation. `control-api-reference.json` pins
+eight primary lookup, lifetime and notification functions for full native-source
+comparison. Native ARM Kbuild remains required for real API/export/link proof.
+
+This is not operational or physical recovery acceptance. Generation-bound
+ordinary firmware, retained mailbox/voice, intent/APN-aware service coordination
+and separately approved same-boot phone qualification remain. The independent
+source-review tool previously rejected its request; the current work uses an
+inline source audit and independent build/provenance checks only.
+
+## Historical implementation checkpoints
+
+The sections below record the order in which the source boundaries were built.
+Statements that a helper was not yet selected or exposed describe that earlier
+checkpoint; the current interface and remaining scope are specified above.
+
 Work in progress toward same-boot embedded SDX55 recovery. The recovery.patch
 applies after the accepted retained-controller diagnostic patch. The original
 diagnostic remains separate and is never promoted to normal transport.

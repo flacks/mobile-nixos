@@ -3,7 +3,7 @@ Subject: [PATCH] mhi: retain generation owners through modem recovery
 
 Separate MMIO/IRQ quiescence, physical DMA fencing and final shared-context
 retirement. Bind old client and controller ownership to their generation.
-This development slice does not activate operational recovery.
+Operational recovery stays default-off and requires explicit opt-in.
 
 Signed-off-by: Jean Lucas <jean@4ray.co>
 ---
@@ -1317,7 +1317,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  #include <crypto/sha2.h>
  #include <linux/firmware.h>
  #include <linux/hex.h>
-@@ -23,7 +24,12 @@
+@@ -23,12 +24,18 @@
  #include <linux/mhi.h>
  #include <linux/mhi-retained.h>
  #include <linux/sched.h>
@@ -1330,15 +1330,36 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  #include <linux/of.h>
  #include <linux/pci.h>
  #include <linux/pm_runtime.h>
-@@ -51,6 +57,7 @@
+ #include <linux/property.h>
+ #include <linux/suspend.h>
++#include <linux/sysfs.h>
+ #include <linux/timer.h>
+ #include <linux/workqueue.h>
+ #include "internal.h"
+@@ -51,7 +58,22 @@
  static char retained_bhi_digest[65];
  module_param_string(retained_bhi_digest, retained_bhi_digest, sizeof(retained_bhi_digest), 0444);
  static DEFINE_MUTEX(retained_diagnostic_lock);
 +static struct pci_driver mhi_pci_driver;
  static bool retained_diagnostic_consumed;
++
++/* Default-off operational owner. Probe is inert; root control starts it only
++ * after userspace has checked Cellular intent and recorded the generation.
++ */
++static bool operational_recovery;
++module_param(operational_recovery, bool, 0444);
++MODULE_PARM_DESC(operational_recovery, "Enable exact embedded modem generation-owned operational recovery");
++
++static bool mhi_pci_recovery_mode(void)
++{
++	return operational_recovery && !retained_diagnostic && !retained_probe_hold &&
++		!retained_bootstrap && !retained_transport;
++}
++
  
  #define MHI_PCI_DEFAULT_BAR_NUM 0
-@@ -1207,6 +1214,22 @@
+ 
+@@ -1207,6 +1229,22 @@
  	MHI_PCI_DEV_SUSPENDED,
  	MHI_PCI_DEV_POLL_ENABLED,
  	MHI_PCI_DEV_MISSION_QUEUED,
@@ -1361,7 +1382,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  };
  
  struct mhi_pci_device {
-@@ -1223,6 +1246,22 @@
+@@ -1223,6 +1261,27 @@
  	unsigned long status;
  	bool reset_on_remove;
  	bool retained_owned;
@@ -1381,10 +1402,15 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +	u64 recovery_start_generation;
 +	int recovery_start_result;
 +	bool recovery_start_attempted;
++	/* One referenced status node for the original published owner, never one
++	 * per generation. Lookup is process-only; request notification is IRQ-safe.
++	 * Published owners and this ref remain retained on terminal invalidation.
++	 */
++	struct kernfs_node *recovery_status_node;
  	struct iommu_domain *retained_transport_domain;
  	struct mhi_retained_transport_result retained_transport_result;
  	bool probe_held;
-@@ -1247,25 +1286,484 @@
+@@ -1247,25 +1306,484 @@
  	int retained_bhi_revoke_result;
  };
  
@@ -1873,7 +1899,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	return ret;
  }
  
-@@ -1274,24 +1772,37 @@
+@@ -1274,24 +1792,37 @@
  {
  	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
  	unsigned long flags;
@@ -1916,7 +1942,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* Nothing to do for now */
  	switch (cb) {
-@@ -1306,6 +1817,8 @@
+@@ -1306,6 +1837,8 @@
  	default:
  		break;
  	}
@@ -1925,7 +1951,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static void mhi_pci_wake_get_nop(struct mhi_controller *mhi_cntrl, bool force)
-@@ -1327,14 +1840,175 @@
+@@ -1327,14 +1860,175 @@
  {
  	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
  	u16 vendor = 0;
@@ -2105,7 +2131,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static int mhi_pci_claim(struct mhi_controller *mhi_cntrl,
-@@ -1420,31 +2094,124 @@
+@@ -1420,31 +2114,124 @@
  	return 0;
  }
  
@@ -2244,7 +2270,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  #define MHI_PCI_POLL_INTERVAL_MS 50
-@@ -1476,13 +2243,18 @@
+@@ -1476,13 +2263,18 @@
  	int bhi_status_ret = -ENODEV, bhi_errcode_ret = -ENODEV;
  	int bhi_errdbg1_ret = -ENODEV, bhi_errdbg2_ret = -ENODEV;
  	int bhi_errdbg3_ret = -ENODEV, bhie_txvecstatus_ret = -ENODEV;
@@ -2266,7 +2292,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	count = ++mhi_pdev->poll_count;
  	diag_sample = mhi_pci_poll_diag_sample(count);
-@@ -1553,6 +2325,8 @@
+@@ -1553,6 +2345,8 @@
  	if (test_bit(MHI_PCI_DEV_POLL_ENABLED, &mhi_pdev->status))
  		schedule_delayed_work(&mhi_pdev->poll_work,
  				      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
@@ -2275,7 +2301,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static void mhi_pci_poll_stop(struct mhi_pci_device *mhi_pdev)
-@@ -1570,17 +2344,24 @@
+@@ -1570,17 +2364,24 @@
  
  static void mhi_pci_poll_start(struct mhi_pci_device *mhi_pdev)
  {
@@ -2303,7 +2329,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	mhi_pdev->poll_count = 0;
  	dev_info(mhi_pdev->mhi_cntrl.cntrl_dev,
-@@ -1588,6 +2369,8 @@
+@@ -1588,6 +2389,8 @@
  		 mhi_pdev->mhi_cntrl.ee, mhi_pdev->mhi_cntrl.pm_state);
  	schedule_delayed_work(&mhi_pdev->poll_work,
  			      msecs_to_jiffies(MHI_PCI_POLL_INTERVAL_MS));
@@ -2312,7 +2338,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static void mhi_pci_recovery_work(struct work_struct *work)
-@@ -1597,6 +2380,11 @@
+@@ -1597,6 +2400,11 @@
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	struct pci_dev *pdev = to_pci_dev(mhi_cntrl->cntrl_dev);
  	int err;
@@ -2324,7 +2350,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
-@@ -1657,23 +2445,431 @@
+@@ -1657,23 +2465,431 @@
  	struct mhi_pci_device *mhi_pdev = timer_container_of(mhi_pdev, t,
  							     health_check_timer);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
@@ -2761,7 +2787,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  static int mhi_pci_generic_edl_trigger(struct mhi_controller *mhi_cntrl)
  {
-@@ -1683,6 +2879,9 @@
+@@ -1683,6 +2899,9 @@
  	u32 val;
  
  	struct mhi_pci_device *mhi_pdev = container_of(mhi_cntrl, struct mhi_pci_device, mhi_cntrl);
@@ -2771,7 +2797,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return -ESHUTDOWN;
-@@ -1757,6 +2956,991 @@
+@@ -1757,6 +2976,991 @@
  			return -EIO;
  	}
  	return 0;
@@ -3763,7 +3789,352 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static int mhi_pci_retained_epoch(struct mhi_pci_device *mhi_pdev)
-@@ -2670,13 +4854,212 @@
+@@ -2460,6 +4664,336 @@
+ 	mutex_unlock(&retained_diagnostic_lock);
+ 	return ret;
+ }
++
++enum mhi_pci_recovery_action {
++	MHI_PCI_RECOVERY_START,
++	MHI_PCI_RECOVERY_RECOVER,
++};
++
++struct mhi_pci_recovery_command {
++	enum mhi_pci_recovery_action action;
++	u64 generation;
++};
++
++static struct mhi_pci_device *mhi_pci_recovery_user_owner(struct device *dev)
++{
++	struct mhi_pci_device *p;
++
++	if (!dev)
++		return ERR_PTR(-EINVAL);
++	p = dev_get_drvdata(dev);
++	if (!mhi_pci_recovery_mode() || !p || !p->recovery_private ||
++	    p->info != &mhi_embedded_sdx55_info || p->mhi_cntrl.cntrl_dev != dev)
++		return ERR_PTR(-EOPNOTSUPP);
++	return p;
++}
++
++/* v1 start <epoch> or v1 recover <current-context>, with one optional newline.
++ * The command is published to the caller only after complete bounded parsing.
++ */
++static int mhi_pci_recovery_parse(const char *buf, size_t count,
++				  struct mhi_pci_recovery_command *command)
++{
++	enum mhi_pci_recovery_action action;
++	u64 generation = 0;
++	size_t offset, i;
++	unsigned int digit;
++
++	if (!buf || !command || !count || count > 32)
++		return -EINVAL;
++	if (buf[count - 1] == '\n')
++		count--;
++	if (count > 9 && !memcmp(buf, "v1 start ", 9)) {
++		action = MHI_PCI_RECOVERY_START;
++		offset = 9;
++	} else if (count > 11 && !memcmp(buf, "v1 recover ", 11)) {
++		action = MHI_PCI_RECOVERY_RECOVER;
++		offset = 11;
++	} else {
++		return -EINVAL;
++	}
++	if (buf[offset] == '0')
++		return -EINVAL;
++	for (i = offset; i < count; i++) {
++		if (buf[i] < '0' || buf[i] > '9')
++			return -EINVAL;
++		digit = buf[i] - '0';
++		if (generation > U64_MAX / 10 ||
++		    (generation == U64_MAX / 10 && digit > U64_MAX % 10))
++			return -ERANGE;
++		generation = generation * 10 + digit;
++	}
++	command->action = action;
++	command->generation = generation;
++	return 0;
++}
++
++/* Attribute installation follows successful probe. No clean constructor
++ * rollback can own this reference. Published private owners are never freed
++ * behind an active attribute or outstanding notification operation.
++ */
++static int mhi_pci_recovery_observe(struct mhi_pci_device *p)
++{
++	struct mhi_recovery_runtime *r = p->mhi_cntrl.recovery;
++	struct kernfs_node *kn;
++	unsigned long flags;
++	int ret = 0;
++
++	if (!r)
++		return -EOPNOTSUPP;
++	spin_lock_irqsave(&r->lock, flags);
++	if (r->detached || r->initializing || !r->core_registered ||
++	    !r->irqs_registered || !p->recovery_resources.published)
++		ret = -ESHUTDOWN;
++	else if (p->recovery_status_node)
++		ret = 1;
++	spin_unlock_irqrestore(&r->lock, flags);
++	if (ret)
++		return ret == 1 ? 0 : ret;
++	if (!p->mhi_cntrl.cntrl_dev->kobj.sd)
++		return -ENODEV;
++	/* Namespace lookup may sleep: never perform it in request callbacks or
++	 * under runtime/device/action locks. Removal drops its rwsem before drain.
++	 */
++	kn = sysfs_get_dirent(p->mhi_cntrl.cntrl_dev->kobj.sd,
++			      "operational_recovery_status");
++	if (!kn)
++		return -ENOENT;
++	spin_lock_irqsave(&r->lock, flags);
++	if (r->detached || r->initializing || !r->core_registered ||
++	    !r->irqs_registered || !p->recovery_resources.published)
++		ret = -ESHUTDOWN;
++	else if (!p->recovery_status_node) {
++		p->recovery_status_node = kn;
++		kn = NULL;
++	}
++	spin_unlock_irqrestore(&r->lock, flags);
++	if (kn)
++		sysfs_put(kn);
++	return ret;
++}
++
++/* Runtime request_generation owns its short operation lease across this
++ * callback. The retained node ref survives all generations and callback join.
++ * notify_dirent performs the IRQ-safe wake; it does not reset or enqueue us.
++ */
++static void mhi_pci_recovery_requested(struct mhi_controller *c, u64 generation)
++{
++	struct mhi_pci_device *p = container_of(c, struct mhi_pci_device, mhi_cntrl);
++	struct mhi_recovery_runtime *r = c->recovery;
++	struct kernfs_node *kn = NULL;
++	unsigned long flags;
++
++	if (!r)
++		return;
++	spin_lock_irqsave(&r->lock, flags);
++	if (!r->detached && !r->initializing && r->blocked && r->requested &&
++	    r->context_generation == generation)
++		kn = p->recovery_status_node;
++	spin_unlock_irqrestore(&r->lock, flags);
++	if (kn)
++		sysfs_notify_dirent(kn);
++}
++
++/* Process entry has active sysfs/private ownership; no hardware action here.
++ * A reply, including failure, wakes observers to reconcile authoritative state.
++ */
++static void mhi_pci_recovery_status_changed(struct mhi_pci_device *p)
++{
++	struct mhi_recovery_runtime *r = p->mhi_cntrl.recovery;
++	struct kernfs_node *kn;
++	unsigned long flags;
++
++	if (!r)
++		return;
++	spin_lock_irqsave(&r->lock, flags);
++	kn = p->recovery_status_node;
++	spin_unlock_irqrestore(&r->lock, flags);
++	if (kn)
++		sysfs_notify_dirent(kn);
++}
++
++static const char *mhi_pci_recovery_phase_name(enum mhi_recovery_phase phase)
++{
++	switch (phase) {
++	case MHI_RECOVERY_BOOTING:
++		return "booting";
++	case MHI_RECOVERY_TRANSPORT_READY:
++		return "transport-ready";
++	case MHI_RECOVERY_QUIESCING:
++		return "quiescing";
++	case MHI_RECOVERY_RESETTING:
++		return "resetting";
++	case MHI_RECOVERY_DMA_FENCED:
++		return "dma-fenced";
++	case MHI_RECOVERY_FRESH_PBL:
++		return "fresh-pbl";
++	case MHI_RECOVERY_OLD_RETIRED:
++		return "old-retired";
++	case MHI_RECOVERY_STARTING:
++		return "starting";
++	case MHI_RECOVERY_START_FAILED:
++		return "start-failed";
++	case MHI_RECOVERY_UNAVAILABLE:
++		return "unavailable";
++	default:
++		return "unknown";
++	}
++}
++
++static ssize_t operational_recovery_status_show(struct device *dev,
++						struct device_attribute *attr, char *buf)
++{
++	struct mhi_pci_device *p = mhi_pci_recovery_user_owner(dev);
++	struct mhi_recovery_runtime *r;
++	unsigned long flags;
++	bool ready;
++	int len;
++
++	if (IS_ERR(p))
++		return PTR_ERR(p);
++	r = p->mhi_cntrl.recovery;
++	if (!r)
++		return sysfs_emit(buf,
++			"{\"version\":1,\"runtime\":false,\"phase\":\"unavailable\",\"generation\":0,"
++			"\"context_generation\":0,\"source_generation\":0,\"result\":%d}\n",
++			READ_ONCE(p->recovery_result));
++	/* Scalar state is sampled under its owner. No PM lock inversion,
++	 * allocation, MMIO or hardware readiness mutation occurs here.
++	 */
++	spin_lock_irqsave(&r->lock, flags);
++	ready = !r->initializing && !r->detached && !r->blocked && !r->requested &&
++		r->context_generation && r->epoch.generation == r->context_generation &&
++		r->power_up_generation == r->context_generation &&
++		r->epoch.phase == MHI_RECOVERY_TRANSPORT_READY &&
++		r->core_registered && r->irqs_registered && r->irqs_enabled;
++	len = sysfs_emit(buf,
++		"{\"version\":1,\"runtime\":true,"
++		"\"phase\":\"%s\","
++		"\"generation\":%llu,"
++		"\"context_generation\":%llu,"
++		"\"source_generation\":%llu,"
++		"\"start_generation\":%llu,"
++		"\"start_result\":%d,"
++		"\"start_attempted\":%s,"
++		"\"handoff_generation\":%llu,"
++		"\"retired_generation\":%llu,"
++		"\"joined_generation\":%llu,"
++		"\"power_up_generation\":%llu,"
++		"\"result\":%d,"
++		"\"abort_result\":%d,"
++		"\"reset_attempted\":%s,"
++		"\"effect_consumed\":%s,"
++		"\"dma_fenced\":%s,"
++		"\"old_retired\":%s,"
++		"\"retirement_verified\":%s,"
++		"\"blocked\":%s,"
++		"\"requested\":%s,"
++		"\"detached\":%s,"
++		"\"initializing\":%s,"
++		"\"core_registered\":%s,"
++		"\"irqs_registered\":%s,"
++		"\"irqs_enabled\":%s,"
++		"\"bhi_retained\":%s,"
++		"\"bhi_bytes\":%llu,"
++		"\"pm_refs\":%u,"
++		"\"observer_ready\":%s,"
++		"\"transport_ready\":%s}\n",
++		mhi_pci_recovery_phase_name(r->epoch.phase),
++		(unsigned long long)r->epoch.generation,
++		(unsigned long long)r->context_generation,
++		(unsigned long long)r->epoch.source_generation,
++		(unsigned long long)p->recovery_start_generation,
++		p->recovery_start_result,
++		p->recovery_start_attempted ? "true" : "false",
++		(unsigned long long)p->recovery_handoff_generation,
++		(unsigned long long)r->retired_generation,
++		(unsigned long long)r->joined_generation,
++		(unsigned long long)r->power_up_generation,
++		p->recovery_result,
++		p->recovery_abort_result,
++		p->recovery_attempted ? "true" : "false",
++		r->epoch.effect_consumed ? "true" : "false",
++		r->epoch.dma_fenced ? "true" : "false",
++		r->epoch.old_retired ? "true" : "false",
++		r->epoch.retirement_verified ? "true" : "false",
++		r->blocked ? "true" : "false",
++		r->requested ? "true" : "false",
++		r->detached ? "true" : "false",
++		r->initializing ? "true" : "false",
++		r->core_registered ? "true" : "false",
++		r->irqs_registered ? "true" : "false",
++		r->irqs_enabled ? "true" : "false",
++		r->bhi.image ? "true" : "false",
++		(unsigned long long)r->bhi.bytes,
++		p->recovery_pm_held,
++		p->recovery_status_node ? "true" : "false",
++		ready ? "true" : "false");
++	spin_unlock_irqrestore(&r->lock, flags);
++	return len;
++}
++
++static ssize_t operational_recovery_control_store(struct device *dev,
++						 struct device_attribute *attr,
++						 const char *buf, size_t count)
++{
++	struct mhi_pci_recovery_command command;
++	struct mhi_pci_device *p;
++	int ret;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	p = mhi_pci_recovery_user_owner(dev);
++	if (IS_ERR(p))
++		return PTR_ERR(p);
++	ret = mhi_pci_recovery_parse(buf, count, &command);
++	if (ret)
++		return ret;
++	if (system_state != SYSTEM_RUNNING)
++		return -ESHUTDOWN;
++	ret = mhi_pci_recovery_observe(p);
++	if (ret)
++		return ret;
++	if (command.action == MHI_PCI_RECOVERY_RECOVER)
++		ret = mhi_pci_recovery_run(p, command.generation);
++	else if (command.generation == 1)
++		ret = mhi_pci_recovery_first_start(p, command.generation);
++	else
++		ret = mhi_pci_recovery_start(p, command.generation);
++	mhi_pci_recovery_status_changed(p);
++	return ret ? ret : (ssize_t)count;
++}
++
++static DEVICE_ATTR(operational_recovery_status, 0400,
++		   operational_recovery_status_show, NULL);
++static DEVICE_ATTR(operational_recovery_control, 0200,
++		   NULL, operational_recovery_control_store);
++
++static umode_t mhi_pci_operational_visible(struct kobject *kobj,
++					  struct attribute *attr, int index)
++{
++	struct mhi_pci_device *p = dev_get_drvdata(kobj_to_dev(kobj));
++
++	if (!mhi_pci_recovery_mode() || !p || !p->recovery_private ||
++	    p->info != &mhi_embedded_sdx55_info)
++		return 0;
++	if (attr == &dev_attr_operational_recovery_status.attr)
++		return 0400;
++	if (attr == &dev_attr_operational_recovery_control.attr)
++		return 0200;
++	return 0;
++}
++
++static struct attribute *mhi_pci_operational_attrs[] = {
++	&dev_attr_operational_recovery_status.attr,
++	&dev_attr_operational_recovery_control.attr,
++	NULL,
++};
++static const struct attribute_group mhi_pci_operational_group = {
++	.attrs = mhi_pci_operational_attrs,
++	.is_visible = mhi_pci_operational_visible,
++};
++
+ static DEVICE_ATTR(retained_diagnostic_once, 0600,
+ 		   retained_diagnostic_once_show, retained_diagnostic_once_store);
+ static DEVICE_ATTR(retained_bootstrap_once, 0600,
+@@ -2497,6 +5031,7 @@
+ };
+ static const struct attribute_group *retained_diagnostic_groups[] = {
+ 	&retained_diagnostic_group,
++	&mhi_pci_operational_group,
+ 	NULL,
+ };
+ 
+@@ -2670,14 +5205,227 @@
  	return ret;
  }
  
@@ -3975,9 +4346,24 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 -	unsigned int dma_data_width;
 +	u64 dma_mask;
  	int err;
++
++	if (operational_recovery) {
++		if (!mhi_pci_recovery_mode())
++			return -EPERM;
++		if (info != &mhi_embedded_sdx55_info ||
++		    !of_machine_is_compatible("oneplus,instantnoodle") ||
++		    pdev->vendor != 0x17cb || pdev->device != 0x0306 ||
++		    pdev->subsystem_vendor != 0x17cb || pdev->subsystem_device != 0x010c ||
++		    pdev->is_virtfn)
++			return -ENODEV;
++		if (READ_ONCE(retained_diagnostic_consumed))
++			return -ESHUTDOWN;
++		return mhi_pci_recovery_probe(pdev, info, mhi_pci_recovery_requested);
++	}
  
  	if ((retained_probe_hold && !retained_diagnostic) ||
-@@ -2696,61 +5079,14 @@
+ 	    (retained_bootstrap && (!retained_diagnostic || !retained_probe_hold)) ||
+@@ -2696,61 +5444,14 @@
  	if (!mhi_pdev)
  		return -ENOMEM;
  
@@ -4043,7 +4429,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (err)
  		return err;
  
-@@ -2760,15 +5096,6 @@
+@@ -2760,15 +5461,6 @@
  
  	pci_set_drvdata(pdev, mhi_pdev);
  
@@ -4059,7 +4445,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* Have stored pci confspace at hand for restore in sudden PCI error.
  	 * cache the state locally and discard the PCI core one.
-@@ -2822,7 +5149,19 @@
+@@ -2822,7 +5514,19 @@
  static void mhi_pci_remove(struct pci_dev *pdev)
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
@@ -4080,7 +4466,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (mhi_cntrl->diagnostic_probe_hold) {
  		mhi_unregister_controller(mhi_cntrl);
-@@ -2866,7 +5205,21 @@
+@@ -2866,7 +5570,21 @@
  
  static void mhi_pci_shutdown(struct pci_dev *pdev)
  {
@@ -4102,7 +4488,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	pci_set_power_state(pdev, PCI_D3hot);
  }
  
-@@ -2874,6 +5227,11 @@
+@@ -2874,6 +5592,11 @@
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
@@ -4114,7 +4500,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
-@@ -2902,6 +5260,11 @@
+@@ -2902,6 +5625,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -4126,7 +4512,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
-@@ -2945,6 +5308,11 @@
+@@ -2945,6 +5673,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -4138,7 +4524,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return PCI_ERS_RESULT_DISCONNECT;
  
-@@ -2972,6 +5340,11 @@
+@@ -2972,6 +5705,11 @@
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  
@@ -4150,7 +4536,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return PCI_ERS_RESULT_DISCONNECT;
  
-@@ -3007,14 +5380,20 @@
+@@ -3007,14 +5745,20 @@
  {
  	struct pci_dev *pdev = to_pci_dev(dev);
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
@@ -4177,7 +4563,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
-@@ -3032,28 +5411,34 @@
+@@ -3032,28 +5776,34 @@
  		dev_err(&pdev->dev, "failed to suspend device: %d\n", err);
  		clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
  		mhi_pci_poll_start(mhi_pdev);
@@ -4220,7 +4606,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	err = pci_enable_device(pdev);
  	if (err)
-@@ -3074,7 +5459,7 @@
+@@ -3074,7 +5824,7 @@
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS)
@@ -4229,7 +4615,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* Exit M3, transition to M0 state */
  	err = mhi_pm_resume(mhi_cntrl);
-@@ -3090,7 +5475,7 @@
+@@ -3090,7 +5840,7 @@
  	/* It can be a remote wakeup (no mhi runtime_get), update access time */
  	pm_runtime_mark_last_busy(dev);
  
@@ -4238,7 +4624,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  err_recovery:
  	/* Fence poll work before recovery tears down the controller context. */
-@@ -3104,7 +5489,10 @@
+@@ -3104,7 +5854,10 @@
  	queue_work(system_long_wq, &mhi_pdev->recovery_work);
  	pm_runtime_mark_last_busy(dev);
  
@@ -4250,7 +4636,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static bool mhi_pci_fast_link_on(struct pci_dev *pdev)
-@@ -3136,7 +5524,8 @@
+@@ -3136,7 +5889,8 @@
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int ret;
  
@@ -4260,7 +4646,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  	    mhi_cntrl->ee != MHI_EE_AMSS ||
  	    test_and_set_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
-@@ -3198,15 +5587,38 @@
+@@ -3198,15 +5952,38 @@
  	return 0;
  }
  
@@ -4302,7 +4688,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	pm_runtime_disable(dev);
  	if (mhi_pci_fast_link_on(to_pci_dev(dev)))
  		ret = mhi_pci_fast_suspend(dev);
-@@ -3214,17 +5626,22 @@
+@@ -3214,17 +5991,22 @@
  		ret = mhi_pci_runtime_suspend(dev);
  	/* A failed suspend callback is not guaranteed a matching resume. */
  	if (ret)
@@ -4330,7 +4716,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* Depending the platform, device may have lost power (d3cold), we need
  	 * to resume it now to check its state and recover when necessary.
-@@ -3233,18 +5650,27 @@
+@@ -3233,18 +6015,27 @@
  		ret = mhi_pci_fast_resume(dev);
  	else
  		ret = mhi_pci_runtime_resume(dev);
@@ -4364,7 +4750,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* We want to stop all operations, hibernation does not guarantee that
  	 * device will be in the same state as before freezing, especially if
-@@ -3258,19 +5684,27 @@
+@@ -3258,19 +6049,27 @@
  		mhi_unprepare_after_power_down(mhi_cntrl);
  	}
  
@@ -4395,7 +4781,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	return 0;
  }
  
-@@ -3297,7 +5731,49 @@
+@@ -3297,7 +6096,49 @@
  	.dev_groups = retained_diagnostic_groups,
  	.sriov_configure = pci_sriov_configure_simple,
  };

@@ -56,6 +56,7 @@ static const struct mhi_pci_dev_info mhi_qcom_qdu100_info={.name="qdu100",.confi
 static int qdu100_sahara_fw;
 static bool retained_diagnostic=true,retained_probe_hold=true,retained_diagnostic_consumed;
 static bool retained_bootstrap,retained_transport;
+static bool operational_recovery __attribute__((unused));
 static int retained_diagnostic_lock;
 static struct device_driver driver={.name="qcom-pcie"};
 static struct device host={.id=0,.registered=true,.driver=&driver};
@@ -183,6 +184,14 @@ static void mhi_power_down(struct mhi_controller *c,bool graceful){transport_tea
 static void mhi_soc_reset(struct mhi_controller *c){transport_teardown++;}
 static int pci_set_power_state(struct pci_dev *p,int s){power_changes++;return 0;}
 static const char *pci_power_name(int state){return "state";}
+/* Operational selection is a separate composed suite; these leaves prohibit
+ * an accidental mode change in existing disabled/generic/diagnostic cases.
+ */
+static void mhi_pci_recovery_requested(struct mhi_controller *c, u64 generation)
+{ (void)c; (void)generation; assert(!"operational callback in legacy probe"); }
+static int mhi_pci_recovery_probe(struct pci_dev *dev,const struct mhi_pci_dev_info *info,
+ void (*request)(struct mhi_controller *,u64))
+{ (void)dev;(void)info;(void)request;assert(!"operational constructor in legacy probe");return -EOPNOTSUPP; }
 /* PROBE CODE */
 int main(int argc,char **argv){
  struct pci_device_id id={.driver_data=(uintptr_t)&mhi_embedded_sdx55_info};assert(argc==2);tc=argv[1];

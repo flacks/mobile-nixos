@@ -1,0 +1,46 @@
+{
+  "source": "/nix/store/61n56xm0f99hn5rzpl9nhj77malkcmzq-source",
+  "scope": "Pinned lookup/ref/removal and IRQ-safe poll/event notification contracts; no physical recovery evidence",
+  "references": [
+    {
+      "file": "include/linux/sysfs.h",
+      "name": "sysfs_get_dirent",
+      "definition": "static inline struct kernfs_node *sysfs_get_dirent(struct kernfs_node *parent,\n\t\t\t\t\t\t   const char *name)\n{\n\treturn kernfs_find_and_get(parent, name);\n}"
+    },
+    {
+      "file": "include/linux/sysfs.h",
+      "name": "sysfs_put",
+      "definition": "static inline void sysfs_put(struct kernfs_node *kn)\n{\n\tkernfs_put(kn);\n}"
+    },
+    {
+      "file": "include/linux/sysfs.h",
+      "name": "sysfs_notify_dirent",
+      "definition": "static inline void sysfs_notify_dirent(struct kernfs_node *kn)\n{\n\tkernfs_notify(kn);\n}"
+    },
+    {
+      "file": "fs/kernfs/file.c",
+      "name": "kernfs_notify",
+      "definition": "void kernfs_notify(struct kernfs_node *kn)\n{\n\tstatic DECLARE_WORK(kernfs_notify_work, kernfs_notify_workfn);\n\tunsigned long flags;\n\tstruct kernfs_open_node *on;\n\n\tif (WARN_ON(kernfs_type(kn) != KERNFS_FILE))\n\t\treturn;\n\n\t/* kick poll immediately */\n\trcu_read_lock();\n\ton = rcu_dereference(kn->attr.open);\n\tif (on) {\n\t\tatomic_inc(&on->event);\n\t\twake_up_interruptible(&on->poll);\n\t}\n\trcu_read_unlock();\n\n\t/* schedule work to kick fsnotify */\n\tspin_lock_irqsave(&kernfs_notify_lock, flags);\n\tif (!kn->attr.notify_next) {\n\t\tkernfs_get(kn);\n\t\tkn->attr.notify_next = kernfs_notify_list;\n\t\tkernfs_notify_list = kn;\n\t\tschedule_work(&kernfs_notify_work);\n\t}\n\tspin_unlock_irqrestore(&kernfs_notify_lock, flags);\n}"
+    },
+    {
+      "file": "fs/kernfs/file.c",
+      "name": "kernfs_generic_poll",
+      "definition": "__poll_t kernfs_generic_poll(struct kernfs_open_file *of, poll_table *wait)\n{\n\tstruct kernfs_open_node *on = of_on(of);\n\n\tpoll_wait(of->file, &on->poll, wait);\n\n\tif (of->event != atomic_read(&on->event))\n\t\treturn DEFAULT_POLLMASK|EPOLLERR|EPOLLPRI;\n\n\treturn DEFAULT_POLLMASK;\n}"
+    },
+    {
+      "file": "fs/kernfs/file.c",
+      "name": "kernfs_seq_show",
+      "definition": "static int kernfs_seq_show(struct seq_file *sf, void *v)\n{\n\tstruct kernfs_open_file *of = sf->private;\n\n\tof->event = atomic_read(&of_on(of)->event);\n\n\treturn of->kn->attr.ops->seq_show(sf, v);\n}"
+    },
+    {
+      "file": "fs/kernfs/dir.c",
+      "name": "kernfs_find_and_get_ns",
+      "definition": "struct kernfs_node *kernfs_find_and_get_ns(struct kernfs_node *parent,\n\t\t\t\t\t   const char *name,\n\t\t\t\t\t   const struct ns_common *ns)\n{\n\tstruct kernfs_node *kn;\n\tstruct kernfs_root *root = kernfs_root(parent);\n\n\tdown_read(&root->kernfs_rwsem);\n\tkn = kernfs_find_ns(parent, name, ns);\n\tkernfs_get(kn);\n\tup_read(&root->kernfs_rwsem);\n\n\treturn kn;\n}"
+    },
+    {
+      "file": "fs/kernfs/dir.c",
+      "name": "kernfs_drain",
+      "definition": "static void kernfs_drain(struct kernfs_node *kn, bool drop_supers)\n\t__releases(&kernfs_root(kn)->kernfs_rwsem)\n\t__acquires(&kernfs_root(kn)->kernfs_rwsem)\n{\n\tstruct kernfs_root *root = kernfs_root(kn);\n\n\tlockdep_assert_held_write(&root->kernfs_rwsem);\n\tWARN_ON_ONCE(kernfs_active(kn));\n\n\t/*\n\t * Skip draining if already fully drained. This avoids draining and its\n\t * lockdep annotations for nodes which have never been activated\n\t * allowing embedding kernfs_remove() in create error paths without\n\t * worrying about draining.\n\t */\n\tif (atomic_read(&kn->active) == KN_DEACTIVATED_BIAS &&\n\t    !kernfs_should_drain_open_files(kn))\n\t\treturn;\n\n\tup_write(&root->kernfs_rwsem);\n\tif (drop_supers)\n\t\tup_read(&root->kernfs_supers_rwsem);\n\n\tif (kernfs_lockdep(kn)) {\n\t\trwsem_acquire(&kn->dep_map, 0, 0, _RET_IP_);\n\t\tif (atomic_read(&kn->active) != KN_DEACTIVATED_BIAS)\n\t\t\tlock_contended(&kn->dep_map, _RET_IP_);\n\t}\n\n\twait_event(root->deactivate_waitq,\n\t\t   atomic_read(&kn->active) == KN_DEACTIVATED_BIAS);\n\n\tif (kernfs_lockdep(kn)) {\n\t\tlock_acquired(&kn->dep_map, _RET_IP_);\n\t\trwsem_release(&kn->dep_map, _RET_IP_);\n\t}\n\n\tif (kernfs_should_drain_open_files(kn))\n\t\tkernfs_drain_open_files(kn);\n\n\tif (drop_supers)\n\t\tdown_read(&root->kernfs_supers_rwsem);\n\tdown_write(&root->kernfs_rwsem);\n}"
+    }
+  ]
+}
