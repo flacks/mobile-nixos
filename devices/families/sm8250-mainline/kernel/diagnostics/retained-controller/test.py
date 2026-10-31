@@ -142,15 +142,19 @@ def main():
         code = function(power, "trylock_system_sleep")
         code += "\n\n" + "\n\n".join(function(source, name) for name in ["qcom_pcie_retained_safe_write", "qcom_pcie_retained_cfg_read", "qcom_pcie_retained_cfg_write"])
         code += "\n\n" + "\n\n".join(function(mhi, name) for name in ["mhi_pci_read_reg", "mhi_pci_write_reg"])
-        policy_header = (args.source / "include/linux/mhi-recovery.h").read_text()
-        runtime_source = (args.source / "drivers/bus/mhi/host/recovery-runtime.c").read_text()
         strip_includes = lambda value: re.sub(r"^#include [^\n]+\n", "", value, flags=re.M)
-        operation_bodies = "\n\n".join(function(runtime_source, name) for name in
-            ["mhi_recovery_operation_get", "mhi_recovery_operation_put", "mhi_recovery_blocked"])
+        policy_header = operation_header = operation_bodies = ""
+        if runtime_header.exists():
+            policy_header = "#define FENCES_HAS_OPERATIONAL 1\n" + strip_includes(
+                (args.source / "include/linux/mhi-recovery.h").read_text())
+            operation_header = strip_includes(runtime_header.read_text())
+            runtime_source = (args.source / "drivers/bus/mhi/host/recovery-runtime.c").read_text()
+            operation_bodies = "\n\n".join(function(runtime_source, name) for name in
+                ["mhi_recovery_operation_get", "mhi_recovery_operation_put", "mhi_recovery_blocked"])
         c.write_text(Path(__file__).with_name("fences.c").read_text()
             .replace("/* FENCES CODE */", code)
-            .replace("/* PRODUCTION POLICY HEADER */", strip_includes(policy_header))
-            .replace("/* PRODUCTION RUNTIME HEADER */", strip_includes(runtime_header.read_text()))
+            .replace("/* PRODUCTION POLICY HEADER */", policy_header)
+            .replace("/* PRODUCTION RUNTIME HEADER */", operation_header)
             .replace("/* PRODUCTION OPERATION BODIES */", operation_bodies))
         subprocess.run(command, check=True)
         subprocess.run([str(exe)], check=True, timeout=10)

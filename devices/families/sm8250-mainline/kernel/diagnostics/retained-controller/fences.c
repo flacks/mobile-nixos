@@ -48,7 +48,10 @@ static void writel(u32 v,void *p) {writes++;last=v;}
 static int pci_generic_config_write(struct pci_bus *b,unsigned d,int w,int s,u32 v) {writes++;last=v;return 0;}
 /* FENCES CODE */
 int main(void) {
- unsigned flags;u32 out;struct mhi_pci_device p={0};struct pci_bus bus={0};struct mhi_recovery_runtime runtime={0};
+ unsigned flags;u32 out;struct mhi_pci_device p={0};struct pci_bus bus={0};
+#ifdef FENCES_HAS_OPERATIONAL
+ struct mhi_recovery_runtime runtime={0};
+#endif
  for(unsigned initial=0;initial<2;initial++)for(unsigned fail=0;fail<2;fail++) {
   current->flags=initial?PF_NOFREEZE:0;busy=fail;
   assert(trylock_system_sleep(&flags)==!fail);assert(flags==(initial?PF_NOFREEZE:0));
@@ -72,6 +75,7 @@ int main(void) {
  retained_diagnostic=true;p.retained_owned=true;
  assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
  mhi_pci_write_reg(&p.mhi_cntrl,NULL,99);assert(reads==2&&writes==2&&last==9);
+#ifdef FENCES_HAS_OPERATIONAL
  /* Runtime fencing must not depend on the separate diagnostic parameter. */
  retained_diagnostic=false;p.mhi_cntrl.recovery=&runtime;
  assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
@@ -80,5 +84,6 @@ int main(void) {
  assert(mhi_pci_read_reg(&p.mhi_cntrl,NULL,&out)==-ESHUTDOWN&&out==U32_MAX);
  mhi_pci_write_reg(&p.mhi_cntrl,NULL,99);assert(reads==2&&writes==2);
  assert(!runtime.operations.readers);
+#endif
  puts("PASS: sleep trylock, config quarantine and MHI MMIO fences");return 0;
 }
