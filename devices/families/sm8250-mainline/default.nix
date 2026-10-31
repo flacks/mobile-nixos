@@ -55,6 +55,7 @@ let
       "stackclashprotection"
     ];
     strictDeps = true;
+    passthru.features.inheritedSaharaTransport = true;
     buildPhase = ''
       runHook preBuild
       $CC -std=gnu11 -O2 -Wall -Wextra -Wpedantic -Werror \
