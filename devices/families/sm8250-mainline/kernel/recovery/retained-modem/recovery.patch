@@ -5140,12 +5140,13 @@ diff --git a/drivers/bus/mhi/host/recovery-internal.h b/drivers/bus/mhi/host/rec
 new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-internal.h
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,116 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 +#ifndef _MHI_RECOVERY_INTERNAL_H
 +#define _MHI_RECOVERY_INTERNAL_H
 +
++#include <linux/mhi-recovery-client.h>
 +#include <linux/mhi-recovery.h>
 +#include <linux/mutex.h>
 +#include <linux/spinlock.h>
@@ -5215,15 +5216,11 @@ new file mode 100644
 + * forbids touching detachable backing resources. Normal recovery blocking
 + * still permits qualified cleanup; permanent detach never reopens this gate.
 + */
-+int mhi_recovery_operation_get(struct mhi_controller *mhi_cntrl);
-+void mhi_recovery_operation_put(struct mhi_controller *mhi_cntrl, int token);
 +/* Sleepable, called outside operation tokens: close and join short users only.
 + * Does not create a DMA fence, free contexts, join long cleanup or remove IRQs.
 + * Controller teardown must also serialize hardware actions and drain resources.
 + */
 +int mhi_recovery_detach(struct mhi_controller *mhi_cntrl);
-+bool mhi_recovery_blocked(struct mhi_controller *mhi_cntrl);
-+u64 mhi_recovery_context_generation(struct mhi_controller *mhi_cntrl);
 +void mhi_recovery_child_init(struct mhi_device *mhi_dev);
 +void mhi_recovery_child_retired(struct mhi_device *mhi_dev);
 +/* Token0 means disabled; a positive SRCU token must be put; errors are negative. */
@@ -6651,6 +6648,32 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  
  static bool qcom_pcie_fast_link_on(struct qcom_pcie *pcie)
  {
+diff --git a/include/linux/mhi-recovery-client.h b/include/linux/mhi-recovery-client.h
+new file mode 100644
+--- /dev/null
++++ b/include/linux/mhi-recovery-client.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
++#ifndef _LINUX_MHI_RECOVERY_CLIENT_H
++#define _LINUX_MHI_RECOVERY_CLIENT_H
++
++#include <linux/types.h>
++
++struct mhi_controller;
++
++/* A registered client retains its MHI device while holding this short lease.
++ * A positive token belongs to a recovery owner; zero is an ordinary controller.
++ * The lease joins CPU lifetime but does not grant hardware admission. Check
++ * blocked/current context and the actual child's generation/retired identity
++ * before an external command and before accepting its acknowledgment.
++ */
++int mhi_recovery_operation_get(struct mhi_controller *mhi_cntrl);
++void mhi_recovery_operation_put(struct mhi_controller *mhi_cntrl, int token);
++bool mhi_recovery_blocked(struct mhi_controller *mhi_cntrl);
++u64 mhi_recovery_context_generation(struct mhi_controller *mhi_cntrl);
++
++#endif
 diff --git a/include/linux/mhi-recovery.h b/include/linux/mhi-recovery.h
 new file mode 100644
 --- /dev/null

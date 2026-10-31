@@ -20,6 +20,11 @@ assert kernel.drvPath == expectedKernelDrv;
 assert kernel.system == "aarch64-linux";
 assert builtins.length compilerFlags == 1 && lib.hasInfix "ccache" compiler;
 kernel.overrideAttrs (old: {
+  passthru = (old.passthru or { }) // {
+    features = (old.passthru.features or { }) // {
+      operationalModemRecovery = true;
+    };
+  };
   preConfigure = ''
     test "$(uname -m)" = aarch64
     test -x ${lib.escapeShellArg compiler}
