@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <linux/mhi-recovery.h>
 
 struct device { unsigned int identity; };
@@ -261,6 +262,135 @@ static void test_generation_never_wraps(void)
 	cases++;
 }
 
+/* Policy cannot prove an opened runtime context; its PCI consumer must check
+ * that separately. A fully retired predecessor permits a distinct new effect.
+ */
+static void test_starting_can_retire_a_new_current_context(void)
+{
+	struct mhi_recovery_epoch epoch;
+	struct mhi_recovery_quiescence q = quiet(2);
+	struct mhi_recovery_witness f = fence(1, 2);
+
+	attempted(&epoch);
+	assert(complete_fence(&epoch, &f) == 0);
+	assert(mhi_recovery_retired(&epoch) == 0);
+	assert(mhi_recovery_starting(&epoch) == 0);
+	assert(mhi_recovery_admit(&epoch, 2) == 0);
+	assert(epoch.source_generation == 2 && !epoch.effect_consumed);
+	assert(!mhi_recovery_can_return_buffer(&epoch, 2));
+	assert(mhi_recovery_effect_begin(&epoch, &q) == 0);
+	assert(epoch.generation == 3 && epoch.source_generation == 2);
+	assert(!mhi_recovery_can_retire(&epoch, 2));
+	cases++;
+}
+
+static void retired_starting(struct mhi_recovery_epoch *epoch)
+{
+	struct mhi_recovery_witness f = fence(1, 2);
+
+	attempted(epoch);
+	assert(complete_fence(epoch, &f) == 0);
+	assert(mhi_recovery_retired(epoch) == 0);
+	assert(mhi_recovery_starting(epoch) == 0);
+}
+
+static void test_failed_current_start_has_no_retirement_authority(void)
+{
+	struct mhi_recovery_epoch epoch;
+	struct mhi_recovery_witness old = fence(1, 2), current = fence(2, 3);
+	struct mhi_recovery_quiescence q = quiet(2);
+
+	assert(mhi_recovery_init(&epoch, &endpoint, &domain) == 0);
+	assert(mhi_recovery_start_failed(&epoch, 1) == 0);
+	assert(epoch.phase == MHI_RECOVERY_START_FAILED);
+	assert(!mhi_recovery_can_return_buffer(&epoch, 1));
+	assert(mhi_recovery_transport_ready(&epoch, 1) == -EPERM);
+	assert(mhi_recovery_admit(&epoch, 1) == 0);
+	mhi_recovery_abort(&epoch);
+	assert(epoch.phase == MHI_RECOVERY_START_FAILED && !epoch.effect_consumed);
+	cases++;
+
+	retired_starting(&epoch);
+	assert(mhi_recovery_start_failed(&epoch, 2) == 0);
+	assert(epoch.phase == MHI_RECOVERY_START_FAILED && epoch.old_retired);
+	struct mhi_recovery_epoch unchanged = epoch;
+	assert(mhi_recovery_start_failed(&epoch, 2) == 0);
+	assert(!memcmp(&unchanged, &epoch, sizeof(epoch)));
+	assert(!mhi_recovery_can_return_buffer(&epoch, 2));
+	assert(mhi_recovery_transport_ready(&epoch, 2) == -EPERM);
+	assert(mhi_recovery_admit(&epoch, 2) == 0);
+	mhi_recovery_abort(&epoch);
+	assert(epoch.phase == MHI_RECOVERY_START_FAILED && epoch.source_generation == 2);
+	assert(!epoch.effect_consumed && !mhi_recovery_can_return_buffer(&epoch, 2));
+	assert(mhi_recovery_admit(&epoch, 2) == 0);
+	assert(epoch.source_generation == 2 && !epoch.effect_consumed && !epoch.dma_fenced &&
+	       !epoch.retirement_verified && !epoch.old_retired);
+	assert(mhi_recovery_effect_begin(&epoch, &q) == 0);
+	assert(epoch.generation == 3 && epoch.source_generation == 2);
+	assert(complete_fence(&epoch, &old) == -ESTALE);
+	assert(!mhi_recovery_can_retire(&epoch, 2));
+	assert(complete_fence(&epoch, &current) == 0);
+	assert(mhi_recovery_can_retire(&epoch, 2));
+	assert(!mhi_recovery_can_retire(&epoch, 1) && !mhi_recovery_can_retire(&epoch, 3));
+	cases++;
+}
+
+static void test_failed_start_requires_a_complete_predecessor(void)
+{
+	struct mhi_recovery_epoch epoch, unchanged;
+	unsigned int i;
+
+	for (i = 0; i < 6; i++) {
+		retired_starting(&epoch);
+		switch (i) {
+		case 0: epoch.effect_consumed = false; break;
+		case 1: epoch.dma_fenced = false; break;
+		case 2: epoch.retirement_verified = false; break;
+		case 3: epoch.old_retired = false; break;
+		case 4: epoch.source_generation = 0; break;
+		case 5: epoch.source_generation = 2; break;
+		}
+		unchanged = epoch;
+		assert(mhi_recovery_start_failed(&epoch, 2) < 0);
+		assert(!memcmp(&unchanged, &epoch, sizeof(epoch)));
+		assert(mhi_recovery_admit(&epoch, 2) < 0);
+		assert(!memcmp(&unchanged, &epoch, sizeof(epoch)));
+		/* A corrupted status label is not a proof of an opened context. */
+		epoch.phase = MHI_RECOVERY_START_FAILED;
+		unchanged = epoch;
+		assert(mhi_recovery_admit(&epoch, 2) < 0);
+		assert(!memcmp(&unchanged, &epoch, sizeof(epoch)));
+		cases++;
+	}
+	for (i = 0; i < 6; i++) {
+		attempted(&epoch);
+		epoch.phase = (enum mhi_recovery_phase[]){ MHI_RECOVERY_QUIESCING,
+			MHI_RECOVERY_RESETTING, MHI_RECOVERY_DMA_FENCED, MHI_RECOVERY_FRESH_PBL,
+			MHI_RECOVERY_OLD_RETIRED, MHI_RECOVERY_UNAVAILABLE }[i];
+		unchanged = epoch;
+		assert(mhi_recovery_start_failed(&epoch, 2) < 0);
+		assert(!memcmp(&unchanged, &epoch, sizeof(epoch)));
+		cases++;
+	}
+	for (i = 0; i < 3; i++) {
+		retired_starting(&epoch);
+		assert(mhi_recovery_start_failed(&epoch, 2) == 0);
+		assert(mhi_recovery_admit(&epoch, 2) == 0);
+		mhi_recovery_abort(&epoch);
+		if (i == 0) epoch.source_generation = 1;
+		if (i == 1) epoch.origin_phase = MHI_RECOVERY_TRANSPORT_READY;
+		if (i == 2) epoch.effect_consumed = true;
+		unchanged = epoch;
+		assert(mhi_recovery_admit(&epoch, 2) < 0);
+		assert(!memcmp(&unchanged, &epoch, sizeof(epoch)));
+		cases++;
+	}
+	retired_starting(&epoch); unchanged = epoch;
+	assert(mhi_recovery_start_failed(&epoch, 1) == -ESTALE);
+	assert(!memcmp(&unchanged, &epoch, sizeof(epoch)));
+	cases++;
+}
+
 int main(void)
 {
 	test_admission_and_replay();
@@ -271,6 +401,9 @@ int main(void)
 	test_repeated_ready_generations_are_distinct();
 	test_abort_does_not_replay_or_free_ambiguous_effect();
 	test_generation_never_wraps();
+	test_starting_can_retire_a_new_current_context();
+	test_failed_current_start_has_no_retirement_authority();
+	test_failed_start_requires_a_complete_predecessor();
 	printf("PASS: %u actual-C generation/retirement policy cases\n", cases);
 	return 0;
 }

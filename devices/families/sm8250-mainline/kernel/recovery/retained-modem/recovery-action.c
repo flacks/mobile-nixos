@@ -7,6 +7,9 @@ static struct mhi_pci_device *active_owner;
 static unsigned resets, begins, aborts, joins, retirements, handbacks;
 static unsigned old_owners = 1;
 static bool controller_owned;
+static u64 transaction_old_generation=1;
+static int mhi_pci_recovery_owner_check(struct mhi_pci_device *p)
+{ all_locked(); REQUIRE(p==active_owner); return is("owner-refuses") ? -EXDEV : 0; }
 static struct work_struct *current_work(void)
 { return is("self-worker") ? &active_owner->mhi_cntrl.st_worker : NULL; }
 static int mhi_pci_recovery_quiesce(struct mhi_pci_device *p,
@@ -14,7 +17,7 @@ static int mhi_pci_recovery_quiesce(struct mhi_pci_device *p,
 {
 	struct mhi_recovery_runtime *r = p->mhi_cntrl.recovery;
 	all_locked(); REQUIRE(r->epoch.phase == MHI_RECOVERY_QUIESCING);
-	REQUIRE(pm_gets == 3 && disables == 3 && old_owners == 1);
+	REQUIRE(pm_gets - pm_puts == 3 && disables - enables == 3 && old_owners == 1);
 	r->blocked = p->retained_owned = true;
 	r->irqs_enabled = false;
 	if (is("quiesce-fails") || is("repeat-quiesce")) return -EIO;
@@ -28,10 +31,10 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 {
 	struct mhi_recovery_runtime *r = active_owner->mhi_cntrl.recovery;
 	int ret;
-	all_locked(); REQUIRE(ep == &endpoint && d == &domain && generation == 2);
+	all_locked(); REQUIRE(ep == &endpoint && d == &domain && generation == transaction_old_generation + 1);
 	REQUIRE(r->blocked && active_owner->retained_owned && !r->irqs_enabled);
 	begins++; *attempted = false;
-	if (is("controller-refuses") || is("repeat-pre-effect")) return -EINVAL;
+	if (is("controller-refuses") || is("repeat-pre-effect") || is("current-repeat-pre-effect")) return -EINVAL;
 	if (is("missing-callback")) {
 		controller_owned = *attempted = true; resets++;
 		return 0;
@@ -51,17 +54,17 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	controller_owned = true;
 	if (is("missing-attempt")) return 0;
 	*attempted = true; resets++;
-	return is("cycle-fails") || is("abort-fails") || is("repeat-consumed") ? -ETIMEDOUT : 0;
+	return is("cycle-fails") || is("abort-fails") || is("repeat-consumed") || is("current-repeat-consumed") ? -ETIMEDOUT : 0;
 }
 int qcom_pcie_recovery_check(struct pci_dev *ep, struct iommu_domain *d, u64 generation)
 {
-	all_locked(); REQUIRE(ep == &endpoint && d == &domain && generation == 2);
+	all_locked(); REQUIRE(ep == &endpoint && d == &domain && generation == transaction_old_generation + 1);
 	REQUIRE(controller_owned);
 	return 0;
 }
 int qcom_pcie_recovery_abort(struct pci_dev *ep, u64 generation)
 {
-	all_locked(); REQUIRE(ep == &endpoint && generation == 2 && controller_owned);
+	all_locked(); REQUIRE(ep == &endpoint && generation == transaction_old_generation + 1 && controller_owned);
 	aborts++;
 	return is("abort-fails") ? -EIO : 0;
 }
@@ -73,7 +76,7 @@ static int mhi_pci_recovery_dma_fence(struct mhi_pci_device *p)
 	REQUIRE(old_owners == 1);
 	if (is("dma-fence-fails")) return -EIO;
 	r->witness = (struct mhi_recovery_witness) { .endpoint = &endpoint.dev,
-		.domain = &domain, .source_generation = 1, .generation = 2,
+		.domain = &domain, .source_generation = transaction_old_generation, .generation = transaction_old_generation + 1,
 		.reset_asserted = true, .reset_hold_complete = true, .link_restored = true,
 		.master_clear = true, .pbl_fresh = true, .contexts_cleared = true };
 	return mhi_recovery_record_dma_fence(&r->epoch, &r->witness);
@@ -81,12 +84,13 @@ static int mhi_pci_recovery_dma_fence(struct mhi_pci_device *p)
 int mhi_recovery_drain_old_users(struct mhi_controller *c, u64 generation)
 {
 	struct mhi_recovery_runtime *r = c->recovery;
-	all_locked(); REQUIRE(generation == 1 && old_owners == 1);
+	all_locked(); REQUIRE(generation == transaction_old_generation && old_owners == 1);
 	REQUIRE(mhi_recovery_can_return_buffer(&r->epoch, generation));
 	joins++;
 	if (is("drain-fails")) return -EBUSY;
 	r->draining = r->users_drained = true;
 	r->joined_generation = generation;
+	r->bhi.inflight = false;
 	return 0;
 }
 int mhi_recovery_retire_contexts(struct mhi_controller *c, u64 generation)
@@ -95,6 +99,7 @@ int mhi_recovery_retire_contexts(struct mhi_controller *c, u64 generation)
 	all_locked(); REQUIRE(r->joined_generation == generation && old_owners == 1);
 	REQUIRE(mhi_recovery_can_retire(&r->epoch, generation));
 	if (is("context-release-refuses")) return -ESTALE;
+	r->bhi.image = NULL; r->bhi.bytes = 0;
 	old_owners--; retirements++;
 	REQUIRE(!mhi_recovery_retired(&r->epoch));
 	r->retired_generation = generation;
@@ -103,8 +108,8 @@ int mhi_recovery_retire_contexts(struct mhi_controller *c, u64 generation)
 int qcom_pcie_recovery_handoff(struct pci_dev *ep, u64 generation)
 {
 	struct mhi_recovery_runtime *r = active_owner->mhi_cntrl.recovery;
-	all_locked(); REQUIRE(ep == &endpoint && generation == 2 && controller_owned);
-	REQUIRE(!old_owners && r->epoch.old_retired && r->retired_generation == 1);
+	all_locked(); REQUIRE(ep == &endpoint && generation == transaction_old_generation + 1 && controller_owned);
+	REQUIRE(!old_owners && r->epoch.old_retired && r->retired_generation == transaction_old_generation);
 	handbacks++;
 	if (is("handoff-fails")) return -EIO;
 	controller_owned = false;
@@ -133,12 +138,53 @@ int main(int argc, char **argv)
 	if (is("unavailable")) runtime.epoch.phase = MHI_RECOVERY_UNAVAILABLE;
 	if (is("busy-phase")) runtime.epoch.phase = MHI_RECOVERY_STARTING;
 	if (is("max-generation")) runtime.context_generation = runtime.epoch.generation = generation = U64_MAX;
+	bool current_case=!strncmp(mode,"current-",8);
+	bool current_bad=false;
+	if(current_case){
+		generation=runtime.context_generation=runtime.epoch.generation=2;
+		runtime.epoch.source_generation=runtime.retired_generation=runtime.joined_generation=1;
+		runtime.epoch.phase=MHI_RECOVERY_STARTING;
+		runtime.epoch.effect_consumed=runtime.epoch.dma_fenced=runtime.epoch.retirement_verified=runtime.epoch.old_retired=true;
+		runtime.core_registered=runtime.irqs_registered=true;
+		runtime.blocked=runtime.requested=p.retained_owned=true;
+		runtime.power_up_generation=p.recovery_start_generation=p.recovery_handoff_generation=2;
+		runtime.witness=(struct mhi_recovery_witness){.endpoint=&endpoint.dev,.domain=&domain,
+			.generation=2,.source_generation=1,.reset_asserted=true,.reset_hold_complete=true,
+			.link_restored=true,.master_clear=true,.pbl_fresh=true,.contexts_cleared=true,.callbacks_drained=true};
+		if(is("current-failed")||is("current-repeat-pre-effect"))REQUIRE(!mhi_recovery_start_failed(&runtime.epoch,2));
+		if(is("current-unclaimed"))runtime.power_up_generation=0;
+		if(is("current-prior-claim"))runtime.power_up_generation=1;
+		if(is("current-bhi")||is("current-stale-bhi")){
+			runtime.bhi.image=(void*)&p;runtime.bhi.inflight=true;
+			runtime.bhi.generation=is("current-bhi")?2:1;
+			if(is("current-stale-bhi"))current_bad=true;
+		}
+		if(is("current-not-opened")||is("current-forged-failed")){
+			runtime.context_generation=generation=1;current_bad=true;
+			if(is("current-forged-failed"))runtime.epoch.phase=MHI_RECOVERY_START_FAILED;
+		}
+		if(is("current-missing-decision")){p.recovery_start_generation=0;current_bad=true;}
+		if(is("current-missing-handback")){p.recovery_handoff_generation=0;current_bad=true;}
+		if(is("current-missing-join")){runtime.joined_generation=0;current_bad=true;}
+		if(is("current-missing-retirement")){runtime.retired_generation=0;current_bad=true;}
+		if(is("current-incomplete-witness")){runtime.witness.callbacks_drained=false;current_bad=true;}
+		if(is("current-foreign-witness")){runtime.witness.domain=&foreign;current_bad=true;}
+		if(is("current-unavailable")){runtime.epoch.phase=MHI_RECOVERY_UNAVAILABLE;current_bad=true;}
+	}
+	transaction_old_generation=generation;
+	if(current_bad){
+		struct mhi_recovery_epoch before=runtime.epoch;
+		REQUIRE(mhi_pci_recovery_run(&p,generation)<0);
+		REQUIRE(!resets&&!begins&&!aborts&&!retirements&&!pm_gets&&!p.recovery_pm_held);
+		REQUIRE(!memcmp(&before,&runtime.epoch,sizeof(before))&&old_owners==1);
+		return 0;
+	}
 	ret = mhi_pci_recovery_run(&p, generation);
-	bool successful = is("success") || is("duplicate-completed") || is("late-old-request") || is("duplicate-before-effect");
+	bool successful = is("success") || is("duplicate-completed") || is("late-old-request") || is("duplicate-before-effect") || (current_case&&!is("current-repeat-pre-effect")&&!is("current-repeat-consumed"));
 	if (successful) {
 		REQUIRE(!ret && resets == 1 && begins == 1 && !aborts);
 		REQUIRE(retirements == 1 && handbacks == 1 && !old_owners && !controller_owned);
-		REQUIRE(runtime.epoch.phase == MHI_RECOVERY_OLD_RETIRED && p.recovery_handoff_generation == 2);
+		REQUIRE(runtime.epoch.phase == MHI_RECOVERY_OLD_RETIRED && p.recovery_handoff_generation == transaction_old_generation + 1);
 		REQUIRE(!p.recovery_result && p.recovery_attempted && !p.recovery_pm_held);
 		baseline();
 		if (is("duplicate-completed")) {
@@ -156,7 +202,7 @@ int main(int argc, char **argv)
 	} else {
 		REQUIRE(ret < 0);
 		bool preflight = is("disabled") || is("stale-generation") || is("self-worker") ||
-			is("atomic-context") || is("irqs-disabled") ||
+			is("atomic-context") || is("irqs-disabled") || is("owner-refuses") ||
 			is("unavailable") || is("busy-phase") || is("lock-endpoint") || is("max-generation");
 		if (preflight) {
 			REQUIRE(!resets && !begins && !aborts && p.recovery_result == -ENODATA);
@@ -168,20 +214,20 @@ int main(int argc, char **argv)
 			else REQUIRE(old_owners == 1 && !retirements);
 			bool no_effect = is("quiesce-fails") || is("controller-refuses") ||
 				is("callback-refuses") || is("callback-irqs") || is("callback-owner") ||
-				is("repeat-pre-effect") || is("repeat-quiesce");
-			if (no_effect) REQUIRE(!resets && !aborts && !runtime.epoch.effect_consumed && runtime.epoch.phase == MHI_RECOVERY_BOOTING);
+				is("repeat-pre-effect") || is("repeat-quiesce") || is("current-repeat-pre-effect");
+			if (no_effect) REQUIRE(!resets && !aborts && !runtime.epoch.effect_consumed && runtime.epoch.phase == (current_case?MHI_RECOVERY_START_FAILED:MHI_RECOVERY_BOOTING));
 			else REQUIRE(runtime.epoch.phase == MHI_RECOVERY_UNAVAILABLE);
 			if (is("missing-callback")) REQUIRE(!runtime.epoch.effect_consumed && resets == 1 && aborts == 1);
 			if (is("missing-attempt")) REQUIRE(runtime.epoch.effect_consumed && !resets && aborts == 1);
 			if (is("abort-fails")) REQUIRE(ret == -ETIMEDOUT && p.recovery_abort_result == -EIO);
-			if (is("repeat-pre-effect") || is("repeat-quiesce")) {
+			if (is("repeat-pre-effect") || is("repeat-quiesce") || is("current-repeat-pre-effect")) {
 				injecting = false;
-				REQUIRE(!mhi_pci_recovery_run(&p, 1));
+				REQUIRE(!mhi_pci_recovery_run(&p, generation));
 				REQUIRE(resets == 1 && pm_gets == 3 && disables == 3 && !old_owners); baseline();
 			}
-			if (is("repeat-consumed")) {
+			if (is("repeat-consumed") || is("current-repeat-consumed")) {
 				injecting = false;
-				REQUIRE(mhi_pci_recovery_run(&p, 1) == -ESHUTDOWN);
+				REQUIRE(mhi_pci_recovery_run(&p, generation) == -ESHUTDOWN);
 				REQUIRE(resets == 1 && begins == 1 && pm_gets == 3 && p.recovery_pm_held == 3);
 			}
 		}

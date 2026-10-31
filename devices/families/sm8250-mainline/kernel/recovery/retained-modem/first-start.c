@@ -86,6 +86,7 @@ static void mod_timer(struct timer_list *t,unsigned long expires)
 { REQUIRE(t==&active_owner->health_check_timer&&expires==jiffies+HEALTH_CHECK_PERIOD&&runtime.operations.unused>0); }
 static void mhi_pci_poll_start(struct mhi_pci_device *p)
 { REQUIRE(p==active_owner&&!p->retained_owned&&!runtime.blocked&&runtime.operations.unused>0);polls++; }
+/* ACTUAL_START_FAILURE */
 /* ACTUAL_LAUNCH */
 /* ACTUAL_FIRST_START */
 int main(int argc,char **argv)
@@ -127,7 +128,7 @@ int main(int argc,char **argv)
         if(is("repeat-completed")){REQUIRE(!mhi_pci_recovery_first_start(&p,1));REQUIRE(prepares==1&&grants==1&&startups==1&&pm_gets==3);}
     }else if(consumed){
         REQUIRE(ret<0&&p.recovery_start_generation==1&&p.recovery_start_result==ret&&runtime.blocked&&p.retained_owned);
-        REQUIRE(runtime.epoch.phase==MHI_RECOVERY_UNAVAILABLE&&p.recovery_pm_held==3&&!polls&&!pm_puts&&!dev_puts);
+        REQUIRE(runtime.epoch.phase==MHI_RECOVERY_START_FAILED&&p.recovery_pm_held==3&&!polls&&!pm_puts&&!dev_puts);
         if(is("master-already-on")||is("config-read-fails")||is("config-all-ones")||is("pbl-refuses")||is("late-request"))
             REQUIRE(!prepares&&!grants&&!startups);
         if(is("prepare-fails"))REQUIRE(prepares==1&&!grants&&!startups&&!p.mhi_cntrl.mhi_ctxt);

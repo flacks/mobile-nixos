@@ -40,6 +40,8 @@ def main():
                                   '\n'.join(extract(runtime, n) for n in names))
     fixture = fixture.replace('/* ACTUAL_LAUNCH */', extract(pci, 'mhi_pci_recovery_frame_launch'))
     fixture = fixture.replace('/* ACTUAL_FIRST_START */', predicate + '\n' + first)
+    startup_helpers = '\n'.join(extract(pci, n) for n in ['mhi_pci_recovery_current_start', 'mhi_pci_recovery_record_start_failure'])
+    fixture = fixture.replace('/* ACTUAL_START_FAILURE */', startup_helpers)
     generated = args.workdir / 'first-start.c'
     generated.write_text(template + fixture)
     binary = args.workdir / 'first-start'

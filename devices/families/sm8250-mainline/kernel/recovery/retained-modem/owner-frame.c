@@ -87,7 +87,7 @@ static void spin_enter(void *lock) { REQUIRE(!spin_owner); spin_owner = lock; }
 static void spin_leave(void *lock) { REQUIRE(spin_owner == lock); spin_owner = NULL; }
 #define spin_lock_irqsave(p, f) do { (f) = 0; spin_enter(p); } while (0)
 #define spin_unlock_irqrestore(p, f) do { (void)(f); spin_leave(p); } while (0)
-#define lockdep_assert_held(p) REQUIRE((p)->held)
+#define lockdep_assert_held(p) do { if ((void *)(p) == &retained_diagnostic_lock) REQUIRE(retained_diagnostic_lock.held); else REQUIRE(spin_owner == (void *)(p)); } while (0)
 static bool mutex_trylock(struct mutex *m)
 { REQUIRE(m == &retained_diagnostic_lock && !m->held); if (is("lock-serial")) return false; return locks[0] = m->held = true; }
 static void mutex_unlock(struct mutex *m)

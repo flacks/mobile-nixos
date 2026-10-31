@@ -64,6 +64,8 @@ def main():
     ]:
         fixture = fixture.replace(f'/* ACTUAL_{marker} */', extract(files[file], name))
     fixture=fixture.replace('/* ACTUAL_OPERATION */','\n'.join(extract(files['recovery-runtime.c'],n) for n in ['mhi_recovery_operation_get','mhi_recovery_operation_put']))
+    startup_helpers = '\n'.join(extract(files['pci_generic.c'], n) for n in ['mhi_pci_recovery_current_start', 'mhi_pci_recovery_record_start_failure'])
+    fixture = fixture.replace('/* ACTUAL_START_FAILURE */', startup_helpers)
     generated = args.workdir / 'normal-start.c'
     generated.write_text(template + fixture)
     binary = args.workdir / 'normal-start'

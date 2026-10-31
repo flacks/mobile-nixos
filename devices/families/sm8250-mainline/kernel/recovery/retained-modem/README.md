@@ -417,3 +417,30 @@ prevent firmware loading. The generic controller path remains unchanged.
 system/runtime/fast pairs and closure races; six compiled missing-guard or lease
 variants are rejected. These are endpoint callback/readiness proofs, not full
 firmware/service PM-policy or physical recovery acceptance.
+
+
+A failed opened current context now has `START_FAILED` metadata, distinct from
+an ambiguous old reset (`UNAVAILABLE`). First/restart failure recording preserves
+the cached original error and requires actual current context/start-decision,
+core/IRQ construction and original predecessor destructor/join/handoff/witness
+receipts. A late completion cannot poison a replacement. Asynchronous STARTING
+failure can also enter recovery after current-context qualification. Ordinary
+recovery rechecks the published keeper before admission/effects.
+
+The new current context is retired through a distinct next-generation physical
+transaction; its prior-generation witness cannot free its allocations. Cached
+startup replies cannot regrant MASTER. A proved pre-effect abort retains the
+same opened context and original PM refs for retry: exact source/origin,
+attempt=false, terminal error and no abort effect are required, while original
+predecessor destruction/join/witness identity remains independently checked.
+An ambiguous consumed reset stays unavailable; status relabeling cannot replay it.
+
+Verification composes actual startup/failure/admission/frame/policy/controller
+retirement code over explicit MMIO, reset, core allocation and worker/destructor
+peers. Seven startup→retirement→startup chains cover prepare/readback/async failure,
+pending firmware/BHI, pre-effect retry and ambiguous new-reset refusal, preserving
+PM/device refs and stale-generation fences. Actual physical DMA, memory-destructor
+and concurrent-worker producers remain separately tested; no source-only chain
+proves operational DATA/SMS/voice or hardware recovery. Typed control/selection,
+qualified physical shutdown and generation-bound firmware/service integration
+remain before activation or phone qualification.

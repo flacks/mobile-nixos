@@ -23,6 +23,7 @@ def main():
                     '--case', 'success'], check=True, capture_output=True)
     template = (args.workdir / 'frame-control/owner-frame.c').read_text()
     template = template.replace(extract(template, 'main'), '')
+    template = template.replace('bool recovery_attempted;', 'bool recovery_attempted; u64 recovery_start_generation; int recovery_start_result;')
     # This action stops before ordinary startup; it does not consume launch.
     template = template.replace(extract(template, 'mhi_pci_recovery_frame_launch'), '')
     source = (args.source / 'drivers/bus/mhi/host/pci_generic.c').read_text()
@@ -36,6 +37,8 @@ def main():
                  '#define IS_REACHABLE(option) 1\ntypedef uintptr_t dma_addr_t;\n'
                  + qcom + '\n' + policy + '\n' + effect + '\n')
     fixture = (directory / 'recovery-action.c').read_text()
+    template += extract(source, 'mhi_pci_recovery_current_start') + '\n'
+
     for marker, name in [('BEFORE_EFFECT', 'mhi_pci_recovery_before_effect'),
                          ('RETIRE', 'mhi_pci_recovery_retire'),
                          ('ACTION', 'mhi_pci_recovery_run')]:
@@ -44,7 +47,7 @@ def main():
     generated.write_text(template + fixture)
     binary = args.workdir / 'recovery-action'
     command = shlex.split(os.environ.get('HOST_CC', 'cc')) + [
-        '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror',
+        '-std=gnu11', '-g', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
         '-o', str(binary), str(generated)]
     if args.sanitize:
         command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
@@ -61,6 +64,11 @@ def main():
              'missing-attempt', 'repeat-pre-effect', 'repeat-quiesce', 'repeat-consumed',
              'duplicate-before-effect',
              'duplicate-completed', 'late-old-request', 'max-generation']
+    cases += ['current-starting', 'current-failed', 'current-unclaimed', 'current-prior-claim',
+              'current-bhi', 'current-repeat-pre-effect', 'current-repeat-consumed', 'current-not-opened',
+              'current-forged-failed', 'current-missing-decision', 'current-missing-handback',
+              'current-missing-join', 'current-missing-retirement', 'current-incomplete-witness',
+              'current-foreign-witness', 'current-stale-bhi', 'current-unavailable', 'owner-refuses']
     for case in cases:
         run = subprocess.run([str(binary), case], env=env, text=True,
                              capture_output=True, timeout=10)
