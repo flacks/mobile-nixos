@@ -38,7 +38,8 @@ int main(int argc, char **argv)
 {
 	struct mhi_device md = { .dev.registered = true };
 	struct mhi_pci_device p = { .mhi_cntrl = { .cntrl_dev = &endpoint.dev,
-		.mhi_dev = &md, .embedded_sbl = true, .recovery = &runtime, .mhi_ctxt = &md },
+		.mhi_dev = &md, .embedded_sbl = true, .recovery = &runtime, .mhi_ctxt = &md,
+		.regs = endpoint_registers },
 		.info = &mhi_embedded_sdx55_info, .pci_state = &endpoint,
 		.recovery_result = -ENODATA, .recovery_abort_result = -ENODATA };
 	int ret;

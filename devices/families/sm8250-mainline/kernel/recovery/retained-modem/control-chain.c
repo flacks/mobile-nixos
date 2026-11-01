@@ -30,6 +30,23 @@ static struct kernfs_node directory_node = { 1 }, status_node = { 1 };
 static unsigned lookups, notices, prepares, grants, startups, resets, retirements, handoffs;
 static bool probe_complete, control_active, fail_startup, ambiguous_reset, missing_observer, controller_owned;
 static u64 controller_generation;
+#define PCI_VENDOR_ID 0
+/* ACTUAL_ENDPOINT_RESET_CONSTANTS */
+static unsigned soc_resets, reset_waits;
+static bool *controller_attempt;
+static int pci_read_config_dword(struct pci_dev *dev, unsigned offset, u32 *value)
+{ all_locked(); REQUIRE(dev == &endpoint && !offset); *value = 0x030617cb; return 0; }
+static void writel(u32 value, void *address)
+{
+ all_locked(); struct mhi_pci_device *p = private_owner();
+ REQUIRE(!spin_owner && controller_attempt && *controller_attempt);
+ REQUIRE(p->recovery_runtime.blocked && p->retained_owned && !p->recovery_runtime.irqs_enabled);
+ REQUIRE(p->recovery_runtime.epoch.effect_consumed && p->mhi_cntrl.mhi_ctxt);
+ REQUIRE(value == 1 && address == registers + 0xb0 && soc_resets == resets && reset_waits == resets);
+ soc_resets++;
+}
+static void msleep(unsigned milliseconds)
+{ all_locked(); REQUIRE(!spin_owner && milliseconds == 2000 && soc_resets == resets + 1 && reset_waits == resets); reset_waits++; }
 static void *dev_get_drvdata(struct device *dev) { return dev->data; }
 static bool capable(int cap) { REQUIRE(cap == CAP_SYS_ADMIN); return true; }
 static int sysfs_emit(char *buf,const char *fmt,...)
@@ -89,7 +106,8 @@ static int qcom_pcie_recovery_begin(struct pci_dev *dev,struct iommu_domain *dom
  int (*before)(void *),void *data,bool *attempted)
 {
  all_locked();REQUIRE(dev==&endpoint&&dom==&domain&&!controller_owned&&generation==private_owner()->recovery_runtime.context_generation+1);
- *attempted=false;int ret=before(data);if(ret)return ret;
+ *attempted=false;controller_attempt=attempted;int ret=before(data);if(ret)return ret;
+ REQUIRE(soc_resets==resets+1&&reset_waits==resets+1);
  REQUIRE(private_owner()->recovery_runtime.epoch.effect_consumed&&private_owner()->mhi_cntrl.mhi_ctxt);
  *attempted=controller_owned=true;controller_generation=generation;resets++;command&=~PCI_COMMAND_MASTER;
  return ambiguous_reset?-ETIMEDOUT:0;

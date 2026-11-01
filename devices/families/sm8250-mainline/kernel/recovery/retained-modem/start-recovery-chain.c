@@ -13,7 +13,7 @@ int main(int argc, char **argv)
          !strcmp(scenario,"readback")?"master-readback-fails":pending?"success":"async-fails";
     struct mhi_device md={.dev.registered=true};
     struct mhi_pci_device p={.mhi_cntrl={.cntrl_dev=&endpoint.dev,.mhi_dev=&md,
-        .embedded_sbl=true,.recovery=&runtime},.info=&mhi_embedded_sdx55_info,
+        .embedded_sbl=true,.recovery=&runtime,.regs=endpoint_registers},.info=&mhi_embedded_sdx55_info,
         .pci_state=&endpoint,.retained_owned=true,.recovery_handoff_generation=2};
     active_owner=&p;endpoint.dev.driver=&mhi_pci_driver.driver;endpoint.dev.data=&p;
     REQUIRE(!mhi_recovery_init(&runtime.epoch,&endpoint.dev,&domain));

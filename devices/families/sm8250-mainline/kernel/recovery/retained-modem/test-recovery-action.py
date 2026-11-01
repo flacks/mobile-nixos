@@ -24,6 +24,8 @@ def main():
     template = (args.workdir / 'frame-control/owner-frame.c').read_text()
     template = template.replace(extract(template, 'main'), '')
     template = template.replace('bool recovery_attempted;', 'bool recovery_attempted; u64 recovery_start_generation; int recovery_start_result;')
+    template = template.replace('struct mhi_controller { struct device *cntrl_dev;',
+        'struct mhi_controller { struct device *cntrl_dev; void *regs; void (*reset)(struct mhi_controller *);')
     # This action stops before ordinary startup; it does not consume launch.
     template = template.replace(extract(template, 'mhi_pci_recovery_frame_launch'), '')
     source = (args.source / 'drivers/bus/mhi/host/pci_generic.c').read_text()
@@ -37,6 +39,8 @@ def main():
                  '#define IS_REACHABLE(option) 1\ntypedef uintptr_t dma_addr_t;\n'
                  + qcom + '\n' + policy + '\n' + effect + '\n')
     fixture = (directory / 'recovery-action.c').read_text()
+    constants = runpy.run_path(str(directory / 'test-mhi-constants.py'))['endpoint_reset_constants'](args.source)
+    fixture = fixture.replace('/* ACTUAL_ENDPOINT_RESET_CONSTANTS */', constants)
     template += extract(source, 'mhi_pci_recovery_current_start') + '\n'
 
     for marker, name in [('BEFORE_EFFECT', 'mhi_pci_recovery_before_effect'),
@@ -67,6 +71,7 @@ def main():
              'missing-attempt', 'repeat-pre-effect', 'repeat-quiesce', 'repeat-consumed',
              'duplicate-before-effect',
              'duplicate-completed', 'late-old-request', 'max-generation']
+    cases += ['offline-endpoint', 'config-unavailable', 'foreign-endpoint', 'no-registers', 'custom-reset']
     cases += ['current-starting', 'current-failed', 'current-unclaimed', 'current-prior-claim',
               'current-bhi', 'current-repeat-pre-effect', 'current-repeat-consumed', 'current-not-opened',
               'current-forged-failed', 'current-missing-decision', 'current-missing-handback',

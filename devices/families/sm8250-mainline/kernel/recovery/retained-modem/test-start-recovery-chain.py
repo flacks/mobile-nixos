@@ -22,9 +22,13 @@ def main():
                     '--workdir', str(args.workdir / 'control')], check=True, capture_output=True, text=True)
     template = (args.workdir / 'control/normal-start.c').read_text()
     template = template.replace(extract(template, 'main'), '')
+    template = template.replace('struct mhi_controller { struct device *cntrl_dev;',
+        'struct mhi_controller { struct device *cntrl_dev; void *regs; void (*reset)(struct mhi_controller *);')
     pci = (args.source / 'drivers/bus/mhi/host/pci_generic.c').read_text()
     effect = re.search(r'^struct mhi_pci_recovery_effect \{.*?^\};', pci, re.M | re.S).group()
     peers = (directory / 'recovery-action.c').read_text().split('int main(')[0]
+    constants = runpy.run_path(str(directory / 'test-mhi-constants.py'))['endpoint_reset_constants'](args.source)
+    peers = peers.replace('/* ACTUAL_ENDPOINT_RESET_CONSTANTS */', constants)
     peers = peers.replace('static struct mhi_pci_device *active_owner;', '')
     for name in ['current_work', 'mhi_pci_recovery_owner_check']:
         peers = peers.replace(extract(peers, name), '')

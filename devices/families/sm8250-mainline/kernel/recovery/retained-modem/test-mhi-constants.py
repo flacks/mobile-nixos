@@ -4,6 +4,20 @@ from pathlib import Path
 import re
 
 
+def endpoint_reset_constants(source: Path) -> str:
+    root = source / 'drivers/bus/mhi/host'
+    result = ['#ifndef BIT\n#define BIT(n) (1UL << (n))\n#endif']
+    for file, names in [('internal.h', ['MHI_SOC_RESET_REQ_OFFSET', 'MHI_SOC_RESET_REQ']),
+                        ('pci_generic.c', ['MHI_POST_RESET_DELAY_MS'])]:
+        text = (root / file).read_text()
+        for name in names:
+            match = re.search(r'^#define ' + name + r'\s+[^\n]+', text, re.M)
+            if not match:
+                raise ValueError('missing production endpoint-reset constant: ' + name)
+            result.append(match.group())
+    return '\n'.join(result)
+
+
 def constants(source: Path) -> str:
     public = (source / 'include/linux/mhi.h').read_text()
     internal = (source / 'drivers/bus/mhi/host/internal.h').read_text()

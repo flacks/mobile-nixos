@@ -49,7 +49,7 @@ base = base.replace('struct device *parent;', 'struct device *parent; struct kob
 base = 'struct kernfs_node { int refs; }; struct kobject { struct kernfs_node *sd; };\n' + base
 base = base.replace('bool recovery_attempted;', 'bool recovery_attempted; u64 recovery_start_generation; int recovery_start_result; bool recovery_start_attempted; unsigned long status; struct kernfs_node *recovery_status_node;')
 base = base.replace('struct mhi_controller { struct device *cntrl_dev;',
-                    'struct mhi_controller { struct device *cntrl_dev; int ee; uint32_t pm_state; bool mission_mode_done;')
+                    'struct mhi_controller { struct device *cntrl_dev; void (*reset)(struct mhi_controller *); int ee; uint32_t pm_state; bool mission_mode_done;')
 # Construction-only boundary leaves must allow the published original keeper
 # in later actions; their exact identity/ref/MMIO checks remain asserted.
 for name in ['qcom_pcie_recovery_pin_check', 'pci_read_config_word']:
@@ -82,6 +82,8 @@ base = base.replace('static int mhi_pci_recovery_frame_get_mode(',
     'static int system_state = SYSTEM_RUNNING;\nstatic bool retained_bootstrap, retained_transport;\n'
     + 'static int mhi_pci_recovery_frame_get_mode(', 1)
 fixture = (directory / 'control-chain.c').read_text()
+reset_constants = runpy.run_path(str(directory / 'test-mhi-constants.py'))['endpoint_reset_constants'](args.source)
+fixture = fixture.replace('/* ACTUAL_ENDPOINT_RESET_CONSTANTS */', reset_constants)
 fixture = fixture.replace('/* ACTUAL_TYPES */', '\n'.join(types))
 fixture = fixture.replace('/* ACTUAL_CONSTANTS */', constants)
 fixture = fixture.replace('/* ACTUAL_FEATURE */', re.search(r'^static bool operational_recovery[^;]*;',pci,re.M).group())

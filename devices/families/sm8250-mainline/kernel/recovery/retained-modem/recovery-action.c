@@ -8,6 +8,42 @@ static unsigned resets, begins, aborts, joins, retirements, handbacks;
 static unsigned old_owners = 1;
 static bool controller_owned;
 static u64 transaction_old_generation=1;
+/* MMIO/delay are the external leaves: execute the real callback and policy.
+ * A missing/late SoC reset, a wrapper that drops it, or an early memory free
+ * must fail before the simulated PCIe cycle can report success.
+ */
+#define PCI_VENDOR_ID 0
+/* ACTUAL_ENDPOINT_RESET_CONSTANTS */
+typedef uint32_t u32;
+static unsigned char endpoint_registers[4096];
+static unsigned soc_resets, reset_waits;
+static bool *controller_attempt;
+static void custom_reset(struct mhi_controller *c) { (void)c; abort(); }
+static int pci_read_config_dword(struct pci_dev *ep, unsigned offset, uint32_t *value)
+{
+	all_locked(); REQUIRE(ep == &endpoint && offset == PCI_VENDOR_ID);
+	*value = is("offline-endpoint") ? UINT32_MAX :
+		is("foreign-endpoint") ? 0x123417cb : 0x030617cb;
+	return is("config-unavailable") ? -EIO : 0;
+}
+static void writel(uint32_t value, void *address)
+{
+	struct mhi_recovery_runtime *r = active_owner->mhi_cntrl.recovery;
+	all_locked(); REQUIRE(!spin_owner && controller_attempt && *controller_attempt);
+	REQUIRE(r->blocked && active_owner->retained_owned && !r->irqs_enabled);
+	REQUIRE(r->epoch.effect_consumed && r->epoch.phase == MHI_RECOVERY_RESETTING);
+	REQUIRE(r->epoch.source_generation == transaction_old_generation);
+	REQUIRE(r->epoch.generation == transaction_old_generation + 1);
+	REQUIRE(old_owners == 1 && !retirements && !resets && !soc_resets && !reset_waits);
+	REQUIRE(value == 1 && address == endpoint_registers + 0xb0);
+	soc_resets++;
+}
+static void msleep(unsigned milliseconds)
+{
+	all_locked(); REQUIRE(!spin_owner && milliseconds == 2000);
+	REQUIRE(soc_resets == 1 && !reset_waits && !resets && old_owners == 1);
+	reset_waits++;
+}
 static int mhi_pci_recovery_owner_check(struct mhi_pci_device *p)
 { all_locked(); REQUIRE(p==active_owner); return is("owner-refuses") ? -EXDEV : 0; }
 static struct work_struct *current_work(void)
@@ -34,6 +70,7 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	all_locked(); REQUIRE(ep == &endpoint && d == &domain && generation == transaction_old_generation + 1);
 	REQUIRE(r->blocked && active_owner->retained_owned && !r->irqs_enabled);
 	begins++; *attempted = false;
+	controller_attempt = attempted;
 	if (is("controller-refuses") || is("repeat-pre-effect") || is("current-repeat-pre-effect")) return -EINVAL;
 	if (is("missing-callback")) {
 		controller_owned = *attempted = true; resets++;
@@ -45,6 +82,10 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	if (is("callback-owner")) active_owner->retained_owned = false;
 	ret = before_effect(opaque);
 	if (ret) return ret;
+	if (is("offline-endpoint") || is("config-unavailable"))
+		REQUIRE(!soc_resets && !reset_waits);
+	else
+		REQUIRE(soc_resets == 1 && reset_waits == 1);
 	if (is("duplicate-before-effect")) {
 		REQUIRE(before_effect(opaque) == -ESTALE);
 		REQUIRE(r->epoch.generation == generation);
@@ -52,7 +93,7 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	REQUIRE(r->epoch.effect_consumed && r->epoch.generation == generation);
 	REQUIRE(r->epoch.phase == MHI_RECOVERY_RESETTING && old_owners == 1);
 	controller_owned = true;
-	if (is("missing-attempt")) return 0;
+	if (is("missing-attempt")) { *attempted = false; return 0; }
 	*attempted = true; resets++;
 	return is("cycle-fails") || is("abort-fails") || is("repeat-consumed") || is("current-repeat-consumed") ? -ETIMEDOUT : 0;
 }
@@ -124,7 +165,8 @@ int main(int argc, char **argv)
 {
 	struct mhi_device md = { .dev.registered = true };
 	struct mhi_pci_device p = { .mhi_cntrl = { .cntrl_dev = &endpoint.dev,
-		.mhi_dev = &md, .embedded_sbl = true, .recovery = &runtime },
+		.mhi_dev = &md, .embedded_sbl = true, .recovery = &runtime,
+		.regs = endpoint_registers },
 		.info = &mhi_embedded_sdx55_info, .pci_state = &endpoint,
 		.recovery_result = -ENODATA, .recovery_abort_result = -ENODATA };
 	u64 generation = 1;
@@ -134,6 +176,8 @@ int main(int argc, char **argv)
 	REQUIRE(!mhi_recovery_init(&runtime.epoch, &endpoint.dev, &domain));
 	runtime.context_generation = 1;
 	if (is("disabled")) p.mhi_cntrl.recovery = NULL;
+	if (is("no-registers")) p.mhi_cntrl.regs = NULL;
+	if (is("custom-reset")) p.mhi_cntrl.reset = custom_reset;
 	if (is("stale-generation")) generation = 0;
 	if (is("unavailable")) runtime.epoch.phase = MHI_RECOVERY_UNAVAILABLE;
 	if (is("busy-phase")) runtime.epoch.phase = MHI_RECOVERY_STARTING;
@@ -180,7 +224,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	ret = mhi_pci_recovery_run(&p, generation);
-	bool successful = is("success") || is("duplicate-completed") || is("late-old-request") || is("duplicate-before-effect") || (current_case&&!is("current-repeat-pre-effect")&&!is("current-repeat-consumed"));
+	bool successful = is("success") || is("duplicate-completed") || is("late-old-request") || is("duplicate-before-effect") || is("offline-endpoint") || is("config-unavailable") || (current_case&&!is("current-repeat-pre-effect")&&!is("current-repeat-consumed"));
 	if (successful) {
 		REQUIRE(!ret && resets == 1 && begins == 1 && !aborts);
 		REQUIRE(retirements == 1 && handbacks == 1 && !old_owners && !controller_owned);
@@ -214,8 +258,9 @@ int main(int argc, char **argv)
 			else REQUIRE(old_owners == 1 && !retirements);
 			bool no_effect = is("quiesce-fails") || is("controller-refuses") ||
 				is("callback-refuses") || is("callback-irqs") || is("callback-owner") ||
+				is("foreign-endpoint") || is("no-registers") || is("custom-reset") ||
 				is("repeat-pre-effect") || is("repeat-quiesce") || is("current-repeat-pre-effect");
-			if (no_effect) REQUIRE(!resets && !aborts && !runtime.epoch.effect_consumed && runtime.epoch.phase == (current_case?MHI_RECOVERY_START_FAILED:MHI_RECOVERY_BOOTING));
+			if (no_effect) REQUIRE(!resets && !soc_resets && !reset_waits && !aborts && !runtime.epoch.effect_consumed && runtime.epoch.phase == (current_case?MHI_RECOVERY_START_FAILED:MHI_RECOVERY_BOOTING));
 			else REQUIRE(runtime.epoch.phase == MHI_RECOVERY_UNAVAILABLE);
 			if (is("missing-callback")) REQUIRE(!runtime.epoch.effect_consumed && resets == 1 && aborts == 1);
 			if (is("missing-attempt")) REQUIRE(runtime.epoch.effect_consumed && !resets && aborts == 1);
