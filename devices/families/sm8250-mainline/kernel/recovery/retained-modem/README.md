@@ -558,3 +558,17 @@ logic with explicit physical/MMIO/CPU-close peers. Existing producer/close and
 PCI callback fixtures cover real closure/dispatch separately. These checks do
 not qualify phone shutdown or physical DMA safety. Production probe/control
 selection remains unimplemented and default source behavior remains generic.
+
+### Posted SoC reset writes
+
+The original-owner reset callback reads the reset-request register after its
+write, before starting the existing delay or handing over to the PCIe cycle.
+This flushes the posted PCIe write, as in upstream MHI reset handling. The
+readback value may become invalid as the modem resets; it does not certify
+reset completion or authorize releasing any old DMA allocation. All physical
+fence, PBL, context, join and retirement checks still apply.
+
+The actual-C recovery-action and control-chain fixtures require the write to
+be flushed before the delay. Zero and all-ones readbacks must not produce an
+early error or a repeated reset. These ordering tests do not establish that a
+missing flush caused any observed modem firmware failure.

@@ -62,7 +62,8 @@ def main():
     subprocess.run(command, check=True)
     env = dict(os.environ, ASAN_OPTIONS='detect_leaks=1:abort_on_error=1',
                UBSAN_OPTIONS='halt_on_error=1:print_stacktrace=1')
-    cases = ['success', 'disabled', 'stale-generation', 'self-worker',
+    cases = ['success', 'reset-readback-zero', 'reset-readback-offline',
+             'disabled', 'stale-generation', 'self-worker',
              'atomic-context', 'irqs-disabled',
              'unavailable', 'busy-phase', 'lock-endpoint', 'quiesce-fails',
              'controller-refuses', 'cycle-fails', 'dma-fence-fails',

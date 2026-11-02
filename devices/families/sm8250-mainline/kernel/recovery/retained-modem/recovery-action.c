@@ -16,7 +16,7 @@ static u64 transaction_old_generation=1;
 /* ACTUAL_ENDPOINT_RESET_CONSTANTS */
 typedef uint32_t u32;
 static unsigned char endpoint_registers[4096];
-static unsigned soc_resets, reset_waits;
+static unsigned soc_resets, reset_flushes, reset_waits;
 static bool *controller_attempt;
 static void custom_reset(struct mhi_controller *c) { (void)c; abort(); }
 static int pci_read_config_dword(struct pci_dev *ep, unsigned offset, uint32_t *value)
@@ -38,10 +38,19 @@ static void writel(uint32_t value, void *address)
 	REQUIRE(value == 1 && address == endpoint_registers + 0xb0);
 	soc_resets++;
 }
+static uint32_t readl(void *address)
+{
+	all_locked(); REQUIRE(!spin_owner && controller_attempt && *controller_attempt);
+	REQUIRE(address == endpoint_registers + 0xb0 && soc_resets == 1);
+	REQUIRE(!reset_flushes && !reset_waits && !resets && old_owners == 1);
+	reset_flushes++;
+	return is("reset-readback-offline") ? UINT32_MAX :
+		is("reset-readback-zero") ? 0 : 1;
+}
 static void msleep(unsigned milliseconds)
 {
 	all_locked(); REQUIRE(!spin_owner && milliseconds == 2000);
-	REQUIRE(soc_resets == 1 && !reset_waits && !resets && old_owners == 1);
+	REQUIRE(soc_resets == 1 && reset_flushes == 1 && !reset_waits && !resets && old_owners == 1);
 	reset_waits++;
 }
 static int mhi_pci_recovery_owner_check(struct mhi_pci_device *p)
@@ -83,9 +92,9 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	ret = before_effect(opaque);
 	if (ret) return ret;
 	if (is("offline-endpoint") || is("config-unavailable"))
-		REQUIRE(!soc_resets && !reset_waits);
+		REQUIRE(!soc_resets && !reset_flushes && !reset_waits);
 	else
-		REQUIRE(soc_resets == 1 && reset_waits == 1);
+		REQUIRE(soc_resets == 1 && reset_flushes == 1 && reset_waits == 1);
 	if (is("duplicate-before-effect")) {
 		REQUIRE(before_effect(opaque) == -ESTALE);
 		REQUIRE(r->epoch.generation == generation);
@@ -224,7 +233,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	ret = mhi_pci_recovery_run(&p, generation);
-	bool successful = is("success") || is("duplicate-completed") || is("late-old-request") || is("duplicate-before-effect") || is("offline-endpoint") || is("config-unavailable") || (current_case&&!is("current-repeat-pre-effect")&&!is("current-repeat-consumed"));
+	bool successful = is("success") || is("reset-readback-zero") || is("reset-readback-offline") || is("duplicate-completed") || is("late-old-request") || is("duplicate-before-effect") || is("offline-endpoint") || is("config-unavailable") || (current_case&&!is("current-repeat-pre-effect")&&!is("current-repeat-consumed"));
 	if (successful) {
 		REQUIRE(!ret && resets == 1 && begins == 1 && !aborts);
 		REQUIRE(retirements == 1 && handbacks == 1 && !old_owners && !controller_owned);
