@@ -123,6 +123,15 @@ Select --suite buffer for the distinct buffer/context gates. The separate
 test-controller.py compiles actual QCOM admission/return bodies with a synthetic
 controller-cycle peer; that peer is not physical qualification.
 
+The pre-restore controller check requires the original owner, domain, SID,
+link and endpoint identity, with MASTER clear. It permits reset-default memory
+decode until the saved PCI configuration is restored without bus mastering.
+The final check still requires memory decode before DMA proof and handoff.
+test-fence.py composes both real controller checks, PCI restoration and the
+PBL fence producer, including reset-cleared decode, failed restore readbacks,
+late decode loss and MASTER-on rejection. Failure logs identify the check phase
+and failed boundary without dumping firmware or device data.
+
 The channel, client, runtime, IRQ, shutdown, context, quiescence and fence runners
 execute their respective actual source bodies. Shutdown delegates to the same
 retirement owner instead of maintaining a second set of IRQ disable depths.

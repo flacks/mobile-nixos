@@ -17,6 +17,7 @@ typedef uint64_t u64;
 #define IOMMU_DOMAIN_DMA 3
 #define PCI_DEVFN(slot, fn) (((slot) << 3) | (fn))
 #define dev_info(...) ((void)0)
+#define dev_err(dev, ...) ((void)(dev), (void)snprintf(NULL, 0, __VA_ARGS__))
 #define ERR_PTR(e) ((void *)(intptr_t)(e))
 #define IS_ERR(p) ((intptr_t)(p) < 0)
 #define PTR_ERR(p) ((intptr_t)(p))

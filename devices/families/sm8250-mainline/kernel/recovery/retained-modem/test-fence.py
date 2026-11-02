@@ -22,7 +22,12 @@ def main():
     function = runpy.run_path(str(Path(__file__).with_name('test-channels.py')))['function']
     source = (args.source / 'drivers/bus/mhi/host/pci_generic.c').read_text()
     functions = '\n\n'.join(function(source, name) for name in [
-        'mhi_pci_recovery_fresh_pbl', 'mhi_pci_recovery_dma_fence'])
+        'mhi_pci_retained_restore', 'mhi_pci_recovery_fresh_pbl',
+        'mhi_pci_recovery_dma_fence'])
+    controller = (args.source / 'drivers/pci/controller/dwc/pcie-qcom.c').read_text()
+    names = ['__qcom_pcie_recovery_check',
+             'qcom_pcie_recovery_check_reset', 'qcom_pcie_recovery_check']
+    controller_check = '\n\n'.join(function(controller, name) for name in names)
     fixture = Path(__file__).with_name('physical-fence.c').read_text()
     registers = (args.source / 'drivers/bus/mhi/common.h').read_text()
     registers = registers[:registers.index('/* Command Ring Element macros */')]
@@ -30,6 +35,7 @@ def main():
     fixture = fixture.replace('/* ACTUAL_REGISTERS */', registers)
     fixture = fixture.replace('/* ACTUAL_POLICY_HEADER */', body(args.source / 'include/linux/mhi-recovery.h'))
     fixture = fixture.replace('/* ACTUAL_POLICY */', body(args.source / 'drivers/bus/mhi/host/recovery.c'))
+    fixture = fixture.replace('/* ACTUAL_CONTROLLER_CHECK */', controller_check)
     fixture = fixture.replace('/* ACTUAL_FUNCTIONS */', functions)
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated = args.workdir / 'fence.c'
@@ -48,7 +54,9 @@ def main():
         'bhie-alias', 'bhie-overflow', 'old-sbl', 'reset-busy', 'old-ready',
         'bhi-busy', 'old-doorbell', 'not-owned', 'irqs-active',
         'controller-unqualified', 'config-restore-failed', 'clear-unacked',
-        'late-ee-change', 'late-controller-loss']
+        'late-ee-change', 'late-controller-loss', 'reset-decode-cleared',
+        'reset-master-on', 'reset-command-invalid', 'restore-master-on',
+        'restore-decode-missing', 'restore-bar-corrupt', 'late-decode-loss']
     for case in cases:
         subprocess.run([str(binary), case], env=env, check=True, timeout=10)
     print(f'PASS: {len(cases)} actual-C physical-fence producer cases')

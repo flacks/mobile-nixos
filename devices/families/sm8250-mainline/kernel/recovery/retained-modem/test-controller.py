@@ -23,6 +23,7 @@ def main():
         "qcom_pcie_retained_diagnostic",
         "qcom_pcie_retained_bhi_owner", "qcom_pcie_recovery_release",
         "qcom_pcie_recovery_owner", "qcom_pcie_recovery_begin",
+        "__qcom_pcie_recovery_check", "qcom_pcie_recovery_check_reset",
         "qcom_pcie_recovery_check",
         "qcom_pcie_recovery_handoff", "qcom_pcie_recovery_abort",
     ]
