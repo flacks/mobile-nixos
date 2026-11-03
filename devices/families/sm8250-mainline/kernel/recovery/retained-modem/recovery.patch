@@ -7479,3 +7479,138 @@ diff --git a/drivers/bus/mhi/host/recovery-runtime.c b/drivers/bus/mhi/host/reco
 +	safe = generation && generation <= r->retired_generation;
 +	if (!safe)
 +		safe = mhi_recovery_can_return_buffer(&r->epoch, generation);
+
+diff --git a/drivers/bus/mhi/host/clients/efs/mhi_efs.c b/drivers/bus/mhi/host/clients/efs/mhi_efs.c
+--- a/drivers/bus/mhi/host/clients/efs/mhi_efs.c
++++ b/drivers/bus/mhi/host/clients/efs/mhi_efs.c
+@@ -57,0 +58,2 @@
++	/* Probe reference owns retained buffers after a refused last-close cleanup. */
++	bool cleanup_pending;
+@@ -154,0 +157,13 @@
++/* Caller holds state_lock. Failure retains buffers under the probe reference;
++ * MHI bus removal still requires channel cleanup or a proven original DMA fence.
++ */
++static int mhi_efs_cleanup(struct mhi_efs_dev *efs)
++{
++	int ret = mhi_try_unprepare_from_transfer(efs->mhi_dev);
++
++	efs->cleanup_pending = ret != 0;
++	if (!ret)
++		mhi_efs_purge_rx(efs);
++	return ret;
++}
++
+@@ -177,0 +193,5 @@
++	}
++	if (efs->cleanup_pending) {
++		ret = mhi_efs_cleanup(efs);
++		if (ret)
++			goto err_unlock;
+@@ -192,2 +212 @@
+-			mhi_unprepare_from_transfer(efs->mhi_dev);
+-			mhi_efs_purge_rx(efs);
++			mhi_efs_cleanup(efs);
+@@ -219,2 +238 @@
+-		mhi_unprepare_from_transfer(efs->mhi_dev);
+-		mhi_efs_purge_rx(efs);
++		mhi_efs_cleanup(efs);
+@@ -543,0 +562 @@
++	efs->cleanup_pending = false;
+diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
+--- a/drivers/bus/mhi/host/main.c
++++ b/drivers/bus/mhi/host/main.c
+@@ -1613,2 +1613,2 @@
+-static void mhi_unprepare_channel(struct mhi_controller *mhi_cntrl,
+-				  struct mhi_chan *mhi_chan)
++static int mhi_unprepare_channel_mode(struct mhi_controller *mhi_cntrl,
++				     struct mhi_chan *mhi_chan, bool wait)
+@@ -1619 +1619,4 @@
+-	mutex_lock(&mhi_chan->mutex);
++	if (wait)
++		mutex_lock(&mhi_chan->mutex);
++	else if (!mutex_trylock(&mhi_chan->mutex))
++		return -EBUSY;
+@@ -1623 +1626,2 @@
+-	     (!mhi_chan->offload_ch && !mhi_chan->tre_ring.base)))
++	     (!mhi_chan->offload_ch && !mhi_chan->tre_ring.base))) {
++		ret = 0;
+@@ -1624,0 +1629 @@
++	}
+@@ -1643,3 +1648,11 @@
+-	if (mhi_cntrl->recovery && ret)
+-		mhi_recovery_wait_for_dma(mhi_cntrl,
+-			mhi_recovery_context_generation(mhi_cntrl));
++	if (mhi_cntrl->recovery && ret) {
++		u64 generation = mhi_chan->mhi_dev->recovery_generation;
++
++		if (wait) {
++			mhi_recovery_wait_for_dma(mhi_cntrl, generation);
++		} else if (!mhi_recovery_buffer_safe(mhi_cntrl, generation)) {
++			/* Returning failure transfers no DMA ownership to the caller. */
++			mhi_recovery_request_generation(mhi_cntrl, generation);
++			goto out_unlock;
++		}
++	}
+@@ -1655,0 +1669 @@
++	ret = 0;
+@@ -1658,0 +1673,7 @@
++	return ret;
++}
++
++static void mhi_unprepare_channel(struct mhi_controller *mhi_cntrl,
++				  struct mhi_chan *mhi_chan)
++{
++	mhi_unprepare_channel_mode(mhi_cntrl, mhi_chan, true);
+@@ -1886,0 +1908,22 @@
++int mhi_try_unprepare_from_transfer(struct mhi_device *mhi_dev)
++{
++	struct mhi_controller *mhi_cntrl = mhi_dev->mhi_cntrl;
++	struct mhi_chan *mhi_chan;
++	int dir, token, ret = 0;
++
++	token = mhi_recovery_user_get(mhi_dev, true);
++	if (token < 0)
++		return token;
++	for (dir = 0; dir < 2; dir++) {
++		mhi_chan = dir ? mhi_dev->ul_chan : mhi_dev->dl_chan;
++		if (!mhi_chan)
++			continue;
++		ret = mhi_unprepare_channel_mode(mhi_cntrl, mhi_chan, false);
++		if (ret)
++			break;
++	}
++	mhi_recovery_user_put(mhi_cntrl, token);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(mhi_try_unprepare_from_transfer);
++
+diff --git a/drivers/bus/mhi/host/recovery-internal.h b/drivers/bus/mhi/host/recovery-internal.h
+--- a/drivers/bus/mhi/host/recovery-internal.h
++++ b/drivers/bus/mhi/host/recovery-internal.h
+@@ -90,0 +91 @@
++bool mhi_recovery_buffer_safe(struct mhi_controller *mhi_cntrl, u64 generation);
+diff --git a/drivers/bus/mhi/host/recovery-runtime.c b/drivers/bus/mhi/host/recovery-runtime.c
+--- a/drivers/bus/mhi/host/recovery-runtime.c
++++ b/drivers/bus/mhi/host/recovery-runtime.c
+@@ -257,2 +257 @@
+-static bool mhi_recovery_buffer_safe(struct mhi_controller *mhi_cntrl,
+-				     u64 generation)
++bool mhi_recovery_buffer_safe(struct mhi_controller *mhi_cntrl, u64 generation)
+diff --git a/include/linux/mhi.h b/include/linux/mhi.h
+--- a/include/linux/mhi.h
++++ b/include/linux/mhi.h
+@@ -818,0 +819,14 @@
++ * mhi_try_unprepare_from_transfer - Attempt cleanup without an unbounded DMA wait
++ * @mhi_dev: Device associated with the channels
++ *
++ * May wait for the normal bounded RESET reply. A busy channel or unproven DMA
++ * fence returns an error without destroying the remaining channel context.
++ * On error the client MUST retain submitted buffers and device/driver ownership
++ * until a later successful cleanup or its bus-ordered remove callback. It must
++ * not prepare the same channels again before that cleanup completes.
++ *
++ * Return: 0 after both channels are cleaned up, or a negative error otherwise.
++ */
++int mhi_try_unprepare_from_transfer(struct mhi_device *mhi_dev);
++
++/**

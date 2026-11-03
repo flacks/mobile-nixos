@@ -30,8 +30,10 @@ def main():
     parser.add_argument("--case")
     args = parser.parse_args()
     source = (args.source / "drivers/bus/mhi/host/main.c").read_text()
-    bodies = "\n\n".join(function(source, name) for name in (
-        "mhi_unprepare_channel", "mhi_prepare_channel"))
+    names = ["mhi_unprepare_channel", "mhi_prepare_channel"]
+    if "mhi_unprepare_channel_mode(" in source:
+        names.insert(0, "mhi_unprepare_channel_mode")
+    bodies = "\n\n".join(function(source, name) for name in names)
     fixture = Path(__file__).with_name("channel-retirement.c").read_text()
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated = args.workdir / "channels.c"

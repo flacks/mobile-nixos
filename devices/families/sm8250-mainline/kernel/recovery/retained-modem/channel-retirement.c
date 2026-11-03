@@ -24,7 +24,7 @@
 
 typedef uint64_t u64;
 struct device { int unused; };
-struct mhi_device { struct device dev; };
+struct mhi_device { struct device dev; u64 recovery_generation; };
 struct mhi_ring { void *base; };
 struct mhi_chan {
 	struct mhi_device *mhi_dev;
@@ -40,6 +40,13 @@ static int reset_result, start_result, initialized, waits, unmaps, frees;
 static int channel_mutex;
 static int commands;
 static void mutex_lock(int *p) { (void)p; REQUIRE(!channel_mutex); channel_mutex++; }
+static bool __attribute__((unused)) mutex_trylock(int *p)
+{
+	if (channel_mutex)
+		return false;
+	mutex_lock(p);
+	return true;
+}
 static void mutex_unlock(int *p) { (void)p; REQUIRE(channel_mutex == 1); channel_mutex--; }
 static int mhi_update_channel_state(struct mhi_controller *c, struct mhi_chan *ch, int state)
 {
@@ -69,6 +76,16 @@ static void __attribute__((unused)) mhi_recovery_wait_for_dma(struct mhi_control
 	/* The separate runtime suite exercises the real concurrent wait. */
 	physical_fence = true;
 }
+static bool __attribute__((unused)) mhi_recovery_buffer_safe(struct mhi_controller *c, u64 generation)
+{
+	REQUIRE(c->recovery && generation == 7);
+	return physical_fence;
+}
+static int __attribute__((unused)) mhi_recovery_request_generation(struct mhi_controller *c, u64 generation)
+{
+	REQUIRE(c->recovery && generation == 7);
+	return 0;
+}
 static void mhi_reset_chan(struct mhi_controller *c, struct mhi_chan *ch)
 {
 	REQUIRE(ch->tre_ring.base);
@@ -94,7 +111,7 @@ static int mhi_init_chan_ctxt(struct mhi_controller *c, struct mhi_chan *ch)
 
 int main(int argc, char **argv)
 {
-	struct mhi_device dev = {0};
+	struct mhi_device dev = { .recovery_generation = 7 };
 	struct mhi_chan ch = { .mhi_dev = &dev, .ee_mask = BIT(1),
 		.ch_state = MHI_CH_STATE_ENABLED, .tre_ring.base = &dev };
 	struct mhi_controller c = { .recovery = &dev, .mhi_ctxt = &dev, .ee = 1 };
