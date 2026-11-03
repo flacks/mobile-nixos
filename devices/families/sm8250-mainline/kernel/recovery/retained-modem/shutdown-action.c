@@ -36,6 +36,8 @@ static int mhi_pci_recovery_close(struct mhi_pci_device *owner)
 
 int main(int argc, char **argv)
 {
+	/* An opted-in recovery backend must never be selected for terminal shutdown. */
+	operational_pmic_reset = true;
 	struct mhi_device md = { .dev.registered = true };
 	struct mhi_pci_device p = { .mhi_cntrl = { .cntrl_dev = &endpoint.dev,
 		.mhi_dev = &md, .embedded_sbl = true, .recovery = &runtime, .mhi_ctxt = &md,
@@ -114,6 +116,7 @@ int main(int argc, char **argv)
 	REQUIRE(locks[4] && locks[5]);
 	for (unsigned i = 0; i < 4; i++) REQUIRE(!locks[i]);
 	REQUIRE(!spin_owner);
+	REQUIRE(!pmic_gets && !pmic_applies && !pmic_puts);
 	printf("PASS: terminal stop %s\n", mode);
 	return 0;
 }

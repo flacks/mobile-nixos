@@ -45,6 +45,7 @@ def main():
 
     for marker, name in [('BEFORE_EFFECT', 'mhi_pci_recovery_before_effect'),
                          ('APPLY_EFFECT', 'mhi_pci_recovery_apply_effect'),
+                         ('OFFLINE_EFFECT', 'mhi_pci_recovery_offline_effect'),
                          ('RETIRE', 'mhi_pci_recovery_retire'),
                          ('ACTION', 'mhi_pci_recovery_run')]:
         code = extract(source, name)
@@ -79,6 +80,8 @@ def main():
               'current-forged-failed', 'current-missing-decision', 'current-missing-handback',
               'current-missing-join', 'current-missing-retirement', 'current-incomplete-witness',
               'current-foreign-witness', 'current-stale-bhi', 'current-unavailable', 'owner-refuses']
+    cases += ['pmic-success', 'pmic-duplicate', 'pmic-get-fails', 'pmic-empty-get', 'pmic-quiesce-fails',
+              'pmic-controller-refuses', 'pmic-effect-fails', 'pmic-fence-fails']
     for case in cases:
         run = subprocess.run([str(binary), case], env=env, text=True,
                              capture_output=True, timeout=10)

@@ -32,15 +32,16 @@ def main():
     peers = peers.replace('static struct mhi_pci_device *active_owner;', '')
     for name in ['current_work', 'mhi_pci_recovery_owner_check']:
         peers = peers.replace(extract(peers, name), '')
-    reset_return = '*attempted = true; resets++;\n\treturn is'
+    reset_return = '\n\t*attempted = true; resets++;'
     if peers.count(reset_return) != 1:
         raise ValueError('missing exact successful reset peer boundary')
-    peers = peers.replace(reset_return, '*attempted = true; resets++; master=false;\n\treturn is', 1)
+    peers = peers.replace(reset_return, '\n\t*attempted = true; resets++; master=false;', 1)
     peers = peers.replace('r->blocked = p->retained_owned = true;',
         'r->blocked = p->retained_owned = true; clear_bit(MHI_PCI_DEV_STARTED, &p->status);', 1)
     peers = peers.replace('old_owners--; retirements++;', 'c->mhi_ctxt=NULL; old_owners--; retirements++;', 1)
     for marker, name in [('BEFORE_EFFECT', 'mhi_pci_recovery_before_effect'),
                          ('APPLY_EFFECT', 'mhi_pci_recovery_apply_effect'),
+                         ('OFFLINE_EFFECT', 'mhi_pci_recovery_offline_effect'),
                          ('RETIRE', 'mhi_pci_recovery_retire'), ('ACTION', 'mhi_pci_recovery_run')]:
         code = extract(pci, name)
         if marker == 'ACTION':

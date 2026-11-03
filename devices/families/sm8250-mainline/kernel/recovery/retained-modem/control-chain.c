@@ -25,6 +25,15 @@ struct pci_device_id { uintptr_t driver_data; };
 /* ACTUAL_CONSTANTS */
 /* ACTUAL_TYPES */
 /* ACTUAL_FEATURE */
+struct instantnoodle_sdx55_reset;
+static int instantnoodle_sdx55_reset_get(struct pci_dev *ep, u64 source, u64 target,
+					struct instantnoodle_sdx55_reset **out)
+{ REQUIRE(false); return -EOPNOTSUPP; }
+static int instantnoodle_sdx55_reset_apply(struct instantnoodle_sdx55_reset *reset,
+					  struct pci_dev *ep, u64 source, u64 target)
+{ REQUIRE(false); return -EOPNOTSUPP; }
+static int instantnoodle_sdx55_reset_put(struct instantnoodle_sdx55_reset *reset)
+{ REQUIRE(false); return -EOPNOTSUPP; }
 static bool retained_diagnostic_consumed;
 static struct kernfs_node directory_node = { 1 }, status_node = { 1 };
 static unsigned lookups, notices, prepares, grants, startups, resets, retirements, handoffs;

@@ -8,6 +8,36 @@ static unsigned resets, begins, aborts, joins, retirements, handbacks;
 static unsigned old_owners = 1;
 static bool controller_owned;
 static u64 transaction_old_generation=1;
+static bool operational_pmic_reset;
+struct instantnoodle_sdx55_reset { unsigned unused; };
+static struct instantnoodle_sdx55_reset pmic_token;
+static unsigned pmic_gets, pmic_applies, pmic_puts;
+static bool pmic_reserved;
+static int instantnoodle_sdx55_reset_get(struct pci_dev *ep, u64 source, u64 target,
+				struct instantnoodle_sdx55_reset **out)
+{
+	all_locked(); REQUIRE(operational_pmic_reset && ep == &endpoint);
+	REQUIRE(source == transaction_old_generation && target == source + 1 && old_owners == 1);
+	REQUIRE(!resets && !begins && !pmic_reserved);
+	pmic_gets++; *out = NULL;
+	if (is("pmic-get-fails")) return -EBUSY;
+	if (is("pmic-empty-get")) return 0;
+	pmic_reserved = true; *out = &pmic_token; return 0;
+}
+static int instantnoodle_sdx55_reset_apply(struct instantnoodle_sdx55_reset *token,
+					struct pci_dev *ep, u64 source, u64 target)
+{
+	struct mhi_recovery_runtime *r = active_owner->mhi_cntrl.recovery;
+	all_locked(); REQUIRE(token == &pmic_token && pmic_reserved && controller_owned);
+	REQUIRE(ep == &endpoint && source == transaction_old_generation && target == source + 1);
+	REQUIRE(r->epoch.effect_consumed && r->epoch.phase == MHI_RECOVERY_RESETTING && old_owners == 1);
+	pmic_applies++; return is("pmic-effect-fails") ? -EIO : 0;
+}
+static int instantnoodle_sdx55_reset_put(struct instantnoodle_sdx55_reset *token)
+{
+	all_locked(); REQUIRE(token == &pmic_token && pmic_reserved);
+	pmic_reserved = false; pmic_puts++; return 0;
+}
 /* MMIO/delay are the external leaves: execute the real callback and policy.
  * A missing/late SoC reset, a wrapper that drops it, or an early memory free
  * must fail before the simulated PCIe cycle can report success.
@@ -65,7 +95,7 @@ static int mhi_pci_recovery_quiesce(struct mhi_pci_device *p,
 	REQUIRE(pm_gets - pm_puts == 3 && disables - enables == 3 && old_owners == 1);
 	r->blocked = p->retained_owned = true;
 	r->irqs_enabled = false;
-	if (is("quiesce-fails") || is("repeat-quiesce")) return -EIO;
+	if (is("quiesce-fails") || is("repeat-quiesce") || is("pmic-quiesce-fails")) return -EIO;
 	*proof = (struct mhi_recovery_quiescence) { .endpoint = &endpoint.dev,
 		.domain = &domain, .generation = r->context_generation,
 		.submissions_blocked = true, .mmio_drained = true, .irqs_drained = true };
@@ -79,11 +109,12 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	struct mhi_recovery_runtime *r = active_owner->mhi_cntrl.recovery;
 	int ret;
 	all_locked(); REQUIRE(ep == &endpoint && d == &domain && generation == transaction_old_generation + 1);
-	REQUIRE(!offline_effect);
+	REQUIRE((offline_effect != NULL) == pmic_reserved);
 	REQUIRE(r->blocked && active_owner->retained_owned && !r->irqs_enabled);
 	begins++; *attempted = false;
 	controller_attempt = attempted;
-	if (is("controller-refuses") || is("repeat-pre-effect") || is("current-repeat-pre-effect")) return -EINVAL;
+	if (is("controller-refuses") || is("repeat-pre-effect") || is("current-repeat-pre-effect") ||
+	    is("pmic-controller-refuses")) return -EINVAL;
 	if (is("missing-callback")) {
 		controller_owned = *attempted = true; resets++;
 		return 0;
@@ -96,7 +127,7 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	if (ret) return ret;
 	REQUIRE(!soc_resets && !reset_flushes && !reset_waits);
 	apply_effect(opaque);
-	if (is("offline-endpoint") || is("config-unavailable"))
+	if (is("offline-endpoint") || is("config-unavailable") || pmic_reserved)
 		REQUIRE(!soc_resets && !reset_flushes && !reset_waits);
 	else
 		REQUIRE(soc_resets == 1 && reset_flushes == 1 && reset_waits == 1);
@@ -109,6 +140,7 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	controller_owned = true;
 	if (is("missing-attempt")) { *attempted = false; return 0; }
 	*attempted = true; resets++;
+	if (offline_effect) return offline_effect(opaque);
 	return is("cycle-fails") || is("abort-fails") || is("repeat-consumed") || is("current-repeat-consumed") ? -ETIMEDOUT : 0;
 }
 int qcom_pcie_recovery_check(struct pci_dev *ep, struct iommu_domain *d, u64 generation)
@@ -129,7 +161,7 @@ static int mhi_pci_recovery_dma_fence(struct mhi_pci_device *p)
 	all_locked(); REQUIRE(controller_owned && resets == 1);
 	REQUIRE(r->epoch.effect_consumed && r->epoch.phase == MHI_RECOVERY_RESETTING);
 	REQUIRE(old_owners == 1);
-	if (is("dma-fence-fails")) return -EIO;
+	if (is("dma-fence-fails") || is("pmic-fence-fails")) return -EIO;
 	r->witness = (struct mhi_recovery_witness) { .endpoint = &endpoint.dev,
 		.domain = &domain, .source_generation = transaction_old_generation, .generation = transaction_old_generation + 1,
 		.reset_asserted = true, .reset_hold_complete = true, .link_restored = true,
@@ -173,6 +205,7 @@ int qcom_pcie_recovery_handoff(struct pci_dev *ep, u64 generation)
 
 /* ACTUAL_BEFORE_EFFECT */
 /* ACTUAL_APPLY_EFFECT */
+/* ACTUAL_OFFLINE_EFFECT */
 /* ACTUAL_RETIRE */
 /* ACTUAL_ACTION */
 
@@ -187,6 +220,7 @@ int main(int argc, char **argv)
 	u64 generation = 1;
 	int ret;
 	REQUIRE(argc == 2); mode = argv[1]; active_owner = &p;
+	operational_pmic_reset = !strncmp(mode, "pmic-", 5);
 	endpoint.dev.driver = &mhi_pci_driver.driver; endpoint.dev.data = &p;
 	REQUIRE(!mhi_recovery_init(&runtime.epoch, &endpoint.dev, &domain));
 	runtime.context_generation = 1;
@@ -239,14 +273,14 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	ret = mhi_pci_recovery_run(&p, generation);
-	bool successful = is("success") || is("reset-readback-zero") || is("reset-readback-offline") || is("duplicate-completed") || is("late-old-request") || is("duplicate-before-effect") || is("offline-endpoint") || is("config-unavailable") || (current_case&&!is("current-repeat-pre-effect")&&!is("current-repeat-consumed"));
+	bool successful = is("success") || is("pmic-success") || is("pmic-duplicate") || is("reset-readback-zero") || is("reset-readback-offline") || is("duplicate-completed") || is("late-old-request") || is("duplicate-before-effect") || is("offline-endpoint") || is("config-unavailable") || (current_case&&!is("current-repeat-pre-effect")&&!is("current-repeat-consumed"));
 	if (successful) {
 		REQUIRE(!ret && resets == 1 && begins == 1 && !aborts);
 		REQUIRE(retirements == 1 && handbacks == 1 && !old_owners && !controller_owned);
 		REQUIRE(runtime.epoch.phase == MHI_RECOVERY_OLD_RETIRED && p.recovery_handoff_generation == transaction_old_generation + 1);
 		REQUIRE(!p.recovery_result && p.recovery_attempted && !p.recovery_pm_held);
 		baseline();
-		if (is("duplicate-completed")) {
+		if (is("duplicate-completed") || is("pmic-duplicate")) {
 			REQUIRE(!mhi_pci_recovery_run(&p, generation));
 			REQUIRE(resets == 1 && begins == 1 && pm_gets == 3 && !old_owners);
 		}
@@ -262,7 +296,8 @@ int main(int argc, char **argv)
 		REQUIRE(ret < 0);
 		bool preflight = is("disabled") || is("stale-generation") || is("self-worker") ||
 			is("atomic-context") || is("irqs-disabled") || is("owner-refuses") ||
-			is("unavailable") || is("busy-phase") || is("lock-endpoint") || is("max-generation");
+			is("unavailable") || is("busy-phase") || is("lock-endpoint") || is("max-generation") ||
+			is("pmic-get-fails") || is("pmic-empty-get");
 		if (preflight) {
 			REQUIRE(!resets && !begins && !aborts && p.recovery_result == -ENODATA);
 			REQUIRE(old_owners == 1 && !p.recovery_pm_held); baseline();
@@ -272,6 +307,7 @@ int main(int argc, char **argv)
 			if (is("handoff-fails")) REQUIRE(!old_owners && retirements == 1);
 			else REQUIRE(old_owners == 1 && !retirements);
 			bool no_effect = is("quiesce-fails") || is("controller-refuses") ||
+				is("pmic-quiesce-fails") || is("pmic-controller-refuses") ||
 				is("callback-refuses") || is("callback-irqs") || is("callback-owner") ||
 				is("foreign-endpoint") || is("no-registers") || is("custom-reset") ||
 				is("repeat-pre-effect") || is("repeat-quiesce") || is("current-repeat-pre-effect");
@@ -293,6 +329,12 @@ int main(int argc, char **argv)
 		}
 	}
 	for (unsigned i = 0; i < 6; i++) REQUIRE(!locks[i]);
+	if (operational_pmic_reset) {
+		REQUIRE(pmic_gets == 1 && !pmic_reserved && !soc_resets && !reset_flushes && !reset_waits);
+		REQUIRE(pmic_puts == (is("pmic-get-fails") || is("pmic-empty-get") ? 0u : 1u));
+		REQUIRE(pmic_applies == (is("pmic-get-fails") || is("pmic-empty-get") || is("pmic-quiesce-fails") ||
+			is("pmic-controller-refuses") ? 0u : 1u));
+	}
 	REQUIRE(!spin_owner);
 	printf("PASS: actual recovery action %s\n", mode);
 	return 0;

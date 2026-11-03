@@ -86,11 +86,14 @@ reset_constants = runpy.run_path(str(directory / 'test-mhi-constants.py'))['endp
 fixture = fixture.replace('/* ACTUAL_ENDPOINT_RESET_CONSTANTS */', reset_constants)
 fixture = fixture.replace('/* ACTUAL_TYPES */', '\n'.join(types))
 fixture = fixture.replace('/* ACTUAL_CONSTANTS */', constants)
-fixture = fixture.replace('/* ACTUAL_FEATURE */', re.search(r'^static bool operational_recovery[^;]*;',pci,re.M).group())
+fixture = fixture.replace('/* ACTUAL_FEATURE */', '\n'.join(
+    re.search(r'^static bool '+name+r'[^;]*;',pci,re.M).group()
+    for name in ['operational_recovery', 'operational_pmic_reset']))
 functions = []
 for n in ['mhi_pci_recovery_current_start','mhi_pci_recovery_record_start_failure',
           'mhi_pci_recovery_first_empty','mhi_pci_recovery_first_start',
-          'mhi_pci_recovery_start','mhi_pci_recovery_before_effect','mhi_pci_recovery_apply_effect','mhi_pci_recovery_retire',
+          'mhi_pci_recovery_start','mhi_pci_recovery_before_effect','mhi_pci_recovery_apply_effect',
+          'mhi_pci_recovery_offline_effect','mhi_pci_recovery_retire',
           'mhi_pci_recovery_run_mode','mhi_pci_recovery_run',
           'mhi_pci_recovery_mode','mhi_pci_recovery_user_owner','mhi_pci_recovery_parse',
           'mhi_pci_recovery_observe','mhi_pci_recovery_requested','mhi_pci_recovery_status_changed',
