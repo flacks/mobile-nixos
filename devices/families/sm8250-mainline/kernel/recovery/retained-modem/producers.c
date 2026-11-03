@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
 #include <stddef.h>
+#include <stdarg.h>
 typedef uint32_t u32;
 typedef uint16_t u16;
 typedef int pci_power_t;
@@ -47,6 +48,9 @@ static const char *mode;
 static atomic_int entered,release_action,closed,pending,worker_running,health_running;
 static atomic_int reads,polls,missions,enqueues,cancels,pm_changes,lookups,timer_shutdown,timer_stopped,timer_arms;
 static atomic_int recovery_enqueues;
+static int liveness_logs, liveness_read, liveness_result, liveness_blocked, liveness_initializing;
+static unsigned int liveness_vendor, liveness_ee, liveness_pm;
+static unsigned long long liveness_generation;
 static int irq_disables,irq_frees,task_kills;
 static _Thread_local int pm_depth;
 static _Thread_local struct work_struct *this_work;
@@ -62,7 +66,20 @@ static void mutex_unlock(struct mutex *m) { REQUIRE(!pthread_mutex_unlock(&m->lo
 #define container_of(ptr,type,member) ((type *)((char *)(ptr)-offsetof(type,member)))
 #define timer_container_of(var,ptr,member) container_of(ptr,typeof(*(var)),member)
 #define to_pci_dev(ptr) container_of(ptr,struct pci_dev,dev)
-static void log_message(struct device *dev,const char *format,...) { REQUIRE(dev&&format); }
+static int readers(void);
+static void log_message(struct device *dev,const char *format,...)
+{
+    REQUIRE(dev&&format);
+    if (!strncmp(format,"PCI liveness check:",19)) {
+        REQUIRE(readers()>0);
+        va_list args;va_start(args,format);
+        liveness_generation=va_arg(args,unsigned long long);
+        liveness_read=va_arg(args,int);liveness_result=va_arg(args,int);
+        liveness_vendor=va_arg(args,unsigned int);liveness_ee=va_arg(args,unsigned int);
+        liveness_pm=va_arg(args,unsigned int);liveness_blocked=va_arg(args,int);
+        liveness_initializing=va_arg(args,int);va_end(args);liveness_logs++;
+    }
+}
 #define dev_info log_message
 #define dev_err log_message
 #define dev_warn log_message
@@ -89,7 +106,13 @@ static bool cancel_delayed_work_sync(struct delayed_work *work)
 static unsigned msecs_to_jiffies(unsigned ms) { return ms; }
 static struct pci_dev *pci_physfn(struct pci_dev *dev) { lease();REQUIRE(dev==&endpoint);return dev; }
 static int pci_read_config_word(const struct pci_dev *dev,int where,u16 *value)
-{ lease();REQUIRE(dev==&endpoint&&where==PCI_VENDOR_ID);reads++;*value=(is("alive-dead")||is("health-dead")||is("held-health"))?0:0x17cb;return 0; }
+{
+    lease();REQUIRE(dev==&endpoint&&where==PCI_VENDOR_ID);reads++;
+    if (strstr(mode,"read-error-unset"))return 0x86;
+    *value=(is("alive-dead")||is("health-dead")||is("held-health"))?0:
+        strstr(mode,"all-ones")?0xffff:0x17cb;
+    return strstr(mode,"read-error")?0x86:0;
+}
 static void *pci_get_drvdata(struct pci_dev *dev)
 { if(!teardown_entry)lease();REQUIRE(dev==&endpoint);lookups++;return dev->data; }
 static int read_reg(struct mhi_controller *c,void *address,u32 *value)
@@ -156,6 +179,7 @@ int main(int argc,char **argv)
     c->mhi_event=&event;c->irq=irqs;c->total_ev_rings=1;
     c->embedded_sbl=true;r.epoch.endpoint=&endpoint.dev;r.epoch.domain=&domain;
     r.epoch.generation=r.context_generation=r.epoch.source_generation=1;
+    if (strstr(mode,"starting")){r.epoch.generation=r.context_generation=3;c->ee=MHI_EE_SBL;}
     if(quiescing)r.epoch.phase=MHI_RECOVERY_QUIESCING;
     REQUIRE(!init_srcu_struct(&r.operations));spin_lock_init(&r.lock);mutex_init(&r.irq_lock);spin_lock_init(&p.retained_mmio_lock);REQUIRE(!pthread_rwlock_init(&c->pm_lock,NULL));
     init_waitqueue_head(&c->state_event);
@@ -212,9 +236,18 @@ int main(int argc,char **argv)
         REQUIRE(!pthread_join(run,NULL)&&!pthread_join(close,NULL));
         int before=enqueues;mhi_pci_poll_start(&p);mhi_pci_poll_worker(&p.poll_work.work);mhi_pci_status_cb(c,MHI_CB_EE_MISSION_MODE);health_check(&p.health_check_timer);REQUIRE(enqueues==before);
     }else if(!strncmp(mode,"alive",5)){
-        bool active=!strstr(mode,"blocked")&&!strstr(mode,"detached");
-        REQUIRE(mhi_pci_is_alive(c)==(active&&!is("alive-dead")));
+        bool active=!strstr(mode,"blocked")&&!strstr(mode,"detached")&&!strstr(mode,"initializing");
+        bool failed=is("alive-dead")||strstr(mode,"all-ones")||strstr(mode,"read-error");
+        REQUIRE(mhi_pci_is_alive(c)==(active&&!failed));
         REQUIRE(reads==(int)active);
+        if (c->recovery && !r.detached && (!active || failed)) {
+            REQUIRE(liveness_logs==1 && liveness_generation==r.context_generation);
+            REQUIRE(liveness_read==(int)active);
+            REQUIRE(liveness_result==(!active?-ESHUTDOWN:strstr(mode,"read-error")?0x86:0));
+            REQUIRE(liveness_vendor==(!active||is("alive-dead")||strstr(mode,"read-error-unset")?0:strstr(mode,"all-ones")?0xffff:0x17cb));
+            REQUIRE(liveness_ee==(unsigned int)c->ee && liveness_pm==MHI_PM_M0);
+            REQUIRE(liveness_blocked==(int)r.blocked && liveness_initializing==(int)r.initializing);
+        } else REQUIRE(!liveness_logs);
     }else if(!strncmp(mode,"start",5)){
         clear_bit(MHI_PCI_DEV_POLL_ENABLED,&p.status);mhi_pci_poll_start(&p);
         bool active=!strstr(mode,"blocked")&&!strstr(mode,"detached")&&!strstr(mode,"owned")&&!strstr(mode,"disabled")&&!strstr(mode,"not-started")&&!strstr(mode,"initializing");
@@ -231,8 +264,11 @@ int main(int argc,char **argv)
     }else if(!strncmp(mode,"health",6)){
         health_check(&p.health_check_timer);
         bool active=!strstr(mode,"blocked")&&!strstr(mode,"detached")&&!strstr(mode,"owned")&&!strstr(mode,"initializing")&&!is("health-suspended")&&!is("health-not-started");
-        REQUIRE(timer_arms==(int)(active&&!is("health-dead")));
-        REQUIRE(recovery_enqueues==(int)(active&&is("health-dead")));
+        bool failed=is("health-dead")||strstr(mode,"all-ones")||strstr(mode,"read-error");
+        REQUIRE(timer_arms==(int)(active&&!failed));
+        REQUIRE(recovery_enqueues==(int)(active&&failed));
+        REQUIRE(reads==(int)active);
+        REQUIRE(liveness_logs==(int)(active&&failed&&c->recovery));
 #ifdef HAVE_CLOSE
     }else if(!strncmp(mode,"close",5)){
         c->mhi_ctxt=c;c->sfr=c;r.irqs_registered=r.irqs_enabled=true;
