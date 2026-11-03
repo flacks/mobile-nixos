@@ -25,6 +25,8 @@ def main():
                        ('mhi_queue_is_full', 'main.c'),
                        ('mhi_device_get_sync', 'pm.c'), ('mhi_device_put', 'pm.c')]:
         functions.append(function((source / file).read_text(), name))
+    checked = function((source / 'main.c').read_text(), 'mhi_unprepare_from_transfer_checked')
+    functions.insert(0, checked)
     fixture = Path(__file__).with_name('client-generation.c').read_text()
     args.workdir.mkdir(parents=True, exist_ok=True)
     generated = args.workdir / 'clients.c'

@@ -7433,3 +7433,49 @@ diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained
 +}
  #endif
  #endif
+
+diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
+--- a/drivers/bus/mhi/host/init.c
++++ b/drivers/bus/mhi/host/init.c
+@@ -1687,2 +1687,7 @@
+-		/* The synchronous channel owner waits for DMA safety on error. */
+-		mhi_unprepare_from_transfer(mhi_dev);
++		/* Refused cleanup admission is not a DMA-safety receipt. The
++		 * client destructor may release submitted buffers, so wait for
++		 * this child's original generation before calling it on refusal.
++		 */
++		if (mhi_unprepare_from_transfer_checked(mhi_dev))
++			mhi_recovery_wait_for_dma(mhi_cntrl,
++					  mhi_dev->recovery_generation);
+diff --git a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
+--- a/drivers/bus/mhi/host/internal.h
++++ b/drivers/bus/mhi/host/internal.h
+@@ -369,0 +370 @@
++int mhi_unprepare_from_transfer_checked(struct mhi_device *mhi_dev);
+diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
+--- a/drivers/bus/mhi/host/main.c
++++ b/drivers/bus/mhi/host/main.c
+@@ -1860 +1860 @@
+-void mhi_unprepare_from_transfer(struct mhi_device *mhi_dev)
++int mhi_unprepare_from_transfer_checked(struct mhi_device *mhi_dev)
+@@ -1868 +1868 @@
+-		return;
++		return token;
+@@ -1877,0 +1878,6 @@
++	return 0;
++}
++
++void mhi_unprepare_from_transfer(struct mhi_device *mhi_dev)
++{
++	mhi_unprepare_from_transfer_checked(mhi_dev);
+diff --git a/drivers/bus/mhi/host/recovery-runtime.c b/drivers/bus/mhi/host/recovery-runtime.c
+--- a/drivers/bus/mhi/host/recovery-runtime.c
++++ b/drivers/bus/mhi/host/recovery-runtime.c
+@@ -265 +265,6 @@
+-	safe = mhi_recovery_can_return_buffer(&r->epoch, generation);
++	/* Full retirement remains a DMA-safety fact after the current epoch
++	 * advances. It does not admit an old child or authorize ring access.
++	 */
++	safe = generation && generation <= r->retired_generation;
++	if (!safe)
++		safe = mhi_recovery_can_return_buffer(&r->epoch, generation);

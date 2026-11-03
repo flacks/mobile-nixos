@@ -48,7 +48,7 @@ def main():
         'blocked-new-use', 'blocked-cleanup', 'retired-child', 'stale-child',
         'fence-wait', 'bad-witness', 'failed-fence-retained', 'reader-drain',
         'next-generation', 'early-reopen', 'live-child-refusal',
-        'retirement-not-fence', 'premature-retire', 'stale-request', 'worker-not-joined',
+        'retirement-not-fence', 'completed-buffer-fence', 'premature-retire', 'stale-request', 'worker-not-joined',
         'start-without-worker-receipt', 'first-srcu-fails', 'second-srcu-fails',
         'operation-reader', 'blocked-operation', 'detach-operation', 'detach-notification',
         'detached-users', 'detached-next', 'detached-start', 'detached-mission',

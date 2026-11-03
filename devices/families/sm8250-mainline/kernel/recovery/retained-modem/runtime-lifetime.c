@@ -488,6 +488,25 @@ int main(int argc, char **argv)
 		REQUIRE(requests == 0);
 		REQUIRE(!pthread_join(thread, NULL));
 		REQUIRE(wait_finished == 1);
+	} else if (!strcmp(argv[1], "completed-buffer-fence")) {
+		mhi_recovery_block(&c);
+		proof = reset_epoch();
+		REQUIRE(!mhi_recovery_publish_dma(&c, &proof));
+		mhi_recovery_child_retired(&child);
+		REQUIRE(!mhi_recovery_synchronize_users(&c));
+		proof.callbacks_drained = true;
+		REQUIRE(!mhi_recovery_fence_complete(&r.epoch, &proof));
+		r.joined_generation = 1;
+		REQUIRE(!mhi_recovery_mark_retired(&c));
+		/* Completed retirement is stronger than the earlier DMA fence.
+		 * The pure current-epoch policy must still reject a retired ring.
+		 */
+		REQUIRE(!mhi_recovery_can_return_buffer(&r.epoch, 1));
+		REQUIRE(mhi_recovery_buffer_safe(&c, 1));
+		REQUIRE(!mhi_recovery_buffer_safe(&c, 0));
+		REQUIRE(!mhi_recovery_buffer_safe(&c, 2));
+		mhi_recovery_wait_for_dma(&c, 1);
+		REQUIRE(!requests);
 	} else if (!strcmp(argv[1], "premature-retire")) {
 		mhi_recovery_block(&c);
 		REQUIRE(mhi_recovery_mark_retired(&c) == -EPERM);
