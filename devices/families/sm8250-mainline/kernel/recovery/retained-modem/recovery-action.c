@@ -72,7 +72,8 @@ static int mhi_pci_recovery_quiesce(struct mhi_pci_device *p,
 	return 0;
 }
 int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 generation,
-			   int (*before_effect)(void *), void *opaque, bool *attempted)
+			   int (*before_effect)(void *), void (*apply_effect)(void *),
+			   void *opaque, bool *attempted)
 {
 	struct mhi_recovery_runtime *r = active_owner->mhi_cntrl.recovery;
 	int ret;
@@ -91,6 +92,8 @@ int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 gen
 	if (is("callback-owner")) active_owner->retained_owned = false;
 	ret = before_effect(opaque);
 	if (ret) return ret;
+	REQUIRE(!soc_resets && !reset_flushes && !reset_waits);
+	apply_effect(opaque);
 	if (is("offline-endpoint") || is("config-unavailable"))
 		REQUIRE(!soc_resets && !reset_flushes && !reset_waits);
 	else
@@ -167,6 +170,7 @@ int qcom_pcie_recovery_handoff(struct pci_dev *ep, u64 generation)
 }
 
 /* ACTUAL_BEFORE_EFFECT */
+/* ACTUAL_APPLY_EFFECT */
 /* ACTUAL_RETIRE */
 /* ACTUAL_ACTION */
 

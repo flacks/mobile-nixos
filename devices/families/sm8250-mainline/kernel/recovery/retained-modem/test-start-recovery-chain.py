@@ -40,6 +40,7 @@ def main():
         'r->blocked = p->retained_owned = true; clear_bit(MHI_PCI_DEV_STARTED, &p->status);', 1)
     peers = peers.replace('old_owners--; retirements++;', 'c->mhi_ctxt=NULL; old_owners--; retirements++;', 1)
     for marker, name in [('BEFORE_EFFECT', 'mhi_pci_recovery_before_effect'),
+                         ('APPLY_EFFECT', 'mhi_pci_recovery_apply_effect'),
                          ('RETIRE', 'mhi_pci_recovery_retire'), ('ACTION', 'mhi_pci_recovery_run')]:
         code = extract(pci, name)
         if marker == 'ACTION':

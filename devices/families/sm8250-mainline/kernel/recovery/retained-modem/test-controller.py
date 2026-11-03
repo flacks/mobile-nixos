@@ -19,7 +19,8 @@ def main():
                               run_name="extractor")["function"]
     code = (args.source / "drivers/pci/controller/dwc/pcie-qcom.c").read_text()
     names = [
-        "__qcom_pcie_retained_diagnostic",
+        "qcom_pcie_retained_cfg_read", "qcom_pcie_retained_cfg_write",
+        "qcom_pcie_retained_gate_config", "__qcom_pcie_retained_diagnostic",
         "qcom_pcie_retained_diagnostic",
         "qcom_pcie_retained_bhi_owner", "qcom_pcie_recovery_release",
         "qcom_pcie_recovery_owner", "qcom_pcie_recovery_begin",
@@ -28,6 +29,11 @@ def main():
         "qcom_pcie_recovery_handoff", "qcom_pcie_recovery_abort",
     ]
     actual = "\n\n".join(extractor(code, name) for name in names)
+    # The real gate installs the real rejecting ops; no stubbed fence here.
+    start = code.index("static struct pci_ops qcom_pcie_retained_cfg_ops = {")
+    ops = code[start:code.index("\n};", start) + 3]
+    actual = actual.replace(extractor(code, "qcom_pcie_retained_gate_config"),
+        ops + "\n" + extractor(code, "qcom_pcie_retained_gate_config"))
     fixture = (directory / "controller-handoff.c").read_text().replace(
         "/* ACTUAL QCOM HANDOFF CODE */", actual,
     )
@@ -51,7 +57,7 @@ def main():
         "foreign-domain", "domain-after-hold", "no-effect", "cycle-failure",
         "abort", "wrong-task", "irq-begin", "irq-handoff", "private-keeper",
         "invalid-read", "master-on", "memory-off", "link-lost", "stale-handoff",
-        "board", "missing-consumer", "consume-refusal", "legacy",
+        "board", "missing-consumer", "missing-apply", "consume-refusal", "legacy",
         "sid-lost", "root-lost", "wrong-fence-domain", "check-generation",
     ]
     for case in cases:

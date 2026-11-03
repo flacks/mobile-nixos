@@ -90,7 +90,7 @@ fixture = fixture.replace('/* ACTUAL_FEATURE */', re.search(r'^static bool opera
 functions = []
 for n in ['mhi_pci_recovery_current_start','mhi_pci_recovery_record_start_failure',
           'mhi_pci_recovery_first_empty','mhi_pci_recovery_first_start',
-          'mhi_pci_recovery_start','mhi_pci_recovery_before_effect','mhi_pci_recovery_retire',
+          'mhi_pci_recovery_start','mhi_pci_recovery_before_effect','mhi_pci_recovery_apply_effect','mhi_pci_recovery_retire',
           'mhi_pci_recovery_run_mode','mhi_pci_recovery_run',
           'mhi_pci_recovery_mode','mhi_pci_recovery_user_owner','mhi_pci_recovery_parse',
           'mhi_pci_recovery_observe','mhi_pci_recovery_requested','mhi_pci_recovery_status_changed',

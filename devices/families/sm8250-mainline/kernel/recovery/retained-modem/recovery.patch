@@ -2812,7 +2812,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return -ESHUTDOWN;
-@@ -1757,6 +2990,1029 @@
+@@ -1757,6 +2990,1040 @@
  			return -EIO;
  	}
  	return 0;
@@ -3141,6 +3141,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +	struct mhi_recovery_quiescence quiescence;
 +	u64 generation;
 +	bool *attempted;
++	bool reachable;
 +};
 +
 +static int mhi_pci_recovery_before_effect(void *opaque)
@@ -3180,8 +3181,18 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +	 * callback cannot refuse: the QCOM owner must retain its lifetime users
 +	 * and run the PCIe cycle even if this endpoint reset did not complete.
 +	 */
++	effect->reachable = reachable;
 +	WRITE_ONCE(*effect->attempted, true);
-+	if (reachable) {
++	return 0;
++}
++
++/* Called only after QCOM has drained and fenced both public PCI buses. */
++static void mhi_pci_recovery_apply_effect(void *opaque)
++{
++	struct mhi_pci_recovery_effect *effect = opaque;
++	struct mhi_controller *c = &effect->owner->mhi_cntrl;
++
++	if (effect->reachable) {
 +		/* Ordinary register callbacks are deliberately closed by quiesce.
 +		 * This original-owner write is the same request used by the generic
 +		 * reset_prepare path, after CPU/IRQ drain and before PERST/PHY reset.
@@ -3194,7 +3205,6 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +		(void)readl(c->regs + MHI_SOC_RESET_REQ_OFFSET);
 +		msleep(MHI_POST_RESET_DELAY_MS);
 +	}
-+	return 0;
 +}
 +
 +/* Typed private reset/retire action. Normal start is a separate action so the
@@ -3347,7 +3357,8 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
 +	if (ret)
 +		goto out;
 +	ret = qcom_pcie_recovery_begin(frame.endpoint, frame.domain, generation + 1,
-+				       mhi_pci_recovery_before_effect, &effect, &attempted);
++				       mhi_pci_recovery_before_effect,
++				       mhi_pci_recovery_apply_effect, &effect, &attempted);
 +	spin_lock_irqsave(&r->lock, flags);
 +	consumed = r->epoch.source_generation == generation && r->epoch.effect_consumed;
 +	contract_bad = (attempted && !consumed) ||
@@ -3842,7 +3853,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static int mhi_pci_retained_epoch(struct mhi_pci_device *mhi_pdev)
-@@ -2460,6 +4716,336 @@
+@@ -2460,6 +4727,336 @@
  	mutex_unlock(&retained_diagnostic_lock);
  	return ret;
  }
@@ -4179,7 +4190,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  static DEVICE_ATTR(retained_diagnostic_once, 0600,
  		   retained_diagnostic_once_show, retained_diagnostic_once_store);
  static DEVICE_ATTR(retained_bootstrap_once, 0600,
-@@ -2497,6 +5083,7 @@
+@@ -2497,6 +5094,7 @@
  };
  static const struct attribute_group *retained_diagnostic_groups[] = {
  	&retained_diagnostic_group,
@@ -4187,7 +4198,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	NULL,
  };
  
-@@ -2670,14 +5257,227 @@
+@@ -2670,14 +5268,227 @@
  	return ret;
  }
  
@@ -4416,7 +4427,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if ((retained_probe_hold && !retained_diagnostic) ||
  	    (retained_bootstrap && (!retained_diagnostic || !retained_probe_hold)) ||
-@@ -2696,61 +5496,14 @@
+@@ -2696,61 +5507,14 @@
  	if (!mhi_pdev)
  		return -ENOMEM;
  
@@ -4482,7 +4493,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (err)
  		return err;
  
-@@ -2760,15 +5513,6 @@
+@@ -2760,15 +5524,6 @@
  
  	pci_set_drvdata(pdev, mhi_pdev);
  
@@ -4498,7 +4509,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* Have stored pci confspace at hand for restore in sudden PCI error.
  	 * cache the state locally and discard the PCI core one.
-@@ -2822,7 +5566,19 @@
+@@ -2822,7 +5577,19 @@
  static void mhi_pci_remove(struct pci_dev *pdev)
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
@@ -4519,7 +4530,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (mhi_cntrl->diagnostic_probe_hold) {
  		mhi_unregister_controller(mhi_cntrl);
-@@ -2866,7 +5622,21 @@
+@@ -2866,7 +5633,21 @@
  
  static void mhi_pci_shutdown(struct pci_dev *pdev)
  {
@@ -4541,7 +4552,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	pci_set_power_state(pdev, PCI_D3hot);
  }
  
-@@ -2874,6 +5644,11 @@
+@@ -2874,6 +5655,11 @@
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
@@ -4553,7 +4564,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
-@@ -2902,6 +5677,11 @@
+@@ -2902,6 +5688,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int err;
@@ -4565,7 +4576,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return;
-@@ -2945,6 +5725,11 @@
+@@ -2945,6 +5736,11 @@
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  
@@ -4577,7 +4588,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return PCI_ERS_RESULT_DISCONNECT;
  
-@@ -2972,6 +5757,11 @@
+@@ -2972,6 +5768,11 @@
  {
  	struct mhi_pci_device *mhi_pdev = pci_get_drvdata(pdev);
  
@@ -4589,7 +4600,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	if (READ_ONCE(mhi_pdev->retained_owned))
  		return PCI_ERS_RESULT_DISCONNECT;
  
-@@ -3007,14 +5797,20 @@
+@@ -3007,14 +5808,20 @@
  {
  	struct pci_dev *pdev = to_pci_dev(dev);
  	struct mhi_pci_device *mhi_pdev = dev_get_drvdata(dev);
@@ -4616,7 +4627,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	if (!pdev->is_virtfn)
  		timer_delete(&mhi_pdev->health_check_timer);
-@@ -3032,28 +5828,34 @@
+@@ -3032,28 +5839,34 @@
  		dev_err(&pdev->dev, "failed to suspend device: %d\n", err);
  		clear_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status);
  		mhi_pci_poll_start(mhi_pdev);
@@ -4659,7 +4670,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	err = pci_enable_device(pdev);
  	if (err)
-@@ -3074,7 +5876,7 @@
+@@ -3074,7 +5887,7 @@
  
  	if (!test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  			mhi_cntrl->ee != MHI_EE_AMSS)
@@ -4668,7 +4679,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* Exit M3, transition to M0 state */
  	err = mhi_pm_resume(mhi_cntrl);
-@@ -3090,7 +5892,7 @@
+@@ -3090,7 +5903,7 @@
  	/* It can be a remote wakeup (no mhi runtime_get), update access time */
  	pm_runtime_mark_last_busy(dev);
  
@@ -4677,7 +4688,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  err_recovery:
  	/* Fence poll work before recovery tears down the controller context. */
-@@ -3104,7 +5906,10 @@
+@@ -3104,7 +5917,10 @@
  	queue_work(system_long_wq, &mhi_pdev->recovery_work);
  	pm_runtime_mark_last_busy(dev);
  
@@ -4689,7 +4700,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  }
  
  static bool mhi_pci_fast_link_on(struct pci_dev *pdev)
-@@ -3136,7 +5941,8 @@
+@@ -3136,7 +5952,8 @@
  	struct mhi_controller *mhi_cntrl = &mhi_pdev->mhi_cntrl;
  	int ret;
  
@@ -4699,7 +4710,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	    !test_bit(MHI_PCI_DEV_STARTED, &mhi_pdev->status) ||
  	    mhi_cntrl->ee != MHI_EE_AMSS ||
  	    test_and_set_bit(MHI_PCI_DEV_SUSPENDED, &mhi_pdev->status))
-@@ -3198,15 +6004,38 @@
+@@ -3198,15 +6015,38 @@
  	return 0;
  }
  
@@ -4741,7 +4752,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	pm_runtime_disable(dev);
  	if (mhi_pci_fast_link_on(to_pci_dev(dev)))
  		ret = mhi_pci_fast_suspend(dev);
-@@ -3214,17 +6043,22 @@
+@@ -3214,17 +6054,22 @@
  		ret = mhi_pci_runtime_suspend(dev);
  	/* A failed suspend callback is not guaranteed a matching resume. */
  	if (ret)
@@ -4769,7 +4780,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* Depending the platform, device may have lost power (d3cold), we need
  	 * to resume it now to check its state and recover when necessary.
-@@ -3233,18 +6067,27 @@
+@@ -3233,18 +6078,27 @@
  		ret = mhi_pci_fast_resume(dev);
  	else
  		ret = mhi_pci_runtime_resume(dev);
@@ -4803,7 +4814,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  
  	/* We want to stop all operations, hibernation does not guarantee that
  	 * device will be in the same state as before freezing, especially if
-@@ -3258,19 +6101,27 @@
+@@ -3258,19 +6112,27 @@
  		mhi_unprepare_after_power_down(mhi_cntrl);
  	}
  
@@ -4834,7 +4845,7 @@ diff --git a/drivers/bus/mhi/host/pci_generic.c b/drivers/bus/mhi/host/pci_gener
  	return 0;
  }
  
-@@ -3297,7 +6148,49 @@
+@@ -3297,7 +6159,49 @@
  	.dev_groups = retained_diagnostic_groups,
  	.sriov_configure = pci_sriov_configure_simple,
  };
@@ -5190,7 +5201,6 @@ diff --git a/drivers/bus/mhi/host/pm.c b/drivers/bus/mhi/host/pm.c
  EXPORT_SYMBOL_GPL(mhi_device_put);
  
 diff --git a/drivers/bus/mhi/host/recovery-internal.h b/drivers/bus/mhi/host/recovery-internal.h
-new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-internal.h
 @@ -0,0 +1,116 @@
@@ -5311,7 +5321,6 @@ new file mode 100644
 +
 +#endif
 diff --git a/drivers/bus/mhi/host/recovery-irq.c b/drivers/bus/mhi/host/recovery-irq.c
-new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-irq.c
 @@ -0,0 +1,123 @@
@@ -5439,7 +5448,6 @@ new file mode 100644
 +}
 +EXPORT_SYMBOL_GPL(mhi_recovery_irq_detach);
 diff --git a/drivers/bus/mhi/host/recovery-runtime.c b/drivers/bus/mhi/host/recovery-runtime.c
-new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery-runtime.c
 @@ -0,0 +1,467 @@
@@ -5911,7 +5919,6 @@ new file mode 100644
 +	return ret;
 +}
 diff --git a/drivers/bus/mhi/host/recovery.c b/drivers/bus/mhi/host/recovery.c
-new file mode 100644
 --- /dev/null
 +++ b/drivers/bus/mhi/host/recovery.c
 @@ -0,0 +1,263 @@
@@ -6212,7 +6219,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  
  	bool use_pm_opp;
  };
-@@ -2366,7 +2376,10 @@
+@@ -2366,7 +2376,11 @@
  }
  
  
@@ -6220,11 +6227,12 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +static int __qcom_pcie_retained_diagnostic(struct pci_dev *endpoint,
 +					 bool *attempted,
 +					 int (*before_effect)(void *),
++					 void (*apply_effect)(void *),
 +					 void *data)
  {
  	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
  	struct device *host = bridge ? bridge->dev.parent : NULL;
-@@ -2428,6 +2441,11 @@
+@@ -2428,6 +2442,17 @@
  	pcie->retained_endpoint_ops = endpoint->bus->ops;
  	pcie->retained_safe_ops = *endpoint->bus->ops;
  	pcie->retained_safe_ops.write = qcom_pcie_retained_safe_write;
@@ -6232,11 +6240,17 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +		ret = before_effect(data);
 +		if (ret)
 +			return ret;
++		/* Device locks do not block PCI config readers. Drain and close
++		 * public root/endpoint access before reset can drop the link.
++		 * Preparation has committed the effect and cannot be replayed.
++		 */
++		qcom_pcie_retained_gate_config(pcie, true);
++		apply_effect(data);
 +	}
  	*attempted = true;
  	ret = qcom_pcie_retained_cycle(pcie);
  	if (!ret && iommu_get_domain_for_dev(&endpoint->dev) != domain) {
-@@ -2439,6 +2457,11 @@
+@@ -2439,6 +2464,11 @@
  	dev_info(host, "retained diagnostic: result=%d core_vote=%d phy_vote=%d; no DMA rearm\n",
  		 ret, pcie->retained_core_on, pcie->retained_phy_on);
  	return ret;
@@ -6244,11 +6258,11 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +
 +int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
 +{
-+	return __qcom_pcie_retained_diagnostic(endpoint, attempted, NULL, NULL);
++	return __qcom_pcie_retained_diagnostic(endpoint, attempted, NULL, NULL, NULL);
  }
  EXPORT_SYMBOL_GPL(qcom_pcie_retained_diagnostic);
  
-@@ -2594,6 +2617,504 @@
+@@ -2594,6 +2624,505 @@
  	return ret;
  }
  EXPORT_SYMBOL_GPL(qcom_pcie_retained_abort);
@@ -6536,7 +6550,8 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +
 +int qcom_pcie_recovery_begin(struct pci_dev *endpoint,
 +			    struct iommu_domain *expected_domain, u64 generation,
-+			    int (*before_effect)(void *), void *data,
++			    int (*before_effect)(void *),
++			    void (*apply_effect)(void *), void *data,
 +			    bool *attempted)
 +{
 +#if IS_BUILTIN(CONFIG_PCIE_QCOM)
@@ -6550,7 +6565,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +	if (!attempted)
 +		return -EINVAL;
 +	*attempted = false;
-+	if (!before_effect || !expected_domain || generation < 2)
++	if (!before_effect || !apply_effect || !expected_domain || generation < 2)
 +		return -EINVAL;
 +	if (in_interrupt() || irqs_disabled())
 +		return -EBUSY;
@@ -6589,7 +6604,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +	previous_generation = pcie->recovery_generation;
 +	pcie->recovery_generation = generation;
 +	ret = __qcom_pcie_retained_diagnostic(endpoint, attempted,
-+					     before_effect, data);
++					     before_effect, apply_effect, data);
 +	if (!*attempted) {
 +		/* A proved pre-effect refusal does not consume this generation. */
 +		pcie->recovery_generation = previous_generation;
@@ -6754,7 +6769,6 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  static bool qcom_pcie_fast_link_on(struct qcom_pcie *pcie)
  {
 diff --git a/include/linux/mhi-recovery-client.h b/include/linux/mhi-recovery-client.h
-new file mode 100644
 --- /dev/null
 +++ b/include/linux/mhi-recovery-client.h
 @@ -0,0 +1,21 @@
@@ -6780,7 +6794,6 @@ new file mode 100644
 +
 +#endif
 diff --git a/include/linux/mhi-recovery.h b/include/linux/mhi-recovery.h
-new file mode 100644
 --- /dev/null
 +++ b/include/linux/mhi-recovery.h
 @@ -0,0 +1,97 @@
@@ -6914,7 +6927,7 @@ diff --git a/include/linux/mhi.h b/include/linux/mhi.h
 diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained.h
 --- a/include/linux/pci-qcom-retained.h
 +++ b/include/linux/pci-qcom-retained.h
-@@ -5,14 +5,62 @@
+@@ -5,14 +5,65 @@
  #include <linux/kconfig.h>
  #include <linux/types.h>
  struct pci_dev;
@@ -6938,10 +6951,13 @@ diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained
  int qcom_pcie_retained_bhi_prepare(struct pci_dev *endpoint, const void *image,
  				 size_t size, dma_addr_t *dma);
  int qcom_pcie_retained_bhi_dma(struct pci_dev *endpoint, bool enable);
-+/* The private callback consumes the MHI epoch immediately before reset. */
++/* Preparation validates/consumes the MHI epoch without resetting hardware.
++ * QCOM fences public config access before invoking the non-refusing effect.
++ */
 +int qcom_pcie_recovery_begin(struct pci_dev *endpoint,
 +			    struct iommu_domain *expected_domain, u64 generation,
-+			    int (*before_effect)(void *), void *data,
++			    int (*before_effect)(void *),
++			    void (*apply_effect)(void *), void *data,
 +			    bool *attempted);
 +int qcom_pcie_recovery_handoff(struct pci_dev *endpoint, u64 generation);
 +/* Same original reset owner, MASTER-off; memory decode may await restore. */
@@ -6977,7 +6993,7 @@ diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained
  static inline int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
  {
  	*attempted = false;
-@@ -31,5 +79,35 @@
+@@ -31,5 +82,36 @@
  {
  	return -EOPNOTSUPP;
  }
@@ -6985,6 +7001,7 @@ diff --git a/include/linux/pci-qcom-retained.h b/include/linux/pci-qcom-retained
 +					 struct iommu_domain *expected_domain,
 +					 u64 generation,
 +					 int (*before_effect)(void *),
++					 void (*apply_effect)(void *),
 +					 void *data, bool *attempted)
 +{
 +	if (attempted)

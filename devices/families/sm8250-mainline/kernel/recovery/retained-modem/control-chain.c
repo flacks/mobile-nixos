@@ -110,10 +110,11 @@ static int mhi_pci_recovery_quiesce(struct mhi_pci_device *p,struct mhi_recovery
  .submissions_blocked=true,.mmio_drained=true,.irqs_drained=true};return 0;
 }
 static int qcom_pcie_recovery_begin(struct pci_dev *dev,struct iommu_domain *dom,u64 generation,
- int (*before)(void *),void *data,bool *attempted)
+ int (*before)(void *),void (*apply)(void *),void *data,bool *attempted)
 {
  all_locked();REQUIRE(dev==&endpoint&&dom==&domain&&!controller_owned&&generation==private_owner()->recovery_runtime.context_generation+1);
  *attempted=false;controller_attempt=attempted;int ret=before(data);if(ret)return ret;
+ REQUIRE(soc_resets==resets&&reset_waits==resets);apply(data);
  REQUIRE(soc_resets==resets+1&&reset_waits==resets+1);
  REQUIRE(private_owner()->recovery_runtime.epoch.effect_consumed&&private_owner()->mhi_cntrl.mhi_ctxt);
  *attempted=controller_owned=true;controller_generation=generation;resets++;command&=~PCI_COMMAND_MASTER;

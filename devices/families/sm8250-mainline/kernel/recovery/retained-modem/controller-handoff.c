@@ -10,6 +10,7 @@ typedef uint32_t u32;
 typedef uint64_t u64;
 #define CONFIG_PCIE_QCOM 1
 #define IS_BUILTIN(v) (v)
+#define PCIBIOS_DEVICE_NOT_FOUND 0x86
 #define PCI_VENDOR_ID 0
 #define PCI_COMMAND 4
 #define PCI_COMMAND_MASTER 4
@@ -29,6 +30,7 @@ struct device { struct device_driver *driver; void *data, *of_node; bool registe
 struct list_head { unsigned int count; };
 struct pci_bus;
 struct pci_ops {
+	int (*read)(struct pci_bus *, unsigned int, int, int, u32 *);
 	void *(*map_bus)(struct pci_bus *, unsigned int, int);
 	int (*write)(struct pci_bus *, unsigned int, int, int, u32);
 };
@@ -80,7 +82,16 @@ struct qcom_pcie {
 static struct device_driver driver = { "qcom-pcie" };
 static struct device host = { .driver = &driver, .registered = true };
 static void *map_bus(struct pci_bus *bus, unsigned int devfn, int offset);
-static struct pci_ops normal_ops = { .map_bus = map_bus }, fenced_ops;
+static unsigned hardware_config_reads, hardware_config_writes, effects_applied;
+static int normal_read(struct pci_bus *bus, unsigned devfn, int off, int size, u32 *value)
+{ hardware_config_reads++; *value = 0x030617cb; return 0; }
+static int normal_write(struct pci_bus *bus, unsigned devfn, int off, int size, u32 value)
+{ hardware_config_writes++; return 0; }
+static struct pci_ops normal_ops = {
+	.map_bus = map_bus, .read = normal_read, .write = normal_write,
+};
+static struct pci_ops qcom_pcie_retained_cfg_ops;
+#define fenced_ops qcom_pcie_retained_cfg_ops
 static struct pci_bus endpoint_bus = { .ops = &normal_ops, .number = 1, .devices.count = 1 };
 static struct pci_bus root_bus = { .ops = &normal_ops, .devices.count = 1 };
 static struct pci_dev endpoint = {
@@ -155,7 +166,9 @@ static void get_task_struct(struct task_struct *t)
 static void put_task_struct(struct task_struct *t)
 { assert(t == &worker && task_refs); task_refs--; }
 static void pci_bus_set_ops(struct pci_bus *bus, struct pci_ops *ops)
-{ assert(ops == &normal_ops); config_returns++; bus->ops = ops; }
+{ assert(ops == &normal_ops || ops == &fenced_ops);
+  if (ops == &normal_ops) config_returns++;
+  bus->ops = ops; }
 static bool dw_pcie_link_up(struct dw_pcie *d)
 { assert(d == &dw); return !is("link-lost"); }
 
@@ -180,9 +193,28 @@ static void *map_bus(struct pci_bus *b, unsigned int d, int o) { return &endpoin
 static int consume_effect(void *data)
 {
 	assert(data == &effect_consumptions);
+	assert(endpoint_bus.ops == &normal_ops && root_bus.ops == &normal_ops);
+	assert(effects_applied == cycles);
 	effect_consumptions++;
 	return is("consume-refusal") ? -EBUSY : 0;
 }
+static void apply_effect(void *data)
+{
+	u32 value;
+	struct pci_bus *buses[] = { &root_bus, &endpoint_bus };
+	assert(data == &effect_consumptions && effect_consumptions == cycles + 1);
+	assert(effects_applied == cycles);
+	/* A concurrent public config access must return without touching hardware. */
+	for (unsigned i = 0; i < 2; i++) {
+		struct pci_bus *bus = buses[i];
+		assert(bus->ops->read(bus, 0, PCI_VENDOR_ID, 4, &value) == PCIBIOS_DEVICE_NOT_FOUND);
+		assert(value == UINT32_MAX);
+		assert(bus->ops->write(bus, 0, PCI_COMMAND, 2, 0) == PCIBIOS_DEVICE_NOT_FOUND);
+	}
+	assert(!hardware_config_reads && !hardware_config_writes);
+	effects_applied++;
+}
+static void qcom_pcie_retained_gate_config(struct qcom_pcie *p, bool block);
 static int qcom_pcie_retained_cycle(struct qcom_pcie *p)
 {
 	assert(p == &pcie);
@@ -192,7 +224,8 @@ static int qcom_pcie_retained_cycle(struct qcom_pcie *p)
 	} else {
 		assert(group_refs == 1 && device_refs == 1);
 		assert(domain_users == 2 && task_refs == 1);
-		assert(effect_consumptions == cycles + 1);
+		assert(effect_consumptions == cycles + 1 && effects_applied == cycles + 1);
+		assert(endpoint_bus.ops == &fenced_ops && root_bus.ops == &fenced_ops);
 	}
 	cycles++;
 	pcie.retained_owned = true;
@@ -200,11 +233,7 @@ static int qcom_pcie_retained_cycle(struct qcom_pcie *p)
 	endpoint_bus.ops = root_bus.ops = &fenced_ops;
 	return is("cycle-failure") ? -EIO : 0;
 }
-static void qcom_pcie_retained_gate_config(struct qcom_pcie *p, bool block)
-{
-	assert(p == &pcie && block);
-	endpoint_bus.ops = root_bus.ops = &fenced_ops;
-}
+/* Actual gate is extracted below. */
 static int qcom_pcie_retained_perst(struct qcom_pcie *p, bool asserted)
 { assert(p == &pcie && asserted); return 0; }
 static int qcom_pcie_retained_read_config(struct qcom_pcie *p, int off, int size, u32 *v)
@@ -255,15 +284,16 @@ int main(int argc, char **argv)
 	interrupt_context = is("irq-begin");
 	result = qcom_pcie_recovery_begin(&endpoint, &domain, 2,
 		is("missing-consumer") ? NULL : consume_effect,
-		&effect_consumptions, &attempted);
+		is("missing-apply") ? NULL : apply_effect, &effect_consumptions, &attempted);
 	if (is("group-failure") || is("domain-use-failure") ||
 	    is("foreign-domain") || is("domain-after-hold") ||
 	    is("no-effect") || is("irq-begin") || is("board") ||
-	    is("consume-refusal") || is("missing-consumer")) {
+	    is("consume-refusal") || is("missing-consumer") || is("missing-apply")) {
 		assert(result < 0 && !attempted && !cycles);
 		assert(!pcie.recovery_owned && !pcie.retained_owned);
 		assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);
-		assert(!config_returns && !aborts);
+		assert(!config_returns && !aborts && !effects_applied);
+		assert(endpoint_bus.ops == &normal_ops && root_bus.ops == &normal_ops);
 		printf("PASS: handoff admission refusal %s\n", testcase);
 		return 0;
 	}
@@ -310,11 +340,11 @@ int main(int argc, char **argv)
 	assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);
 	assert(qcom_pcie_recovery_handoff(&endpoint, 2) < 0);
 	assert(qcom_pcie_recovery_begin(&endpoint, &domain, 2,
-		consume_effect, &effect_consumptions, &attempted) == -ESTALE);
+		consume_effect, apply_effect, &effect_consumptions, &attempted) == -ESTALE);
 	assert(cycles == 1);
 	if (is("repeated")) {
 		assert(qcom_pcie_recovery_begin(&endpoint, &domain, 3,
-			consume_effect, &effect_consumptions, &attempted) == 0);
+			consume_effect, apply_effect, &effect_consumptions, &attempted) == 0);
 		assert(qcom_pcie_recovery_handoff(&endpoint, 3) == 0);
 		assert(cycles == 2 && config_returns == 4);
 		assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);
