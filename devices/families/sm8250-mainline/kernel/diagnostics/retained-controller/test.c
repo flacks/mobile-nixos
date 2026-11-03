@@ -79,6 +79,8 @@ static int dw_pcie_wait_for_link(struct dw_pcie *p)
 { if (!link_error)link=true;return link_error; }
 static int qcom_pcie_retained_read_config(struct qcom_pcie *p, int offset, int bytes, u32 *out)
 { assert(link && !perst); if(readback_error)return readback_error;*out=offset==PCI_VENDOR_ID?id:command;return 0; }
+static void msleep(unsigned int milliseconds)
+{ (void)milliseconds; assert(0 && "default controller path must not add a settling wait"); }
 /* CONTROLLER CODE */
 int main(int argc, char **argv)
 {

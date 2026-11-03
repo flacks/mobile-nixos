@@ -6272,7 +6272,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  {
  	bool release_attempted = false;
  	const char *stage = "assert-reset";
-@@ -2291,6 +2302,16 @@
+@@ -2291,6 +2302,20 @@
  	pcie->retained_phy_on = false;
  	pcie->cfg->ops->deinit(pcie);
  	pcie->retained_core_on = false;
@@ -6285,11 +6285,15 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +		ret = offline_effect(data);
 +		if (ret)
 +			goto fail;
++		/* Match the cold RC2 path's post-reset interval while PERST and
++		 * public configuration access are still fenced.
++		 */
++		msleep(1000);
 +	}
  	stage = "resource-init";
  	ret = pcie->cfg->ops->init(pcie);
  	if (ret)
-@@ -2366,7 +2387,12 @@
+@@ -2366,7 +2391,12 @@
  }
  
  
@@ -6303,7 +6307,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  {
  	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
  	struct device *host = bridge ? bridge->dev.parent : NULL;
-@@ -2428,8 +2454,20 @@
+@@ -2428,8 +2458,20 @@
  	pcie->retained_endpoint_ops = endpoint->bus->ops;
  	pcie->retained_safe_ops = *endpoint->bus->ops;
  	pcie->retained_safe_ops.write = qcom_pcie_retained_safe_write;
@@ -6325,7 +6329,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  	if (!ret && iommu_get_domain_for_dev(&endpoint->dev) != domain) {
  		qcom_pcie_retained_gate_config(pcie, true);
  		qcom_pcie_retained_perst(pcie, true);
-@@ -2439,6 +2477,11 @@
+@@ -2439,6 +2481,11 @@
  	dev_info(host, "retained diagnostic: result=%d core_vote=%d phy_vote=%d; no DMA rearm\n",
  		 ret, pcie->retained_core_on, pcie->retained_phy_on);
  	return ret;
@@ -6337,7 +6341,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  }
  EXPORT_SYMBOL_GPL(qcom_pcie_retained_diagnostic);
  
-@@ -2594,6 +2637,507 @@
+@@ -2594,6 +2641,507 @@
  	return ret;
  }
  EXPORT_SYMBOL_GPL(qcom_pcie_retained_abort);

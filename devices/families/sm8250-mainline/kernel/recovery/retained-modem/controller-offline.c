@@ -2,6 +2,8 @@
 /* Runs with the real QCOM cycle and the existing explicit hardware peers. */
 static unsigned int offline_calls;
 static int offline_error;
+static unsigned int post_reset_waits, post_reset_wait_ms;
+static struct qcom_pcie *post_reset_owner;
 
 static int offline_effect(void *opaque)
 {
@@ -16,6 +18,17 @@ static int offline_effect(void *opaque)
 	return offline_error;
 }
 
+static void offline_msleep(unsigned int milliseconds)
+{
+	assert(milliseconds == 1000 && offline_calls == 1 && !offline_error);
+	assert(post_reset_owner->retained_owned && perst && fenced && !link);
+	assert(!post_reset_owner->retained_core_on && !post_reset_owner->retained_phy_on);
+	assert(deinit_calls == 1 && phy_off == 1 && !init_calls && !phy_on);
+	assert(!root_restored && !sid && !setup);
+	post_reset_waits++;
+	post_reset_wait_ms += milliseconds;
+}
+
 int main(int argc, char **argv)
 {
 	struct dw_pcie pci = {0};
@@ -26,6 +39,7 @@ int main(int argc, char **argv)
 	int ret;
 
 	assert(argc == 2);
+	post_reset_owner = &p;
 	if (!strcmp(argv[1], "default"))
 		effect = NULL;
 	if (!strcmp(argv[1], "effect-fails"))
@@ -40,6 +54,8 @@ int main(int argc, char **argv)
 		link_error = -ETIMEDOUT;
 	ret = CALL_CYCLE(&p, effect, &p);
 	assert(p.retained_owned);
+	unsigned int expected_waits = effect && !offline_error && !perst_error && !phy_off_error;
+	assert(post_reset_waits == expected_waits && post_reset_wait_ms == expected_waits * 1000);
 	if (perst_error || phy_off_error) {
 		assert(ret == -EIO && !offline_calls && !init_calls && !phy_on);
 	} else {
@@ -65,6 +81,7 @@ int main(int argc, char **argv)
 	unsigned int count = offline_calls, reset_count = attempts, inits = init_calls;
 	assert(CALL_CYCLE(&p, effect, &p) == -EALREADY);
 	assert(offline_calls == count && attempts == reset_count && init_calls == inits);
+	assert(post_reset_waits == expected_waits);
 	printf("PASS: actual offline cycle %s\n", argv[1]);
 	return 0;
 }

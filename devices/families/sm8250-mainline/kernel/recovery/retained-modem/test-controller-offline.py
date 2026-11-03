@@ -20,7 +20,10 @@ def main():
     code = extract((args.source / "drivers/pci/controller/dwc/pcie-qcom.c").read_text(),
                    "qcom_pcie_retained_cycle")
     fixture = (legacy / "test.c").read_text().split("int main(", 1)[0]
-    fixture = fixture.replace("/* CONTROLLER CODE */", code)
+    fixture = fixture.replace("/* CONTROLLER CODE */",
+        "#define msleep offline_msleep\n"
+        "static void offline_msleep(unsigned int milliseconds);\n"
+        + code + "\n#undef msleep\n")
     # The old single-argument API still compiles for a behavioral RED: it simply
     # never invokes the new effect. Do not make a missing prototype the test.
     args_call = "(p), (effect), (data)" if "(*offline_effect)(void *)" in code else "(p)"
