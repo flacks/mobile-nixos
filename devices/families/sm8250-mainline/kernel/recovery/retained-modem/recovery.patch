@@ -7450,8 +7450,10 @@ diff --git a/drivers/bus/mhi/host/init.c b/drivers/bus/mhi/host/init.c
 diff --git a/drivers/bus/mhi/host/internal.h b/drivers/bus/mhi/host/internal.h
 --- a/drivers/bus/mhi/host/internal.h
 +++ b/drivers/bus/mhi/host/internal.h
-@@ -369,0 +370 @@
+@@ -369,2 +369,3 @@
+ int __mhi_device_get_sync(struct mhi_controller *mhi_cntrl);
 +int mhi_unprepare_from_transfer_checked(struct mhi_device *mhi_dev);
+ int mhi_send_cmd(struct mhi_controller *mhi_cntrl, struct mhi_chan *mhi_chan,
 diff --git a/drivers/bus/mhi/host/main.c b/drivers/bus/mhi/host/main.c
 --- a/drivers/bus/mhi/host/main.c
 +++ b/drivers/bus/mhi/host/main.c

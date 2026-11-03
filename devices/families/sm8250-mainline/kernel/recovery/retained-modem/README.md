@@ -572,3 +572,13 @@ The actual-C recovery-action and control-chain fixtures require the write to
 be flushed before the delay. Zero and all-ones readbacks must not produce an
 early error or a repeated reset. These ordering tests do not establish that a
 missing flush caused any observed modem firmware failure.
+
+### Header layout qualification
+
+The checked cleanup API declaration is anchored to adjacent declarations rather
+than a line number. Optional resume tracing changes this header's layout; an
+unanchored insertion could otherwise place the prototype inside an inline
+function. The header-scope suite compiles the actual power-management section
+and requires the API to be visible at file scope. It runs during every native
+kernel build, including configurations with tracing disabled. Patch placement
+does not change the traced reference kernel's reconstructed source bytes.
