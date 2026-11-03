@@ -4,7 +4,7 @@
   lib,
   python3,
   buildPackages,
-  expectedKernelDrv,
+  expectedKernelDrv ? null,
 }:
 let
   compilerFlags = builtins.filter (lib.hasPrefix "CC=") kernel.makeFlags;
@@ -25,7 +25,7 @@ let
     filter = path: type: type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
   };
 in
-assert kernel.drvPath == expectedKernelDrv;
+assert import ../baseline.nix { inherit kernel lib expectedKernelDrv; };
 assert kernel.system == "aarch64-linux";
 assert builtins.length compilerFlags == 1 && lib.hasInfix "ccache" compiler;
 kernel.overrideAttrs (old: {

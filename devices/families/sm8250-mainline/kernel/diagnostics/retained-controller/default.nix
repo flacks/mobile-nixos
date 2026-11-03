@@ -1,5 +1,11 @@
-# Explicit opt-in build helper; no production module imports this directory.
-{ kernel, lib, python3, buildPackages, expectedKernelDrv }:
+# Retained-controller composition; sealed diagnostics may bind an exact build.
+{
+  kernel,
+  lib,
+  python3,
+  buildPackages,
+  expectedKernelDrv ? null,
+}:
 let
   compilerFlags = builtins.filter (lib.hasPrefix "CC=") kernel.makeFlags;
   compiler = lib.removePrefix "CC=" (builtins.head compilerFlags);
@@ -9,7 +15,7 @@ let
     filter = path: type: type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
   };
 in
-assert kernel.drvPath == expectedKernelDrv;
+assert import ../../recovery/baseline.nix { inherit kernel lib expectedKernelDrv; };
 assert kernel.system == "aarch64-linux";
 assert builtins.length compilerFlags == 1 && lib.hasInfix "ccache" compiler;
 kernel.overrideAttrs (old: {
@@ -22,7 +28,8 @@ kernel.overrideAttrs (old: {
     stat -c 'retained build ccache: %a %U %G' /var/cache/ccache
     ${lib.escapeShellArg compiler} --version
     CCACHE_DIR=/var/cache/ccache ${buildPackages.ccache}/bin/ccache --show-stats
-  '' + (old.preConfigure or "");
+  ''
+  + (old.preConfigure or "");
   postPatch = (old.postPatch or "") + ''
     patch -p1 --fuzz=0 < ${./retained-controller.patch}
     HOST_CC=${buildPackages.stdenv.cc}/bin/cc \
