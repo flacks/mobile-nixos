@@ -1,19 +1,28 @@
-# Source/build profile only. No production module imports this development slice.
-{ kernel, lib, python3, buildPackages, expectedKernelDrv }:
+# Retained-controller kernel composition, restricted to the qualified baseline.
+{
+  kernel,
+  lib,
+  python3,
+  buildPackages,
+  expectedKernelDrv,
+}:
 let
   compilerFlags = builtins.filter (lib.hasPrefix "CC=") kernel.makeFlags;
   compiler = lib.removePrefix "CC=" (builtins.head compilerFlags);
   tests = builtins.path {
     path = ./.;
     name = "operational-modem-tests";
-    filter = path: type:
-      type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path || lib.hasSuffix ".json" path;
+    filter =
+      path: type:
+      type == "directory"
+      || lib.hasSuffix ".c" path
+      || lib.hasSuffix ".py" path
+      || lib.hasSuffix ".json" path;
   };
   oldTests = builtins.path {
     path = ../../diagnostics/retained-controller;
     name = "retained-controller-compatibility-tests";
-    filter = path: type:
-      type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
+    filter = path: type: type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
   };
 in
 assert kernel.drvPath == expectedKernelDrv;
@@ -23,6 +32,7 @@ kernel.overrideAttrs (old: {
   passthru = (old.passthru or { }) // {
     features = (old.passthru.features or { }) // {
       operationalModemRecovery = true;
+      operationalPmicReset = true;
     };
   };
   preConfigure = ''
@@ -31,7 +41,8 @@ kernel.overrideAttrs (old: {
     test -d /var/cache/ccache
     test -w /var/cache/ccache
     stat -c 'operational modem ccache: %a %U %G' /var/cache/ccache
-  '' + (old.preConfigure or "");
+  ''
+  + (old.preConfigure or "");
   postPatch = (old.postPatch or "") + ''
     patch -p1 --fuzz=0 < ${./recovery.patch}
     export HOST_CC=${buildPackages.stdenv.cc}/bin/cc
