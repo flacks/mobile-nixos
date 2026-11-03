@@ -73,11 +73,13 @@ static int mhi_pci_recovery_quiesce(struct mhi_pci_device *p,
 }
 int qcom_pcie_recovery_begin(struct pci_dev *ep, struct iommu_domain *d, u64 generation,
 			   int (*before_effect)(void *), void (*apply_effect)(void *),
+			   int (*offline_effect)(void *),
 			   void *opaque, bool *attempted)
 {
 	struct mhi_recovery_runtime *r = active_owner->mhi_cntrl.recovery;
 	int ret;
 	all_locked(); REQUIRE(ep == &endpoint && d == &domain && generation == transaction_old_generation + 1);
+	REQUIRE(!offline_effect);
 	REQUIRE(r->blocked && active_owner->retained_owned && !r->irqs_enabled);
 	begins++; *attempted = false;
 	controller_attempt = attempted;

@@ -59,6 +59,7 @@ def main():
         "invalid-read", "master-on", "memory-off", "link-lost", "stale-handoff",
         "board", "missing-consumer", "missing-apply", "consume-refusal", "legacy",
         "sid-lost", "root-lost", "wrong-fence-domain", "check-generation",
+        "offline-success", "offline-failure",
     ]
     for case in cases:
         subprocess.run(

@@ -107,6 +107,8 @@ static struct qcom_pcie pcie = { .pci = &dw, .cfg = &cfg_1_9_0, .ports.count = 1
 static unsigned int domain_users = 1, group_refs, device_refs, task_refs, cycles;
 static unsigned int aborts, config_returns;
 static unsigned int effect_consumptions;
+static bool *trial_attempt;
+static unsigned int offline_calls;
 static bool interrupt_context;
 static const char *testcase;
 
@@ -203,6 +205,7 @@ static void apply_effect(void *data)
 	u32 value;
 	struct pci_bus *buses[] = { &root_bus, &endpoint_bus };
 	assert(data == &effect_consumptions && effect_consumptions == cycles + 1);
+	assert(trial_attempt && *trial_attempt);
 	assert(effects_applied == cycles);
 	/* A concurrent public config access must return without touching hardware. */
 	for (unsigned i = 0; i < 2; i++) {
@@ -215,7 +218,18 @@ static void apply_effect(void *data)
 	effects_applied++;
 }
 static void qcom_pcie_retained_gate_config(struct qcom_pcie *p, bool block);
-static int qcom_pcie_retained_cycle(struct qcom_pcie *p)
+static int offline_effect(void *data)
+{
+	assert(data == &effect_consumptions && trial_attempt && *trial_attempt);
+	assert(pcie.retained_owned && pcie.recovery_owned);
+	assert(!pcie.retained_core_on && !pcie.retained_phy_on);
+	assert(endpoint_bus.ops == &fenced_ops && root_bus.ops == &fenced_ops);
+	assert(group_refs == 1 && device_refs == 1 && domain_users == 2 && task_refs == 1);
+	offline_calls++;
+	return is("offline-failure") ? -EREMOTEIO : 0;
+}
+static int qcom_pcie_retained_cycle(struct qcom_pcie *p,
+				  int (*offline)(void *), void *data)
 {
 	assert(p == &pcie);
 	if (is("legacy")) {
@@ -231,6 +245,14 @@ static int qcom_pcie_retained_cycle(struct qcom_pcie *p)
 	pcie.retained_owned = true;
 	pcie.retained_core_on = pcie.retained_phy_on = true;
 	endpoint_bus.ops = root_bus.ops = &fenced_ops;
+	if (offline) {
+		int ret;
+		pcie.retained_core_on = pcie.retained_phy_on = false;
+		ret = offline(data);
+		if (ret)
+			return ret;
+		pcie.retained_core_on = pcie.retained_phy_on = true;
+	}
 	return is("cycle-failure") ? -EIO : 0;
 }
 /* Actual gate is extracted below. */
@@ -272,6 +294,7 @@ int main(int argc, char **argv)
 	assert(argc == 2);
 	testcase = argv[1];
 	host.data = &pcie;
+	trial_attempt = &attempted;
 	if (is("legacy")) {
 		assert(qcom_pcie_retained_diagnostic(&endpoint, &attempted) == 0);
 		assert(attempted && cycles == 1 && !effect_consumptions);
@@ -284,7 +307,9 @@ int main(int argc, char **argv)
 	interrupt_context = is("irq-begin");
 	result = qcom_pcie_recovery_begin(&endpoint, &domain, 2,
 		is("missing-consumer") ? NULL : consume_effect,
-		is("missing-apply") ? NULL : apply_effect, &effect_consumptions, &attempted);
+		is("missing-apply") ? NULL : apply_effect,
+		is("offline-success") || is("offline-failure") ? offline_effect : NULL,
+		&effect_consumptions, &attempted);
 	if (is("group-failure") || is("domain-use-failure") ||
 	    is("foreign-domain") || is("domain-after-hold") ||
 	    is("no-effect") || is("irq-begin") || is("board") ||
@@ -299,6 +324,19 @@ int main(int argc, char **argv)
 	}
 	assert(attempted && cycles == 1 && pcie.recovery_owned);
 	assert(domain_users == 2 && group_refs == 1 && device_refs == 1 && task_refs == 1);
+	assert(offline_calls == (is("offline-success") || is("offline-failure") ? 1U : 0U));
+	if (is("offline-failure")) {
+		assert(result == -EREMOTEIO && !pcie.retained_config_valid);
+		assert(!pcie.retained_core_on && !pcie.retained_phy_on && !config_returns);
+		assert(qcom_pcie_recovery_handoff(&endpoint, 2) < 0);
+		assert(qcom_pcie_recovery_begin(&endpoint, &domain, 2,
+			consume_effect, apply_effect, offline_effect, &effect_consumptions,
+			&attempted) == -EALREADY);
+		assert(cycles == 1 && offline_calls == 1 && !config_returns);
+		assert(domain_users == 2 && group_refs == 1 && device_refs == 1 && task_refs == 1);
+		printf("PASS: failed offline reset retains all original ownership\n");
+		return 0;
+	}
 	if (is("cycle-failure") || is("abort")) {
 		assert(result == (is("cycle-failure") ? -EIO : 0));
 		assert(qcom_pcie_recovery_abort(&endpoint, 2) == 0);
@@ -340,11 +378,11 @@ int main(int argc, char **argv)
 	assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);
 	assert(qcom_pcie_recovery_handoff(&endpoint, 2) < 0);
 	assert(qcom_pcie_recovery_begin(&endpoint, &domain, 2,
-		consume_effect, apply_effect, &effect_consumptions, &attempted) == -ESTALE);
+		consume_effect, apply_effect, NULL, &effect_consumptions, &attempted) == -ESTALE);
 	assert(cycles == 1);
 	if (is("repeated")) {
 		assert(qcom_pcie_recovery_begin(&endpoint, &domain, 3,
-			consume_effect, apply_effect, &effect_consumptions, &attempted) == 0);
+			consume_effect, apply_effect, NULL, &effect_consumptions, &attempted) == 0);
 		assert(qcom_pcie_recovery_handoff(&endpoint, 3) == 0);
 		assert(cycles == 2 && config_returns == 4);
 		assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);

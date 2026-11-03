@@ -107,7 +107,11 @@ def main():
         for case in ["embedded", "disabled", "generic", "bootstrap", "bootstrap-no-hold", "bootstrap-generic", "transport", "transport-no-hold", "transport-no-bootstrap", "transport-disabled", "transport-generic"]:
             subprocess.run([str(exe), case], check=True, timeout=10)
         print("PASS: 11 PCI registration/attribute visibility cases")
-        c.write_text(Path(__file__).with_suffix(".c").read_text().replace("/* CONTROLLER CODE */", code))
+        fixture = Path(__file__).with_suffix(".c").read_text()
+        if "(*offline_effect)(void *)" in code:
+            fixture = fixture.replace("qcom_pcie_retained_cycle(&p)",
+                                      "qcom_pcie_retained_cycle(&p, NULL, NULL)")
+        c.write_text(fixture.replace("/* CONTROLLER CODE */", code))
         subprocess.run(command, check=True)
         cases = ["success", "wrong-id", "unexpected-master", "repeat", "perst", "init", "phy", "phy-off", "sid-readback", "root", "sid", "setup", "link", "config"]
         for case in cases:
