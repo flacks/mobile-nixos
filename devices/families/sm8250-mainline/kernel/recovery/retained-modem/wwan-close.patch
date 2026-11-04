@@ -1,0 +1,64 @@
+diff --git a/drivers/net/wwan/mhi_wwan_ctrl.c b/drivers/net/wwan/mhi_wwan_ctrl.c
+--- a/drivers/net/wwan/mhi_wwan_ctrl.c
++++ b/drivers/net/wwan/mhi_wwan_ctrl.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ /* Copyright (c) 2021, Linaro Ltd <loic.poulain@linaro.org> */
++/* Copyright (c) 2026 Jean Lucas <jean@4ray.co> */
+ #include <linux/kernel.h>
+ #include <linux/mhi.h>
+ #include <linux/mod_devicetable.h>
+@@ -22,6 +23,7 @@
+ 
+ 	/* State and capabilities */
+ 	unsigned long flags;
++	bool cleanup_pending;
+ 	size_t mtu;
+ 
+ 	/* Protect against concurrent TX and TX-completion (bh) */
+@@ -104,10 +106,32 @@
+ 	}
+ }
+ 
++static int mhi_wwan_ctrl_cleanup(struct mhi_wwan_dev *mhiwwan)
++{
++	int ret;
++
++	if (!mhiwwan->mhi_dev->mhi_cntrl->recovery) {
++		mhi_unprepare_from_transfer(mhiwwan->mhi_dev);
++		mhiwwan->cleanup_pending = false;
++		return 0;
++	}
++
++	ret = mhi_try_unprepare_from_transfer(mhiwwan->mhi_dev);
++	mhiwwan->cleanup_pending = ret != 0;
++	return ret;
++}
++
+ static int mhi_wwan_ctrl_start(struct wwan_port *port)
+ {
+ 	struct mhi_wwan_dev *mhiwwan = wwan_port_get_drvdata(port);
+ 	int ret;
++
++	/* A refused last-close cleanup still owns the old channel storage. */
++	if (mhiwwan->cleanup_pending) {
++		ret = mhi_wwan_ctrl_cleanup(mhiwwan);
++		if (ret)
++			return ret;
++	}
+ 
+ 	/* Start mhi device's channel(s) */
+ 	ret = mhi_prepare_for_transfer(mhiwwan->mhi_dev);
+@@ -136,7 +160,11 @@
+ 
+ 	cancel_work_sync(&mhiwwan->rx_refill);
+ 
+-	mhi_unprepare_from_transfer(mhiwwan->mhi_dev);
++	/* FD close must not wait for an absent recovery DMA fence. The MHI
++	 * device keeps submitted storage; administrative removal has a separate
++	 * synchronous fence guard before it can destroy this driver object.
++	 */
++	mhi_wwan_ctrl_cleanup(mhiwwan);
+ }
+ 
+ static int mhi_wwan_ctrl_tx(struct wwan_port *port, struct sk_buff *skb)

@@ -33,6 +33,7 @@ kernel.overrideAttrs (old: {
     features = (old.passthru.features or { }) // {
       operationalModemRecovery = true;
       operationalPmicReset = true;
+      wwanCloseOwnership = true;
     };
   };
   preConfigure = ''
@@ -45,6 +46,7 @@ kernel.overrideAttrs (old: {
   + (old.preConfigure or "");
   postPatch = (old.postPatch or "") + ''
     patch -p1 --fuzz=0 < ${./recovery.patch}
+    patch -p1 --fuzz=0 < ${./wwan-close.patch}
     export HOST_CC=${buildPackages.stdenv.cc}/bin/cc
     export MHI_COMPAT_TESTS=${oldTests}
     ${python3}/bin/python3 -B ${oldTests}/test.py "$PWD"
@@ -52,7 +54,7 @@ kernel.overrideAttrs (old: {
       --workdir "$NIX_BUILD_TOP/operational-epoch"
     ${python3}/bin/python3 -B ${tests}/test.py "$PWD" \
       --suite buffer --workdir "$NIX_BUILD_TOP/operational-buffer"
-    for suite in header-scope controller controller-offline lifecycle channels clients client-remove efs-close runtime irqs fence shutdown contexts quiescence generation-race bhi drain controller-retirement owner-frame recovery-action normal-start mission-ready pci-errors async-start admin-guards lifetime-pin dma-transactions dma-admission state-queue irq-registration pci-resources producers driver-teardown owner-invalidation pm-callbacks first-start bootstrap-frame private-probe current-start start-recovery-chain shutdown-action control probe-selection control-chain; do
+    for suite in header-scope controller controller-offline lifecycle channels clients client-remove efs-close wwan-close runtime irqs fence shutdown contexts quiescence generation-race bhi drain controller-retirement owner-frame recovery-action normal-start mission-ready pci-errors async-start admin-guards lifetime-pin dma-transactions dma-admission state-queue irq-registration pci-resources producers driver-teardown owner-invalidation pm-callbacks first-start bootstrap-frame private-probe current-start start-recovery-chain shutdown-action control probe-selection control-chain; do
       ${python3}/bin/python3 -B ${tests}/test-$suite.py "$PWD" \
         --workdir "$NIX_BUILD_TOP/operational-$suite"
     done
