@@ -77,7 +77,10 @@ enum power_supply_property {
   POWER_SUPPLY_PROP_VOLTAGE_MAX,
   POWER_SUPPLY_PROP_CURRENT_MAX,
   POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
-  POWER_SUPPLY_PROP_STATUS
+  POWER_SUPPLY_PROP_STATUS,
+  POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
+  POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
+  POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX
 };
 enum {
   POWER_SUPPLY_HEALTH_GOOD = 1,
@@ -100,6 +103,8 @@ static int delay_read_addr = -1, delay_write_addr = -1, delay_prop = -1;
 struct fake_io {
   unsigned int regs[0x1000];
   int props[PROP_COUNT], prop_error, read_error, write_error, ignored_write;
+  int prop_reads[PROP_COUNT];
+  int read_error_after_write;
   int health, health_error, pets, input_writes, charge_writes;
 };
 
@@ -118,6 +123,7 @@ typedef int irqreturn_t;
 struct power_supply {
   struct device dev;
   void *drv_data;
+  int num_supplies;
 };
 static void *power_supply_get_drvdata(struct power_supply *psy) {
   return psy->drv_data;
@@ -152,7 +158,32 @@ struct notifier_block { int unused; };
 struct smb_match_data {
   int gen;
   unsigned int icl_max_ua, icl_step_ua, icl_status, usbin_current_scale;
+  unsigned int fcc_step_ua;
+  unsigned int fcc_max_ua, fv_min_uv, fv_max_uv, fv_step_uv;
 };
+struct power_supply_battery_info {
+  int temp_alert_min, temp_alert_max, voltage_max_design_uv;
+  int constant_charge_voltage_max_uv, constant_charge_current_max_ua;
+};
+static struct power_supply_battery_info battery_info;
+static int battery_info_refs;
+static int power_supply_get_battery_info(struct power_supply *psy,
+                                        struct power_supply_battery_info **info)
+{ *info = &battery_info; battery_info_refs++; return 0; }
+static void power_supply_put_battery_info(struct power_supply *psy,
+                                         struct power_supply_battery_info *info)
+{ if (info != &battery_info || battery_info_refs != 1) abort(); battery_info_refs--; }
+static bool power_supply_battery_info_has_prop(struct power_supply_battery_info *info,
+                                              enum power_supply_property prop)
+{
+  if (prop == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX)
+    return info->constant_charge_voltage_max_uv > 0;
+  if (prop == POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN)
+    return info->voltage_max_design_uv > 0;
+  if (prop == POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX)
+    return info->constant_charge_current_max_ua > 0;
+  abort();
+}
 typedef u64 ktime_t;
 struct alarm { u64 deadline; bool armed; };
 struct wakeup_source { bool active; unsigned int wakes; };
@@ -213,11 +244,15 @@ struct smb_chip {
   int safety_error, safety_temp_min, safety_temp_max, safety_voltage_max,
       safety_current_max;
   unsigned int safety_fv_sel, safety_fcc_sel;
+  unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
+  bool active_fcc_temperature_ready;
+  bool fcc_transition, fcc_resume_active, fcc_config_invalid;
+  unsigned long fcc_ready_after;
 };
 static struct {
-  bool safety, gauge, supplier, ceiling, hold;
-  unsigned int limit;
-  int limit_error;
+  bool safety, gauge, supplier, ceiling, hold, active;
+  unsigned int limit, active_limit;
+  int limit_error, active_error;
 } probe_properties;
 static bool device_property_read_bool(void *dev, const char *name) {
   if (!strcmp(name, "qcom,software-charge-safety")) return probe_properties.safety;
@@ -228,9 +263,15 @@ static bool device_property_present(void *dev, const char *name) {
   if (!strcmp(name, "qcom,fuel-gauge")) return probe_properties.gauge;
   if (!strcmp(name, "power-supplies")) return probe_properties.supplier;
   if (!strcmp(name, "input-current-limit-microamp")) return probe_properties.ceiling;
+  if (!strcmp(name, "qcom,active-charge-current-microamp")) return probe_properties.active;
   abort();
 }
 static int device_property_read_u32(void *dev, const char *name, unsigned int *value) {
+  if (!strcmp(name, "qcom,active-charge-current-microamp")) {
+    if (probe_properties.active_error) return probe_properties.active_error;
+    *value = probe_properties.active_limit;
+    return 0;
+  }
   if (strcmp(name, "input-current-limit-microamp")) abort();
   if (probe_properties.limit_error) return probe_properties.limit_error;
   *value = probe_properties.limit;
@@ -284,6 +325,8 @@ static int regmap_update_bits(struct fake_io *io, unsigned int addr,
     return -EIO;
   if ((int)addr != io->ignored_write)
     io->regs[addr] = (io->regs[addr] & ~mask) | (val & mask);
+  if ((int)addr == io->read_error_after_write)
+    io->read_error = addr;
   return 0;
 }
 static int regmap_write(struct fake_io *io, unsigned int addr,
@@ -364,6 +407,7 @@ static int power_supply_get_property(void *object, int prop,
     return 0;
   }
   struct fake_io *io = object;
+  io->prop_reads[prop]++;
   if (prop == delay_prop) {
     jiffies += io_delay;
     delay_prop = -1;

@@ -17,6 +17,7 @@ static void setup(void) {
   chip.gen = SMB5;
   chip.safety_afp_enabled = enable_afp;
   io.prop_error = io.read_error = io.write_error = io.ignored_write = -1;
+  io.read_error_after_write = -1;
   io.props[POWER_SUPPLY_PROP_PRESENT] = 1;
   io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4100000;
   io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 350000;
@@ -1901,8 +1902,291 @@ static void detached_temperature_cases(void)
 
 /* Keep the accounted 900 mA path in the same mode as the 500 mA path. */
 
+static const struct smb_match_data active_fcc_match = {.fcc_step_ua = 50000};
+
+static void active_fcc_setup(void)
+{
+  enable_afp = true;
+  hold_balance = true;
+  source_setup();
+  chip.match_data = &active_fcc_match;
+  chip.usb_hold_enabled = true;
+  chip.active_fcc_ua = 1000000;
+  chip.legacy_fcc_ua = chip.fcc_audit_limit_ua = 500000;
+  chip.safety_current_max = 1000000;
+  chip.input_programmed_ua = 900000;
+  io.regs[USBIN_CURRENT_LIMIT_CFG] = 18;
+}
+
+static void active_fcc_cases(void)
+{
+  int before = checks;
+
+  active_fcc_setup();
+  check("higher FCC starts behind verified main and input cutoffs",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.charge_control_inhibited);
+  check("adequate fixed5V source prepares1A FCC without raising input",
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 20 &&
+        chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 900000);
+  check("FCC transition never feeds or arms the watchdog for input release",
+        io.pets == 0 && !chip.safety_afp_armed);
+  if (failures) {
+    printf("Enhanced preparation failed; dependent cases skipped\n");
+    return;
+  }
+  jiffies += SMB_SAFETY_POLL_MS;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 750000;
+  if (smb_charge_control_apply(&chip) || stopped() ||
+      io.regs[FAST_CHARGE_CURRENT_CFG] != 20)
+    abort();
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
+  jiffies += SMB_HOLD_SAMPLE_MS;
+  check("entering hold restores500mA FCC before reopening input",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10 &&
+        chip.safety_fcc_sel == 10);
+  jiffies += SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip))
+    abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip))
+    abort();
+  jiffies += SMB_HOLD_SAMPLE_MS;
+  check("old active average is never charged to the holding ledger",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        !chip.hold_balance.fault &&
+        chip.hold_balance.charge_uams == 0);
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  if (smb_charge_control_apply(&chip))
+    abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip) || !usb_held())
+    abort();
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 600000;
+  jiffies += SMB_HOLD_SAMPLE_MS;
+  check("settled holding retains its independent500mA current cutoff",
+        smb_charge_control_apply(&chip) == -EFBIG && stopped());
+  active_fcc_setup();
+  io.props[POWER_SUPPLY_PROP_TEMP] = 150;
+  check("outside the normal temperature region retains legacy charging",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10 &&
+        chip.safety_fcc_sel == 10);
+  active_fcc_setup();
+  io.props[POWER_SUPPLY_PROP_TEMP] = 170;
+  check("enhanced current waits for two-degree normal-region entry margin",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10);
+  active_fcc_setup();
+  hold_balance = false;
+  chip.safety_afp_enabled = false;
+  check("without AFP higher-current mode stays at legacy500mA",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10);
+  active_fcc_setup();
+  if (smb_charge_control_apply(&chip) || !stopped())
+    abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 750000;
+  if (smb_charge_control_apply(&chip) || stopped())
+    abort();
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
+  io.props[POWER_SUPPLY_PROP_TEMP] = 150;
+  check("thermal rate change preserves an ongoing75-80percent charge cycle",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        !chip.charge_control_inhibited &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10);
+  jiffies += 2000;
+  check("FCC averaging wait keeps the ongoing cycle and both cutoffs",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        !chip.charge_control_inhibited);
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  jiffies += SMB_SAFETY_POLL_MS - 2000;
+  check("fresh lower-rate audit resumes the same mid-band cycle",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        io.regs[CHARGING_ENABLE_CMD] == 1 &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10 &&
+        !chip.charge_control_inhibited);
+  active_fcc_setup();
+  if (smb_charge_control_apply(&chip) || !stopped())
+    abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = -100000;
+  check("battery discharge during cutoff does not prevent active readmission",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        io.regs[CHARGING_ENABLE_CMD] == 1 &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 20);
+  hold_open();
+  chip.active_fcc_ua = chip.safety_current_max = 1000000;
+  chip.legacy_fcc_ua = chip.fcc_audit_limit_ua = 500000;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 600000;
+  jiffies += SMB_HOLD_SAMPLE_MS;
+  bool allow = true;
+  check("held accounting rejects current above500mA despite the active1A ceiling",
+        smb_usb_hold_check(&chip, 900000, 80, &allow) == -ENODATA &&
+        !allow && chip.hold_balance.fault);
+  hold_open();
+  chip.active_fcc_ua = chip.safety_current_max = 1000000;
+  chip.legacy_fcc_ua = chip.fcc_audit_limit_ua = 500000;
+  chip.hold_balance.charge_uams = 123;
+  jiffies = chip.hold_balance.last_ms + 1000;
+  check("held cutoff tail remains bounded at500mA and preserves existing debt",
+        !smb_hold_pause_input(&chip) && stopped() &&
+        chip.hold_balance.paused && !chip.hold_balance.fault &&
+        chip.hold_balance.charge_uams == 500000000 + 123);
+  hold_open();
+  chip.active_fcc_ua = chip.safety_current_max = 1000000;
+  chip.legacy_fcc_ua = 500000;
+  chip.fcc_audit_limit_ua = 1000000;
+  chip.hold_balance.charge_uams = 456;
+  jiffies = chip.hold_balance.last_ms + 1000;
+  check("an unobserved active-current tail cannot be booked as500mA holding",
+        !smb_hold_pause_input(&chip) && stopped() &&
+        chip.hold_balance.fault && chip.hold_balance.charge_uams == 456);
+  active_fcc_setup();
+  io.props[POWER_SUPPLY_PROP_TEMP] = 150;
+  check("active-rate eligibility and threshold policy share one capacity sample",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        io.prop_reads[POWER_SUPPLY_PROP_CAPACITY] == 1);
+  hold_open();
+  chip.active_fcc_ua = chip.safety_current_max = 1000000;
+  chip.legacy_fcc_ua = chip.fcc_audit_limit_ua = 500000;
+  io.prop_reads[POWER_SUPPLY_PROP_CAPACITY] = 0;
+  chip.match_data = &active_fcc_match;
+  check("holding admission shares the same single capacity sample",
+        !smb_charge_control_apply(&chip) && usb_held() &&
+        io.prop_reads[POWER_SUPPLY_PROP_CAPACITY] == 1);
+  hold_open();
+  chip.match_data = &active_fcc_match;
+  chip.active_fcc_ua = chip.safety_current_max = 1000000;
+  chip.legacy_fcc_ua = chip.fcc_audit_limit_ua = 500000;
+  chip.hold_balance.charge_uams = 123;
+  jiffies = chip.hold_balance.last_ms + 1000;
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 74;
+  check("a rate-change cutoff preserves debt and accounts for the held tail",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.hold_balance.paused && !chip.hold_balance.fault &&
+        chip.hold_balance.charge_uams == 500000000 + 123);
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("only a fully admitted active cycle clears the old holding account",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        !chip.hold_balance.initialized && !chip.hold_balance.charge_uams);
+  for (int failure = 0; failure < 3; failure++) {
+    active_fcc_setup();
+    if (failure == 0) io.write_error = FAST_CHARGE_CURRENT_CFG;
+    if (failure == 1) io.ignored_write = FAST_CHARGE_CURRENT_CFG;
+    if (failure == 2) io.read_error_after_write = FAST_CHARGE_CURRENT_CFG;
+    check("FCC programming failure retains both cutoffs and never feeds input",
+          smb_charge_control_apply(&chip) < 0 && stopped() && !io.pets);
+    io.read_error = io.write_error = io.ignored_write = -1;
+    io.read_error_after_write = -1;
+    check("ambiguous FCC is repaired to verified500mA with both paths off",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          io.regs[FAST_CHARGE_CURRENT_CFG] == 10 &&
+          chip.safety_fcc_sel == 10 && !io.pets);
+  }
+  active_fcc_setup();
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  if (smb_charge_control_apply(&chip) || stopped()) abort();
+  chip.safety_user_suspend = true;
+  if (smb_charge_control_apply(&chip) || !stopped()) abort();
+  chip.safety_user_suspend = false;
+  io.props[POWER_SUPPLY_PROP_TEMP] = 170;
+  check("intentional cutoff resets enhanced-temperature entry hysteresis",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10);
+  const int controls[] = {USBIN_CMD_IL, CHARGING_ENABLE_CMD};
+  for (size_t i = 0; i < ARRAY_SIZE(controls); i++) {
+    for (int failure = 0; failure < 3; failure++) {
+      active_fcc_setup();
+      if (smb_charge_control_apply(&chip)) abort();
+      jiffies += SMB_SAFETY_POLL_MS;
+      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+      if (smb_charge_control_apply(&chip) || stopped()) abort();
+      io.props[POWER_SUPPLY_PROP_TEMP] = 150;
+      if (failure == 0) io.read_error = controls[i];
+      if (failure == 1) io.write_error = controls[i];
+      if (failure == 2) io.ignored_write = controls[i];
+      int pets = io.pets;
+      check("failed independent cutoff cannot reprogram FCC or remove AFP",
+            smb_charge_control_apply(&chip) < 0 &&
+            io.regs[FAST_CHARGE_CURRENT_CFG] == 20 &&
+            chip.safety_fcc_sel == 20 && io.pets == pets &&
+            chip.safety_afp_armed);
+    }
+  }
+  const int temperatures[] = {50, 150, 159, 160, 179, 180, 429, 430, 449, 450};
+  for (size_t i = 0; i < ARRAY_SIZE(temperatures); i++) {
+    active_fcc_setup();
+    io.props[POWER_SUPPLY_PROP_TEMP] = temperatures[i];
+    int rc = smb_charge_control_apply(&chip);
+    bool hard_cutoff = temperatures[i] <= 50 || temperatures[i] >= 450;
+    bool enhanced = temperatures[i] >= 180 && temperatures[i] < 430;
+    check("normal-region boundaries retain entry margins and independent hard cutoffs",
+          hard_cutoff ? rc == -ERANGE && stopped() :
+          !rc && (enhanced ? stopped() && io.regs[FAST_CHARGE_CURRENT_CFG] == 20 :
+                  !stopped() && io.regs[FAST_CHARGE_CURRENT_CFG] == 10));
+  }
+  const unsigned int source_limits[] = {100000, 500000, 900000};
+  for (size_t i = 0; i < ARRAY_SIZE(source_limits); i++) {
+    active_fcc_setup();
+    chip.input_requested_ua = source_limits[i];
+    check("higher FCC is unavailable on lower source budgets",
+          !smb_charge_control_apply(&chip) &&
+          chip.input_programmed_ua == source_limits[i] &&
+          io.regs[FAST_CHARGE_CURRENT_CFG] == (source_limits[i] == 900000 ? 20 : 10));
+  }
+  for (int fault = 0; fault < 3; fault++) {
+    active_fcc_setup();
+    if (smb_charge_control_apply(&chip)) abort();
+    jiffies += SMB_SAFETY_POLL_MS;
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+    if (fault == 0) io.write_error = BARK_BITE_WDOG_PET;
+    if (fault == 1) io.write_error = WD_CFG;
+    if (fault == 2) {
+      memset(supplier.counts, 0, sizeof(supplier.counts));
+      supplier.change_prop = POWER_SUPPLY_PROP_CURRENT_MAX;
+      supplier.change_count = 3;
+      supplier.change_value = 0;
+    }
+    check("pending higher FCC cannot bypass watchdog or final source admission",
+          smb_charge_control_apply(&chip) < 0 && stopped());
+  }
+  active_fcc_setup();
+  if (smb_charge_control_apply(&chip)) abort();
+  struct device dev = {.data = &chip};
+  check("suspend cancels a pending active-cycle resumption and keeps both paths off",
+        !smb_force_suspend(&dev) && stopped() && chip.charge_control_inhibited &&
+        !chip.fcc_resume_active && !chip.active_fcc_temperature_ready);
+  if (smb_resume(&dev)) abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  check("resume cannot resurrect a canceled mid-band charging cycle",
+        !smb_charge_control_apply(&chip) && stopped() && chip.charge_control_inhibited &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 10);
+  active_fcc_setup();
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies = chip.fcc_ready_after - 1000;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  delay_prop = POWER_SUPPLY_PROP_CAPACITY;
+  io_delay = 2000;
+  check("late audit I/O cannot freshen a current sample taken before gauge drain",
+        !smb_charge_control_apply(&chip) && stopped() && !io.pets);
+  io_delay = 0;
+  check("a new audit after gauge drain can admit the pending active rate",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        io.regs[FAST_CHARGE_CURRENT_CFG] == 20);
+  printf("Guarded active FCC: %d checks, %d failures\n",
+         checks - before, failures);
+}
+
 int main(void)
 {
+  setvbuf(stdout, NULL, _IONBF, 0);
   int prior = usb_current_baseline_main();
   if (prior) return prior;
   int before = checks;
@@ -1986,5 +2270,11 @@ int main(void)
   low_soc_cases();
   boottime_deadline_cases();
   detached_temperature_cases();
+  active_fcc_cases();
+  active_fcc_sleep_cases();
+  int config_before = checks;
+  active_fcc_config_cases();
+  printf("Guarded active FCC configuration: %d checks, %d failures\n",
+         checks - config_before, failures);
   return failures ? 1 : 0;
 }

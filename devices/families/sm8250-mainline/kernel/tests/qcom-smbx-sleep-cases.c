@@ -36,6 +36,63 @@ static void fire_sleep_alarm(unsigned int elapsed_ms)
   smb_sleep_alarm(&chip.sleep_alarm, ktime_get_boottime());
 }
 
+static void active_fcc_sleep_cases(void)
+{
+  int before = checks;
+  for (int source_edge = 0; source_edge < 2; source_edge++) {
+    test_clock_offset = 0;
+    active_fcc_setup();
+    if (smb_charge_control_apply(&chip)) abort();
+    jiffies += SMB_SAFETY_POLL_MS;
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+    if (smb_charge_control_apply(&chip) || stopped()) abort();
+    sleep_enable();
+    io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
+    io.props[POWER_SUPPLY_PROP_TEMP] = 150;
+    if (smb_charge_control_apply(&chip) || !stopped()) abort();
+    check("monitor sleep preserves the owned pending mid-band cycle behind cutoffs",
+          !smb_sleep_prepare(&sleep_device) && stopped() &&
+          chip.sleep_input_off && chip.fcc_resume_active &&
+          !chip.charge_control_inhibited);
+    if (source_edge) smb_handle_usb_plugin(0, &chip);
+    fire_sleep_alarm(60000);
+    smb_sleep_complete(&sleep_device);
+    for (int tick_number = 0; tick_number < 20; tick_number++) {
+      jiffies += 1000;
+      if (smb_charge_control_apply(&chip)) abort();
+    }
+    check(source_edge ? "a sleep-time source edge still ends the pending cycle" :
+                        "monitor sleep permits the same mid-band cycle to resume",
+          io.regs[FAST_CHARGE_CURRENT_CFG] == 10 &&
+          !chip.hold_balance.fault &&
+          (source_edge ? chip.charge_control_inhibited &&
+                         !(io.regs[CHARGING_ENABLE_CMD] & 1) :
+                         !chip.charge_control_inhibited && !stopped() &&
+                         (io.regs[CHARGING_ENABLE_CMD] & 1)));
+  }
+  for (int late = 0; late < 2; late++) {
+    test_clock_offset = 0;
+    active_fcc_setup();
+    if (smb_charge_control_apply(&chip)) abort();
+    jiffies += SMB_SAFETY_POLL_MS;
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 750000;
+    if (smb_charge_control_apply(&chip) || stopped()) abort();
+    sleep_enable();
+    if (smb_sleep_prepare(&sleep_device)) abort();
+    fire_sleep_alarm(late ? SMB_SAFETY_WATCHDOG_DEADLINE_MS + 1 : 5000);
+    smb_sleep_complete(&sleep_device);
+    check(late ? "enhanced active sleep still fails closed on watchdog expiry" :
+                 "timely monitored sleep retains verified1A active charging",
+          io.regs[FAST_CHARGE_CURRENT_CFG] == 20 &&
+          (late ? stopped() && chip.safety_fault_latch == -ETIMEDOUT :
+                  !stopped() && !chip.charge_control_inhibited &&
+                  chip.fcc_audit_limit_ua == 1000000));
+  }
+  test_clock_offset = 0;
+  printf("Guarded active FCC monitored sleep: %d checks, %d failures\n",
+         checks - before, failures);
+}
+
 static void source_event_during_cancel(void)
 {
   smb_handle_usb_plugin(0, &chip);

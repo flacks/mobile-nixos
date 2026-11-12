@@ -1,0 +1,38 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] dt-bindings: power: supply: qcom-smbx: describe guarded active FCC
+
+Document the explicit 1 A active-current opt-in and its monitored source
+requirements. The property describes a battery-current ceiling. It does
+not raise the separate 900 mA USB input budget or enable the mode by
+default.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+--- a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
++++ b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+@@ -72,0 +73,10 @@
++  qcom,active-charge-current-microamp:
++    $ref: /schemas/types.yaml#/definitions/uint32
++    const: 1000000
++    description: |
++      Opt into guarded SMB5 active charging at up to 1 A, matching the
++      monitored battery's constant-charge-current-max-microamp. Initialization,
++      lower source budgets and threshold holds retain 500 mA FCC. Enhanced
++      current requires protected fixed 5 V input, watchdog AFP and a normal
++      battery temperature audit; it never increases the 900 mA input ceiling.
++
+@@ -130,0 +141,8 @@
++  - if:
++      required:
++        - qcom,active-charge-current-microamp
++    then:
++      properties:
++        input-current-limit-microamp:
++          const: 900000
++
+@@ -133,0 +152,4 @@
++  qcom,active-charge-current-microamp:
++    - qcom,software-charge-safety
++    - power-supplies
++    - input-current-limit-microamp

@@ -121,6 +121,8 @@ kernelBuilder (
       ./patches/0065-power-supply-qcom-smbx-defer-input-off-sleep-notifications.patch
       ./patches/0066-power-supply-qcom-smbx-defer-independent-usb-sleep-notifications.patch
       ./patches/0101-power-supply-qcom-smbx-gate-thermal-on-input.patch
+      ./patches/0102-power-supply-qcom-smbx-guard-active-current.patch
+      ./patches/0103-dt-bindings-power-supply-qcom-smbx-active-current.patch
       ./patches/0067-bus-mhi-preserve-embedded-clients-on-duplicate-mission.patch
     ]
     ++ lib.optional mhiResumeTracing ./patches/0068-bus-mhi-trace-embedded-resume-state.patch
