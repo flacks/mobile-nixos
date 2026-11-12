@@ -28,6 +28,7 @@ static void probe_setup(void)
   probe_properties.active = false;
   probe_properties.active_limit = 1000000;
   probe_properties.active_error = 0;
+  skin_channel_error = 0;
   watchdog_afp = true;
   hold_balance = true;
 }
@@ -150,7 +151,13 @@ static void higher_config_cases(void)
   check("higher opt-in parses both limits while boot request stays900mA",
         !actual_probe_config(&probe_chip, &probe_match) && probe_cut_off() &&
         probe_chip.higher_input_ua == 1800000 && probe_chip.higher_fcc_ua == 2000000 &&
+        probe_chip.charging_skin_chan == &skin_value &&
         probe_chip.input_requested_ua == 900000 && probe_chip.input_max_ua == 900000);
+  probe_setup(); probe_properties.active=true;
+  probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+  skin_channel_error=-ENODEV;
+  check("higher opt-in requires named charging skin channel behind cutoffs",
+        actual_probe_config(&probe_chip,&probe_match)==-ENODEV && probe_cut_off());
   for (int fault = 0; fault < 9; fault++) {
     probe_setup(); probe_properties.active = true;
     probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;

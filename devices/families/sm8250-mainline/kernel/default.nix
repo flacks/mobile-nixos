@@ -124,6 +124,8 @@ kernelBuilder (
       ./patches/0102-power-supply-qcom-smbx-guard-active-current.patch
       ./patches/0103-dt-bindings-power-supply-qcom-smbx-active-current.patch
       ./patches/0104-power-supply-qcom-smbx-higher-current.patch
+      ./patches/0105-dt-bindings-power-supply-qcom-smbx-higher-current.patch
+      ./patches/0106-arm64-dts-qcom-instantnoodle-charging-skin.patch
       ./patches/0067-bus-mhi-preserve-embedded-clients-on-duplicate-mission.patch
     ]
     ++ lib.optional mhiResumeTracing ./patches/0068-bus-mhi-trace-embedded-resume-state.patch

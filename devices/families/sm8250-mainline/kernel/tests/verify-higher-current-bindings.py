@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Focused schema and passive-sensor checks, not a full dt-schema validation."""
+import argparse
+import copy
+from pathlib import Path
+import re
+import yaml
+import jsonschema
+
+p=argparse.ArgumentParser()
+p.add_argument("--binding",type=Path,required=True)
+p.add_argument("--dts",type=Path,required=True)
+a=p.parse_args()
+b=yaml.safe_load(a.binding.read_text())
+props=b["properties"]
+assert props["qcom,higher-input-current-microamp"]["const"]==1800000
+assert props["qcom,higher-charge-current-microamp"]["const"]==2000000
+# Exercise new local constraints while the Linux schema owns common properties.
+s={"type":"object","properties":copy.deepcopy(props),
+   "allOf":[x for x in b["allOf"] if "$ref" not in x],
+   "dependentRequired":b["dependentRequired"]}
+for value in s["properties"].values():
+    if isinstance(value,dict): value.pop("$ref",None)
+base={"qcom,software-charge-safety":True,"qcom,fuel-gauge":1,
+      "monitored-battery":1,"power-supplies":[1],
+      "input-current-limit-microamp":900000,"qcom,usb-powered-charge-hold":True,
+      "qcom,active-charge-current-microamp":1000000,
+      "io-channels":[1,2],"io-channel-names":["usbin_i","usbin_v"]}
+high=base|{"qcom,higher-input-current-microamp":1800000,
+           "qcom,higher-charge-current-microamp":2000000,
+           "io-channels":[1,2,3],"io-channel-names":["usbin_i","usbin_v","charging_skin"]}
+# Kernel dt-schema turns the tuple-style items into JSON Schema prefixItems.
+def normalize(x):
+    if isinstance(x,dict):
+        if isinstance(x.get("items"),list):
+            x["prefixItems"]=x.pop("items")
+        for y in x.values(): normalize(y)
+    elif isinstance(x,list):
+        for y in x: normalize(y)
+normalize(s)
+v=jsonschema.Draft202012Validator(s)
+assert not list(v.iter_errors(base)), list(v.iter_errors(base))
+assert not list(v.iter_errors(high)), list(v.iter_errors(high))
+invalid=[]
+for key in ["qcom,higher-input-current-microamp","qcom,higher-charge-current-microamp",
+            "qcom,active-charge-current-microamp","qcom,usb-powered-charge-hold"]:
+    x=copy.deepcopy(high);del x[key];invalid.append(x)
+invalid += [high|{"qcom,higher-input-current-microamp":1500000},
+            high|{"qcom,higher-charge-current-microamp":1800000},
+            high|{"io-channel-names":["usbin_i","usbin_v"]},
+            base|{"io-channel-names":["usbin_i","usbin_v","charging_skin"]}]
+for x in invalid: assert list(v.iter_errors(x)), x
+text=a.dts.read_text()
+assert re.search(r'&pm8150b_adc\s*\{\s*channel@4d\s*\{[^}]*reg = <ADC5_AMUX_THM1_100K_PU>;[^}]*qcom,pre-scaling = <1 1>;[^}]*qcom,ratiometric;[^}]*qcom,hw-settle-time = <200>;[^}]*label = "charging_skin_therm";',text,re.S)
+assert "qcom,higher-input-current-microamp" not in text, "normal DTS must not opt into higher charging"
+print("PASS: 10 focused schema cases and passive PM8150B THM1 mapping; no normal higher opt-in")

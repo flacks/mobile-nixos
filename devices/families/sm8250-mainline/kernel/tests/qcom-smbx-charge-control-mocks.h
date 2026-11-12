@@ -151,7 +151,12 @@ power_supply_get_property_from_supplier(void *psy, int prop,
     val->intval = supplier.change_value;
   return 0;
 }
-static int skin_value, skin_error, skin_reads;
+static int skin_value, skin_error, skin_reads, skin_channel_error;
+static __attribute__((unused)) void *devm_iio_channel_get(void *dev, const char *name)
+{
+  (void)dev; if (strcmp(name, "charging_skin")) abort();
+  return skin_channel_error ? (void *)(intptr_t)skin_channel_error : &skin_value;
+}
 static unsigned long skin_delay;
 static void (*skin_hook)(void);
 static bool watch_rate_changes;

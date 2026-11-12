@@ -282,7 +282,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  		    smb_source_round_limit(chip->input_max_ua) != chip->input_max_ua)
  			return dev_err_probe(chip->dev, -EINVAL,
  					     "input ceiling requires a supplier and a supported discrete limit\n");
-@@ -3335,6 +3491,29 @@
+@@ -3335,6 +3491,33 @@
  			return dev_err_probe(chip->dev, -EINVAL,
  				"active current requires protected 900 mA input and representable 1 A FCC\n");
  		chip->legacy_fcc_ua = 500000;
@@ -309,6 +309,10 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +		    chip->higher_input_ua % chip->icl_step_ua)
 +			return dev_err_probe(chip->dev, -EINVAL,
 +				"higher charging requires protected 1.8 A input /2 A FCC\n");
++		chip->charging_skin_chan = devm_iio_channel_get(chip->dev, "charging_skin");
++		if (IS_ERR(chip->charging_skin_chan))
++			return dev_err_probe(chip->dev, PTR_ERR(chip->charging_skin_chan),
++					     "missing charging skin sensor\n");
  	}
  
  	if (chip->safety_enabled) {
