@@ -130,7 +130,7 @@ enum {
   POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS
 };
 static struct {
-  int values[110], error, counts[110], change_prop, change_value;
+  int values[110], error, counts[110], change_prop, change_value, change_count;
 } supplier;
 static int
 power_supply_get_property_from_supplier(void *psy, int prop,
@@ -140,7 +140,8 @@ power_supply_get_property_from_supplier(void *psy, int prop,
   if (supplier.error == prop)
     return -ENODEV;
   val->intval = supplier.values[prop];
-  if (supplier.change_prop == prop && supplier.counts[prop] == 2)
+  if (supplier.change_prop == prop &&
+      supplier.counts[prop] == (supplier.change_count ? supplier.change_count : 2))
     val->intval = supplier.change_value;
   return 0;
 }

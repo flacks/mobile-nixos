@@ -89,3 +89,9 @@ configuration checks can return an error. Unsupported hardware and the legacy
 opt-out remain separate. This fixture does not cover allocation or hardware
 identification failures before a register map, base and match are available,
 nor does it prove that a failing physical register access can stop charging.
+
+Source-aware thermal cases cover input-absent die/connector flags and read
+failures with both charging paths held off, a complete powered audit after
+reconnection, each upper/reset/shutdown bit, detached battery overvoltage,
+and a contract change immediately before release without a USB provider.
+These do not change current ceilings or qualify faster charging.

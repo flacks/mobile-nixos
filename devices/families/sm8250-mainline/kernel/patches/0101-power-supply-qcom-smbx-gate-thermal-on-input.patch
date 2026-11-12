@@ -1,0 +1,133 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: bind thermal admission to physical input
+
+The SMB5 die and connector thermal status depends on external input. On
+OnePlus 8 a detached trace reports die status 0x03 with the independent
+sensor near 30 C, alongside impossible unpowered charger ADC readings.
+Reading that status unconditionally creates repeated false fault and
+recovery messages while no source exists.
+
+Continue the battery and protection audits, but read those thermal status
+bytes only for an input-present audit. Keep both charging paths off for an
+absent-input audit even if a source appears afterward. Revalidate every
+controlled source before input release, including boards without an
+optional USB gadget provider. Connected upper, reset and shutdown status
+bits all remain reasons to stop charging. Charging limits are unchanged.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -114,7 +114,7 @@
+ #define SMB5_THERMREG_SRC_CFG	0x670
+ #define SMB5_THERMREG_DIE_CMP_EN	BIT(0)
+ #define SMB5_THERMREG_CONNECTOR_ADC_EN	BIT(4)
+-#define SMB5_TEMP_SHUTDOWN_OR_UPPER	(BIT(3) | BIT(1))
++#define SMB5_TEMP_UNSAFE_MASK	(BIT(3) | BIT(2) | BIT(1))
+ 
+ #define CHGR_ADC_TERM_CFG				0x6C
+ #define TERM_BASED_ON_SAMPLE_CNT_BIT			BIT(0)
+@@ -1600,7 +1600,7 @@
+ 		BARK_WDOG_INT_EN_BIT | WDOG_TIMER_EN_ON_PLUGIN_BIT);
+ }
+ 
+-static int smb_safety_check(struct smb_chip *chip)
++static int smb_safety_check(struct smb_chip *chip, bool *input_present)
+ {
+ 	union power_supply_propval value;
+ 	unsigned int reg;
+@@ -1612,7 +1612,8 @@
+ 	rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &reg);
+ 	if (rc)
+ 		return rc;
+-	if (!(reg & USBIN_PLUGIN_RT_STS_BIT)) {
++	*input_present = !!(reg & USBIN_PLUGIN_RT_STS_BIT);
++	if (!*input_present) {
+ 		chip->safety_fault_latch = 0;
+ 		chip->safety_feed_valid = false;
+ 	}
+@@ -1675,27 +1676,31 @@
+ 		return rc;
+ 	if (!(reg & SMB5_THERMREG_DIE_CMP_EN))
+ 		return -EUCLEAN;
+-	if (reg & SMB5_THERMREG_CONNECTOR_ADC_EN) {
+-		rc = regmap_read(chip->regmap, chip->base + SMB5_CONNECTOR_TEMP_STATUS, &reg);
++	/* Stock SMB5 gates input-dependent thermal status on physical input. */
++	if (*input_present) {
++		if (reg & SMB5_THERMREG_CONNECTOR_ADC_EN) {
++			rc = regmap_read(chip->regmap,
++					 chip->base + SMB5_CONNECTOR_TEMP_STATUS, &reg);
++			if (rc)
++				return rc;
++			if (reg & SMB5_TEMP_UNSAFE_MASK) {
++				if (chip->safety_error != -EHWPOISON)
++					dev_err(chip->dev,
++						"battery safety: connector temperature status=0x%02x\n",
++						reg);
++				return -EHWPOISON;
++			}
++		}
++		rc = regmap_read(chip->regmap, chip->base + SMB5_DIE_TEMP_STATUS, &reg);
+ 		if (rc)
+ 			return rc;
+-		if (reg & SMB5_TEMP_SHUTDOWN_OR_UPPER) {
++		if (reg & SMB5_TEMP_UNSAFE_MASK) {
+ 			if (chip->safety_error != -EHWPOISON)
+ 				dev_err(chip->dev,
+-					"battery safety: connector temperature status=0x%02x\n",
++					"battery safety: die temperature status=0x%02x\n",
+ 					reg);
+ 			return -EHWPOISON;
+ 		}
+-	}
+-	rc = regmap_read(chip->regmap, chip->base + SMB5_DIE_TEMP_STATUS, &reg);
+-	if (rc)
+-		return rc;
+-	if (reg & SMB5_TEMP_SHUTDOWN_OR_UPPER) {
+-		if (chip->safety_error != -EHWPOISON)
+-			dev_err(chip->dev,
+-				"battery safety: die temperature status=0x%02x\n",
+-				reg);
+-		return -EHWPOISON;
+ 	}
+ 	rc = regmap_read(chip->regmap, chip->base + FLOAT_VOLTAGE_CFG, &reg);
+ 	if (rc)
+@@ -1928,7 +1933,7 @@
+ {
+ 	unsigned int source_limit = 0, current_limit;
+ 	const char *stage = "battery audit";
+-	bool allow_hold, active_charging = false;
++	bool allow_hold, active_charging = false, input_present = false;
+ 	int rc, stop_rc;
+ 
+ 	if (!chip->safety_enabled)
+@@ -1943,9 +1948,18 @@
+ 		return smb_hold_pause_input(chip);
+ 	}
+ 
+-	rc = smb_safety_check(chip);
++	rc = smb_safety_check(chip, &input_present);
+ 	if (rc)
+ 		goto unsafe;
++	/* An unplugged audit cannot admit a source attached after its snapshot. */
++	if (!input_present) {
++		stage = "detached input";
++		rc = chip->source_control ? smb_source_apply_limit(chip, 0) :
++			smb_hold_pause_input(chip);
++		if (rc)
++			goto unsafe;
++		goto healthy;
++	}
+ 	if (chip->source_control) {
+ 		stage = "source admission";
+ 		rc = smb_source_get_limit(chip, &source_limit);
+@@ -2003,7 +2017,7 @@
+ 	/* Re-read after gauge, policy and watchdog I/O. Notifications contain no
+ 	 * saved scalar budget; a reset or detach invalidates earlier admission.
+ 	 */
+-	if (chip->source_control && chip->usb_current_node) {
++	if (chip->source_control) {
+ 		stage = "final source admission";
+ 		rc = smb_source_get_limit(chip, &current_limit);
+ 		if (rc)

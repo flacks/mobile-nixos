@@ -1852,6 +1852,53 @@ static void boottime_deadline_cases(void)
          checks - before, failures);
 }
 
+static void detached_temperature_cases(void)
+{
+  int before = checks;
+  const unsigned int thermal[] = {SMB5_DIE_TEMP_STATUS, SMB5_CONNECTOR_TEMP_STATUS};
+
+  enable_afp = true;
+  hold_balance = true;
+  for (size_t i = 0; i < ARRAY_SIZE(thermal); ++i) {
+    for (int source = 0; source < 2; ++source) {
+      source_setup();
+      chip.source_control = source;
+      io.regs[INT_RT_STS] = 0;
+      io.regs[thermal[i]] = 3;
+      check("unpowered thermal flags do not create a charging fault",
+            !smb_charge_control_apply(&chip) && stopped() &&
+            !chip.safety_error && !chip.safety_afp_armed);
+      io.read_error = thermal[i];
+      check("unpowered thermal status is not read",
+            !smb_charge_control_apply(&chip) && stopped() && !chip.safety_error);
+      io.read_error = -1;
+      io.regs[INT_RT_STS] = USBIN_PLUGIN_RT_STS_BIT;
+      check("reconnection requires the powered thermal audit",
+            smb_charge_control_apply(&chip) == -EHWPOISON && stopped());
+    }
+    for (unsigned int bit = 1; bit <= 3; ++bit) {
+      source_setup();
+      io.regs[thermal[i]] = BIT(bit);
+      check("powered upper, reset and shutdown indications all stop charging",
+            smb_charge_control_apply(&chip) == -EHWPOISON && stopped());
+    }
+  }
+  source_setup();
+  io.regs[INT_RT_STS] = 0;
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = chip.safety_voltage_max;
+  check("detached state still checks battery overvoltage",
+        smb_charge_control_apply(&chip) == -EOVERFLOW && stopped());
+
+  source_setup();
+  supplier.change_prop = POWER_SUPPLY_PROP_CURRENT_MAX;
+  supplier.change_count = 3;
+  supplier.change_value = 0;
+  check("late source changes stop input without an optional USB provider",
+        smb_charge_control_apply(&chip) < 0 && stopped());
+  printf("Source-aware thermal admission: %d checks, %d failures\n",
+         checks - before, failures);
+}
+
 /* Keep the accounted 900 mA path in the same mode as the 500 mA path. */
 
 int main(void)
@@ -1938,5 +1985,6 @@ int main(void)
          checks - before, failures);
   low_soc_cases();
   boottime_deadline_cases();
+  detached_temperature_cases();
   return failures ? 1 : 0;
 }
