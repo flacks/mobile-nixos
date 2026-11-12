@@ -246,12 +246,16 @@ struct smb_chip {
   unsigned int safety_fv_sel, safety_fcc_sel;
   unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
   bool active_fcc_temperature_ready;
+  unsigned int higher_input_ua, higher_fcc_ua;
+  bool higher_temperature_ready;
+  void *charging_skin_chan;
   bool fcc_transition, fcc_resume_active, fcc_config_invalid;
   unsigned long fcc_ready_after;
 };
 static struct {
   bool safety, gauge, supplier, ceiling, hold, active;
-  unsigned int limit, active_limit;
+  unsigned int limit, active_limit, higher_input, higher_fcc;
+  bool higher_input_present, higher_fcc_present;
   int limit_error, active_error;
 } probe_properties;
 static bool device_property_read_bool(void *dev, const char *name) {
@@ -264,6 +268,8 @@ static bool device_property_present(void *dev, const char *name) {
   if (!strcmp(name, "power-supplies")) return probe_properties.supplier;
   if (!strcmp(name, "input-current-limit-microamp")) return probe_properties.ceiling;
   if (!strcmp(name, "qcom,active-charge-current-microamp")) return probe_properties.active;
+  if (!strcmp(name, "qcom,higher-input-current-microamp")) return probe_properties.higher_input_present;
+  if (!strcmp(name, "qcom,higher-charge-current-microamp")) return probe_properties.higher_fcc_present;
   abort();
 }
 static int device_property_read_u32(void *dev, const char *name, unsigned int *value) {
@@ -272,6 +278,8 @@ static int device_property_read_u32(void *dev, const char *name, unsigned int *v
     *value = probe_properties.active_limit;
     return 0;
   }
+  if (!strcmp(name, "qcom,higher-input-current-microamp")) { if (!probe_properties.higher_input_present) return -EINVAL; *value = probe_properties.higher_input; return 0; }
+  if (!strcmp(name, "qcom,higher-charge-current-microamp")) { if (!probe_properties.higher_fcc_present) return -EINVAL; *value = probe_properties.higher_fcc; return 0; }
   if (strcmp(name, "input-current-limit-microamp")) abort();
   if (probe_properties.limit_error) return probe_properties.limit_error;
   *value = probe_properties.limit;

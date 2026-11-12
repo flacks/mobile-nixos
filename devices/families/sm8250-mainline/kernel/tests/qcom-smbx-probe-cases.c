@@ -22,6 +22,9 @@ static void probe_setup(void)
   probe_properties.supplier = probe_properties.ceiling = probe_properties.hold = true;
   probe_properties.limit = 900000;
   probe_properties.limit_error = 0;
+  probe_properties.higher_input_present = probe_properties.higher_fcc_present = false;
+  probe_properties.higher_input = 1800000;
+  probe_properties.higher_fcc = 2000000;
   probe_properties.active = false;
   probe_properties.active_limit = 1000000;
   probe_properties.active_error = 0;
@@ -136,5 +139,43 @@ static void active_fcc_config_cases(void)
         probe_chip.safety_current_max == 1000000 && !battery_info_refs);
   battery_info.constant_charge_current_max_ua = 500000;
   check("an opt-in above the declared battery ceiling is rejected",
+        smb_power_supply_init(&supply) == -EINVAL && probe_cut_off() && !battery_info_refs);
+}
+
+static void higher_config_cases(void)
+{
+  probe_setup();
+  probe_properties.active = true;
+  probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+  check("higher opt-in parses both limits while boot request stays900mA",
+        !actual_probe_config(&probe_chip, &probe_match) && probe_cut_off() &&
+        probe_chip.higher_input_ua == 1800000 && probe_chip.higher_fcc_ua == 2000000 &&
+        probe_chip.input_requested_ua == 900000 && probe_chip.input_max_ua == 900000);
+  for (int fault = 0; fault < 9; fault++) {
+    probe_setup(); probe_properties.active = true;
+    probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+    if (fault == 0) probe_properties.higher_input_present = false;
+    if (fault == 1) probe_properties.higher_fcc_present = false;
+    if (fault == 2) probe_properties.higher_input = 1500000;
+    if (fault == 3) probe_properties.higher_fcc = 1800000;
+    if (fault == 4) probe_properties.active = false;
+    if (fault == 5) watchdog_afp = false;
+    if (fault == 6) hold_balance = false;
+    if (fault == 7) probe_match.fcc_max_ua = 1500000;
+    if (fault == 8) probe_match.icl_max_ua = 1500000;
+    check("incomplete or unsupported higher configuration fails behind cutoffs",
+          actual_probe_config(&probe_chip, &probe_match) < 0 && probe_cut_off());
+  }
+  probe_setup(); probe_properties.active = true;
+  probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+  if (actual_probe_config(&probe_chip, &probe_match)) abort();
+  battery_info.constant_charge_current_max_ua = 2000000;
+  struct power_supply supply = {.drv_data = &probe_chip, .num_supplies = 1};
+  check("higher absolute battery ceiling still initializes FCC at500mA",
+        !smb_power_supply_init(&supply) && probe_cut_off() &&
+        probe_chip.safety_current_max == 2000000 && probe_chip.safety_fcc_sel == 10 &&
+        probe_chip.fcc_audit_limit_ua == 500000 && !battery_info_refs);
+  battery_info.constant_charge_current_max_ua = 1000000;
+  check("higher current rejects a mismatched battery ceiling",
         smb_power_supply_init(&supply) == -EINVAL && probe_cut_off() && !battery_info_refs);
 }

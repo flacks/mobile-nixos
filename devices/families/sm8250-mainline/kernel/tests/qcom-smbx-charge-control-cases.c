@@ -2184,6 +2184,36 @@ static void active_fcc_cases(void)
          checks - before, failures);
 }
 
+
+static void higher_source_cases(void)
+{
+  unsigned int limit;
+  source_setup(); chip.higher_input_ua = 1800000; chip.higher_fcc_ua = 2000000;
+  chip.input_requested_ua = 1800000;
+  check("explicit PD higher budget can reach1.8A", !smb_source_get_limit(&chip, &limit) && limit == 1800000);
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000;
+  check("1.5A source is not rounded upward", !smb_source_get_limit(&chip, &limit) && limit == 900000);
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1800000;
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;
+  check("explicit TypeC higher budget can reach1.8A", !smb_source_get_limit(&chip, &limit) && limit == 1800000);
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 0;
+  io.regs[APSD_RESULT_STATUS] = DCP_CHARGER_BIT;
+  check("DCP fallback remains capped900mA", !smb_source_get_limit(&chip, &limit) && limit == 900000);
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 3000000;
+  chip.input_requested_ua = 1500000;
+  check("smaller user request stays conservative", !smb_source_get_limit(&chip, &limit) && limit == 900000);
+  chip.safety_stopped = true;
+  union power_supply_propval request = {.intval = 1800000};
+  check("runtime1.8A request accepted only for opted-in board",
+        !smb_set_property(&psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &request) &&
+        chip.input_requested_ua == 1800000 && stopped());
+  chip.higher_input_ua = 0;
+  check("runtime1.8A request rejected for ordinary board",
+        smb_set_property(&psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &request) == -EINVAL);
+  chip.higher_input_ua = 0; chip.input_requested_ua = 1800000;
+  check("opt-out cannot gain higher source admission", !smb_source_get_limit(&chip, &limit) && limit == 900000);
+}
+
 int main(void)
 {
   setvbuf(stdout, NULL, _IONBF, 0);
@@ -2274,6 +2304,8 @@ int main(void)
   active_fcc_sleep_cases();
   int config_before = checks;
   active_fcc_config_cases();
+  higher_config_cases();
+  higher_source_cases();
   printf("Guarded active FCC configuration: %d checks, %d failures\n",
          checks - config_before, failures);
   return failures ? 1 : 0;

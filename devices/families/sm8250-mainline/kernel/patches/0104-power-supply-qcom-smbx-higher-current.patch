@@ -1,0 +1,100 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom_smbx: guard explicit higher-current charging
+
+Keep the qualified lower-rate policy distinct from the new opt-in.
+Higher input requires an explicit fixed-5 V source and paired limits.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -526,6 +526,9 @@
+ 	unsigned long usb_hold_after;
+ 	unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
+ 	bool active_fcc_temperature_ready;
++	unsigned int higher_input_ua, higher_fcc_ua;
++	bool higher_temperature_ready;
++	struct iio_channel *charging_skin_chan;
+ 	bool fcc_transition, fcc_resume_active, fcc_config_invalid;
+ 	unsigned long fcc_ready_after;
+ 	unsigned int input_max_ua;
+@@ -1369,6 +1372,8 @@
+ /* Stay within the discrete modes exercised by the current 5 V policy. */
+ static unsigned int smb_source_round_limit(unsigned int limit)
+ {
++	if (limit >= 1800000)
++		return 1800000;
+ 	if (limit >= 900000)
+ 		return 900000;
+ 	if (limit >= 500000)
+@@ -1549,7 +1554,9 @@
+ 	} else if (!available) {
+ 		return -ERANGE;
+ 	}
+-	budget = min(chip->input_max_ua, chip->input_requested_ua);
++	budget = min(!legacy && chip->higher_input_ua ?
++		     chip->higher_input_ua : chip->input_max_ua,
++		     chip->input_requested_ua);
+ 	budget = min(budget, available);
+ 	/* PD and explicit Type-C current supply their own 5 V budget.
+ 	 * BC1.2 is used only when TCPM has no default-current limit.
+@@ -2624,7 +2631,8 @@
+ 	case POWER_SUPPLY_PROP_CURRENT_MAX:
+ 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+ 		if (chip->source_control) {
+-			if (val->intval < 100000 || val->intval > chip->input_max_ua)
++			if (val->intval < 100000 || val->intval >
++			    (chip->higher_input_ua ? chip->higher_input_ua : chip->input_max_ua))
+ 				return -EINVAL;
+ 			{
+ 				guard(mutex)(&chip->charge_control_lock);
+@@ -2803,7 +2811,8 @@
+ 		chip->safety_voltage_max = batt_info->voltage_max_design_uv;
+ 		chip->safety_current_max = batt_info->constant_charge_current_max_ua;
+ 		if (chip->active_fcc_ua &&
+-		    chip->active_fcc_ua != chip->safety_current_max) {
++		    (chip->higher_fcc_ua ? chip->higher_fcc_ua : chip->active_fcc_ua) !=
++			chip->safety_current_max) {
+ 			rc = dev_err_probe(chip->dev, -EINVAL,
+ 					   "active current must match the declared battery ceiling\n");
+ 			goto out_put_batt_info;
+@@ -3295,7 +3304,7 @@
+ 		if (rc)
+ 			return dev_err_probe(chip->dev, rc, "invalid input current ceiling\n");
+ 		if (!chip->source_control ||
+-		    !chip->input_max_ua ||
++		    !chip->input_max_ua || chip->input_max_ua > 900000 ||
+ 		    smb_source_round_limit(chip->input_max_ua) != chip->input_max_ua)
+ 			return dev_err_probe(chip->dev, -EINVAL,
+ 					     "input ceiling requires a supplier and a supported discrete limit\n");
+@@ -3335,6 +3344,29 @@
+ 			return dev_err_probe(chip->dev, -EINVAL,
+ 				"active current requires protected 900 mA input and representable 1 A FCC\n");
+ 		chip->legacy_fcc_ua = 500000;
++	}
++
++	if (device_property_present(chip->dev, "qcom,higher-input-current-microamp") ||
++	    device_property_present(chip->dev, "qcom,higher-charge-current-microamp")) {
++		rc = device_property_read_u32(chip->dev, "qcom,higher-input-current-microamp",
++					      &chip->higher_input_ua);
++		if (rc)
++			return dev_err_probe(chip->dev, rc, "missing higher input limit\n");
++		rc = device_property_read_u32(chip->dev, "qcom,higher-charge-current-microamp",
++					      &chip->higher_fcc_ua);
++		if (rc)
++			return dev_err_probe(chip->dev, rc, "missing higher FCC limit\n");
++		if (chip->higher_input_ua != 1800000 || chip->higher_fcc_ua != 2000000 ||
++		    chip->active_fcc_ua != 1000000 || !chip->usb_hold_enabled ||
++		    !chip->safety_afp_enabled || !hold_balance ||
++		    chip->higher_fcc_ua > match_data->fcc_max_ua ||
++		    chip->higher_fcc_ua % match_data->fcc_step_ua ||
++		    chip->higher_fcc_ua / match_data->fcc_step_ua >
++			FAST_CHARGE_CURRENT_SETTING_MASK ||
++		    chip->higher_input_ua > chip->icl_max_ua ||
++		    chip->higher_input_ua % chip->icl_step_ua)
++			return dev_err_probe(chip->dev, -EINVAL,
++				"higher charging requires protected 1.8 A input /2 A FCC\n");
+ 	}
+ 
+ 	if (chip->safety_enabled) {
