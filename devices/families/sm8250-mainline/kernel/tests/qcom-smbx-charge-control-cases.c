@@ -2306,6 +2306,7 @@ int main(void)
   active_fcc_config_cases();
   higher_config_cases();
   higher_source_cases();
+  higher_rate_cases();
   printf("Guarded active FCC configuration: %d checks, %d failures\n",
          checks - config_before, failures);
   return failures ? 1 : 0;

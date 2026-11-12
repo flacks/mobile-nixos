@@ -22,6 +22,7 @@ smb5_set_current_limit_locked smb5_set_current_limit smb_set_current_limit
 smb_source_round_limit smb_source_is_pd smb_usb_current_limit smb_source_default_limit
 smb_source_get_limit smb_source_apply_limit smb_sleep_apply_source_event smb_safety_watchdog_init
 smb_safety_check smb_charge_control_capacity smb_charge_control_apply_policy smb_hold_balance_sample
+smb_higher_rate_select smb_higher_rate_prepare
 smb_usb_hold_check smb_active_fcc_repair smb_active_fcc_prepare smb_charge_control_apply_locked smb_charge_control_apply
 smb_force_suspend smb_resume smb_sleep_source_wakes smb_sleep_independent_source
 smb_sleep_prepare smb_sleep_complete smb_suspend smb_freeze smb_shutdown
@@ -93,7 +94,8 @@ def harness(source):
     cases = (HERE / "qcom-smbx-charge-control-cases.c").read_text()
     extra_cases = (HERE / "qcom-smbx-sleep-cases.c").read_text()
     assert cases.count("int main(void)") == 1
-    cases = cases.replace("int main(void)", extra_cases + "\nint main(void)")
+    higher_cases = (HERE / "qcom-smbx-higher-current-cases.c").read_text()
+    cases = cases.replace("int main(void)", extra_cases + "\n" + higher_cases + "\nint main(void)")
     cases = cases.replace("  boottime_deadline_cases();", "  boottime_deadline_cases();\n  sleep_monitor_cases();")
     # Run the actual configuration portion of probe against inherited charging.
     # Later registration/IIO setup is outside this fixture; the boundary must

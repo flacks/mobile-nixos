@@ -9,17 +9,37 @@ Signed-off-by: Jean Lucas <jean@4ray.co>
 diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 --- a/drivers/power/supply/qcom_smbx.c
 +++ b/drivers/power/supply/qcom_smbx.c
-@@ -526,6 +526,9 @@
+@@ -526,6 +526,11 @@
  	unsigned long usb_hold_after;
  	unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
  	bool active_fcc_temperature_ready;
 +	unsigned int higher_input_ua, higher_fcc_ua;
 +	bool higher_temperature_ready;
++	bool higher_source_valid, higher_source_changed;
++	int higher_source_values[6];
 +	struct iio_channel *charging_skin_chan;
  	bool fcc_transition, fcc_resume_active, fcc_config_invalid;
  	unsigned long fcc_ready_after;
  	unsigned int input_max_ua;
-@@ -1369,6 +1372,8 @@
+@@ -1209,6 +1214,8 @@
+ {
+ 	chip->fcc_resume_active = false;
+ 	chip->active_fcc_temperature_ready = false;
++	chip->higher_temperature_ready = false;
++	chip->higher_source_valid = chip->higher_source_changed = false;
+ 	chip->charge_control_inhibited = true;
+ 	return smb_safety_cutoff(chip);
+ }
+@@ -1289,6 +1296,8 @@
+ {
+ 	chip->fcc_resume_active = false;
+ 	chip->active_fcc_temperature_ready = false;
++	chip->higher_temperature_ready = false;
++	chip->higher_source_valid = chip->higher_source_changed = false;
+ 	chip->charge_control_inhibited = true;
+ 	return smb_hold_cutoff(chip);
+ }
+@@ -1369,6 +1378,8 @@
  /* Stay within the discrete modes exercised by the current 5 V policy. */
  static unsigned int smb_source_round_limit(unsigned int limit)
  {
@@ -28,7 +48,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	if (limit >= 900000)
  		return 900000;
  	if (limit >= 500000)
-@@ -1549,7 +1554,9 @@
+@@ -1549,7 +1560,9 @@
  	} else if (!available) {
  		return -ERANGE;
  	}
@@ -39,7 +59,201 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	budget = min(budget, available);
  	/* PD and explicit Type-C current supply their own 5 V budget.
  	 * BC1.2 is used only when TCPM has no default-current limit.
-@@ -2624,7 +2631,8 @@
+@@ -1575,6 +1588,15 @@
+ 	rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &present);
+ 	if (rc || !(present & USBIN_PLUGIN_RT_STS_BIT))
+ 		return rc;
++	if (chip->higher_input_ua) {
++		for (i = 0; i < ARRAY_SIZE(props); i++) {
++			if (chip->higher_source_valid &&
++			    chip->higher_source_values[i] != values[i].intval)
++				chip->higher_source_changed = true;
++			chip->higher_source_values[i] = values[i].intval;
++		}
++		chip->higher_source_valid = true;
++	}
+ 	*limit = smb_source_round_limit(budget);
+ 	return 0;
+ }
+@@ -2080,6 +2102,103 @@
+ 	return 0;
+ }
+ 
++/* Fresh conversions only; invalid skin data deny this rate, not lower charging. */
++static void smb_higher_rate_select(struct smb_chip *chip, unsigned int source_limit,
++				  bool active, int cell_temp, unsigned int *fcc,
++				  unsigned int *input)
++{
++	unsigned long started = jiffies;
++	int skin, rc, lower, upper;
++
++	lower = chip->active_fcc_temperature_ready ? 160 : 180;
++	upper = chip->active_fcc_temperature_ready ? 450 : 430;
++	chip->active_fcc_temperature_ready = cell_temp >= lower && cell_temp < upper;
++	*fcc = active && source_limit >= 900000 && chip->safety_afp_enabled &&
++		chip->active_fcc_temperature_ready ? chip->active_fcc_ua : chip->legacy_fcc_ua;
++	*input = min(source_limit, chip->input_max_ua);
++	if (!active || chip->sleep_prepared || source_limit < chip->higher_input_ua ||
++	    chip->input_requested_ua < chip->higher_input_ua || !chip->charging_skin_chan) {
++		chip->higher_temperature_ready = false;
++		return;
++	}
++	lower = chip->higher_temperature_ready ? 160 : 180;
++	upper = chip->higher_temperature_ready ? 450 : 430;
++	rc = iio_read_channel_processed(chip->charging_skin_chan, &skin);
++	chip->higher_temperature_ready = !rc && skin >= 0 &&
++		skin < (chip->higher_temperature_ready ? 38000 : 36000) &&
++		cell_temp >= lower && cell_temp < upper &&
++		time_before(jiffies, started + msecs_to_jiffies(SMB_SAFETY_POLL_MS));
++	if (chip->higher_temperature_ready) {
++		*fcc = chip->higher_fcc_ua;
++		*input = chip->higher_input_ua;
++	}
++}
++
++/* One phase snapshot and one transaction own both selectors. Caller holds lock. */
++static int smb_higher_rate_prepare(struct smb_chip *chip, unsigned int source_limit,
++				   int capacity, int cell_temp, int cell_current,
++				   unsigned long audit_started, bool *ready)
++{
++	enum smb_charge_control_action action;
++	unsigned int fcc, input, selector, step = chip->match_data->fcc_step_ua;
++	bool enabled, active;
++	int rc;
++
++	*ready = false;
++	if (chip->higher_source_changed) {
++		rc = smb_hold_pause_input(chip);
++		if (rc)
++			return rc;
++	}
++	rc = smb_get_charging_enabled(chip, &enabled);
++	if (rc)
++		return rc;
++	enabled |= chip->fcc_resume_active && !chip->charge_control_inhibited;
++	action = smb_charge_control_decide(capacity, chip->charge_control_start,
++		chip->charge_control_end, chip->charge_control_inhibited, enabled);
++	active = action == SMB_CHARGE_CONTROL_ENABLE ||
++		(action == SMB_CHARGE_CONTROL_KEEP && enabled);
++	smb_higher_rate_select(chip, source_limit, active, cell_temp, &fcc, &input);
++	if (!step || !fcc || fcc % step || !input)
++		return -EINVAL;
++	selector = fcc / step;
++	chip->charge_control_inhibited = !active;
++	chip->fcc_resume_active = active;
++	if (selector != chip->safety_fcc_sel || input != chip->input_programmed_ua) {
++		rc = smb_hold_cutoff(chip);
++		if (rc)
++			return rc;
++		chip->fcc_config_invalid = true;
++		if (chip->fcc_audit_limit_ua < fcc)
++			chip->fcc_audit_limit_ua = fcc;
++		rc = smb_safety_update_bits(chip, FAST_CHARGE_CURRENT_CFG,
++			FAST_CHARGE_CURRENT_SETTING_MASK, selector);
++		if (rc)
++			return rc;
++		rc = smb5_set_current_limit_locked(chip, input);
++		if (rc)
++			return rc;
++		/* Publish the pair only after every selector and mode readback. */
++		chip->safety_fcc_sel = selector;
++		chip->fcc_config_invalid = false;
++		chip->fcc_transition = true;
++		chip->fcc_ready_after = jiffies + msecs_to_jiffies(SMB_SAFETY_POLL_MS);
++		return 0;
++	}
++	if (chip->fcc_transition) {
++		rc = smb_hold_cutoff(chip);
++		if (rc)
++			return rc;
++		if (time_before(audit_started, chip->fcc_ready_after) ||
++		    (!active && cell_current > 0) || (active && cell_current > (int)fcc))
++			return 0;
++		chip->fcc_audit_limit_ua = fcc;
++		chip->fcc_transition = false;
++	}
++	*ready = true;
++	return 0;
++}
++
+ static int smb_charge_control_apply_locked(struct smb_chip *chip)
+ {
+ 	unsigned int source_limit = 0, current_limit;
+@@ -2132,7 +2251,8 @@
+ 		if (rc)
+ 			goto unsafe;
+ 		stage = "source limit";
+-		rc = smb_source_apply_limit(chip, source_limit);
++		rc = chip->higher_input_ua && source_limit ? 0 :
++			smb_source_apply_limit(chip, source_limit);
+ 		if (rc)
+ 			goto unsafe;
+ 		stage = "watchdog deadline";
+@@ -2143,14 +2263,17 @@
+ 			goto healthy;
+ 	}
+ 	stage = "FCC preparation";
+-	rc = smb_active_fcc_prepare(chip, source_limit, capacity, cell_temp,
+-				    cell_current, audit_started, &fcc_ready);
++	rc = chip->higher_input_ua ?
++		smb_higher_rate_prepare(chip, source_limit, capacity, cell_temp,
++				cell_current, audit_started, &fcc_ready) :
++		smb_active_fcc_prepare(chip, source_limit, capacity, cell_temp,
++				cell_current, audit_started, &fcc_ready);
+ 	if (rc)
+ 		goto unsafe;
+ 	if (!fcc_ready)
+ 		goto healthy;
+ 	stage = "charge threshold";
+-	rc = smb_charge_control_apply_policy(chip, capacity);
++	rc = chip->higher_input_ua ? 0 : smb_charge_control_apply_policy(chip, capacity);
+ 	if (rc)
+ 		goto unsafe;
+ 	if (chip->charge_control_inhibited) {
+@@ -2195,10 +2318,41 @@
+ 		rc = smb_source_get_limit(chip, &current_limit);
+ 		if (rc)
+ 			goto unsafe;
+-		if (current_limit != source_limit) {
++		if (current_limit != source_limit || chip->higher_source_changed) {
+ 			rc = -EAGAIN;
+ 			goto unsafe;
+ 		}
++	}
++	if (chip->higher_input_ua) {
++		unsigned int fcc, input;
++		bool present;
++
++		stage = "final rate admission";
++		rc = smb_safety_check(chip, &present, &cell_temp, &cell_current);
++		if (!rc && !present)
++			rc = -EAGAIN;
++		if (rc)
++			goto unsafe;
++		smb_higher_rate_select(chip, source_limit, active_charging,
++				      cell_temp, &fcc, &input);
++		if (fcc / chip->match_data->fcc_step_ua != chip->safety_fcc_sel ||
++		    input != chip->input_programmed_ua) {
++			/* A changed policy is not a new source or an ended charge cycle. */
++			rc = smb_hold_cutoff(chip);
++			if (rc)
++				goto unsafe;
++			goto healthy;
++		}
++		rc = smb_source_get_limit(chip, &current_limit);
++		if (!rc && (current_limit != source_limit || chip->higher_source_changed))
++			rc = -EAGAIN;
++		if (!rc)
++			rc = smb_safety_watchdog_check(chip);
++		if (!rc)
++			rc = smb_set_charging_enabled(chip, active_charging, NULL);
++		if (rc)
++			goto unsafe;
++		chip->fcc_resume_active = false;
+ 	}
+ 	if (chip->safety_input_held) {
+ 		stage = "USB input release";
+@@ -2624,7 +2778,8 @@
  	case POWER_SUPPLY_PROP_CURRENT_MAX:
  	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
  		if (chip->source_control) {
@@ -49,7 +263,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  				return -EINVAL;
  			{
  				guard(mutex)(&chip->charge_control_lock);
-@@ -2803,7 +2811,8 @@
+@@ -2803,7 +2958,8 @@
  		chip->safety_voltage_max = batt_info->voltage_max_design_uv;
  		chip->safety_current_max = batt_info->constant_charge_current_max_ua;
  		if (chip->active_fcc_ua &&
@@ -59,7 +273,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  			rc = dev_err_probe(chip->dev, -EINVAL,
  					   "active current must match the declared battery ceiling\n");
  			goto out_put_batt_info;
-@@ -3295,7 +3304,7 @@
+@@ -3295,7 +3451,7 @@
  		if (rc)
  			return dev_err_probe(chip->dev, rc, "invalid input current ceiling\n");
  		if (!chip->source_control ||
@@ -68,7 +282,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  		    smb_source_round_limit(chip->input_max_ua) != chip->input_max_ua)
  			return dev_err_probe(chip->dev, -EINVAL,
  					     "input ceiling requires a supplier and a supported discrete limit\n");
-@@ -3335,6 +3344,29 @@
+@@ -3335,6 +3491,29 @@
  			return dev_err_probe(chip->dev, -EINVAL,
  				"active current requires protected 900 mA input and representable 1 A FCC\n");
  		chip->legacy_fcc_ua = 500000;

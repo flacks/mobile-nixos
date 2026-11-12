@@ -95,3 +95,9 @@ failures with both charging paths held off, a complete powered audit after
 reconnection, each upper/reset/shutdown bit, detached battery overvoltage,
 and a contract change immediately before release without a USB provider.
 These do not change current ceilings or qualify faster charging.
+
+## Explicit higher-current candidate
+
+The paired 1.8 A input /2 A FCC opt-in retains the 900 mA boot request. Its rate owner derives one logical phase from one validated capacity sample, programs FCC and ICL behind both verified cutoffs, and drains averaged current for five seconds. Fresh charging-skin and cell temperature checks have separate higher hysteresis; invalid skin denies only the higher rate. Full hard protections, source and watchdog are revalidated before enable/release. Thermal/user-request reductions preserve a charge cycle inside the threshold band; a changed supplier contract ends it.
+
+`qcom-smbx-higher-current-cases.c` exercises the actual owner with sensor, source, current, register and clock injection. Cases cover paired opt-in, conservative startup, stable explicit budgets, independent thermal boundaries, lower requests, 76% derating, 80% holding with stale high current, sleep admission, STATUS=0 containment, every rate/mode programming failure and final-admission source/hard-temperature changes. Host UBSan fixtures establish software behavior only; they do not qualify physical sensors or charging rates.

@@ -151,6 +151,18 @@ power_supply_get_property_from_supplier(void *psy, int prop,
     val->intval = supplier.change_value;
   return 0;
 }
+static int skin_value, skin_error, skin_reads;
+static unsigned long skin_delay;
+static void (*skin_hook)(void);
+static bool watch_rate_changes;
+static int uncut_rate_changes;
+static int __attribute__((unused)) iio_read_channel_processed(void *channel, int *value)
+{
+  (void)channel; skin_reads++; io_ops++; jiffies += skin_delay;
+  *value = skin_value;
+  if (skin_hook) skin_hook();
+  return skin_error;
+}
 /* @hold_balance_types@ */
 struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; };
@@ -248,6 +260,8 @@ struct smb_chip {
   bool active_fcc_temperature_ready;
   unsigned int higher_input_ua, higher_fcc_ua;
   bool higher_temperature_ready;
+  bool higher_source_valid, higher_source_changed;
+  int higher_source_values[6];
   void *charging_skin_chan;
   bool fcc_transition, fcc_resume_active, fcc_config_invalid;
   unsigned long fcc_ready_after;
@@ -313,6 +327,11 @@ static int regmap_update_bits(struct fake_io *io, unsigned int addr,
     delay_write_addr = -1;
   }
 
+  if (watch_rate_changes && (addr == 0x61 || addr == 0x370 || addr == 0x366 ||
+      addr == 0x342 || addr == 0x365) &&
+      ((io->regs[addr] & mask) != (val & mask)) &&
+      (!(io->regs[0x340] & 1) || (io->regs[0x42] & 1)))
+    uncut_rate_changes++;
   if (enable_afp && addr == 0x340 && !(val & mask & 1) &&
       !(io->regs[0x651] & 0x80))
     unprotected_releases++;

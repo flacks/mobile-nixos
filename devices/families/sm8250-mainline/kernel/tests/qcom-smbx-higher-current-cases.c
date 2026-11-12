@@ -1,0 +1,185 @@
+/* Actual serialized charger C with injected sensor/register ownership. */
+static void higher_setup(void)
+{
+  active_fcc_setup();
+  chip.higher_input_ua = 1800000; chip.higher_fcc_ua = 2000000;
+  chip.safety_current_max = 2000000;
+  chip.charging_skin_chan = &skin_value;
+  skin_value = 25000; skin_error = skin_reads = 0; skin_delay = 0; skin_hook = NULL;
+  watch_rate_changes = true; uncut_rate_changes = 0;
+}
+static void higher_running(void)
+{
+  higher_setup(); chip.input_requested_ua = 1800000;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip) || stopped() || chip.safety_fcc_sel != 40) abort();
+}
+static void higher_lifecycle_cases(void)
+{
+  higher_running();
+  check("manual lifecycle cutoff clears higher admission",
+        !smb_hold_pause_input(&chip) && !chip.higher_temperature_ready);
+  higher_running(); io.props[POWER_SUPPLY_PROP_CAPACITY] = 76;
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;
+  check("changed contract ends old cycle inside threshold band",
+        !smb_charge_control_apply(&chip) && stopped() && chip.charge_control_inhibited &&
+        !chip.higher_temperature_ready && chip.safety_fcc_sel == 10);
+}
+static void change_source_after_final_skin(void)
+{ if (skin_reads == 2) supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000; }
+static void change_cell_after_first_skin(void)
+{ if (skin_reads == 1) io.props[POWER_SUPPLY_PROP_TEMP] = 500; }
+static void higher_final_cases(void)
+{
+  higher_running(); skin_reads = 0; skin_hook = change_source_after_final_skin;
+  check("source changed during final skin read prevents release",
+        smb_charge_control_apply(&chip) < 0 && stopped());
+  higher_running(); skin_reads = 0; skin_hook = change_cell_after_first_skin;
+  check("cell hard limit changed before final enable prevents release",
+        smb_charge_control_apply(&chip) < 0 && stopped());
+}
+
+static void higher_thermal_cases(void)
+{
+  const int skin[] = {-1, 0, 35999, 36000, 38000, 60001};
+  for (size_t i=0; i<ARRAY_SIZE(skin); i++) {
+    higher_setup(); chip.input_requested_ua = 1800000; skin_value = skin[i];
+    check("fresh skin entry uses exact0..36C bounds",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          chip.safety_fcc_sel == (skin[i]>=0 && skin[i]<36000 ? 40U : 20U));
+  }
+  const int cells[] = {159, 160, 179, 180, 429, 430, 449};
+  for (size_t i=0; i<ARRAY_SIZE(cells); i++) {
+    higher_setup(); chip.input_requested_ua = 1800000;
+    io.props[POWER_SUPPLY_PROP_TEMP] = cells[i];
+    check("fresh cell entry uses18..43C bounds",
+          !smb_charge_control_apply(&chip) &&
+          chip.safety_fcc_sel == (cells[i]>=180 && cells[i]<430 ? 40U : 10U));
+  }
+  const int retained_skin[] = {35999, 36000, 37999, 38000};
+  for (size_t i=0; i<ARRAY_SIZE(retained_skin); i++) {
+    higher_running(); skin_value = retained_skin[i];
+    check("admitted skin uses independent38C retention boundary",
+          !smb_charge_control_apply(&chip) &&
+          chip.safety_fcc_sel == (retained_skin[i]<38000 ? 40U : 20U));
+  }
+  const int retained_cell[] = {159, 160, 179, 430, 449};
+  for (size_t i=0; i<ARRAY_SIZE(retained_cell); i++) {
+    higher_running(); io.props[POWER_SUPPLY_PROP_TEMP] = retained_cell[i];
+    check("admitted cell uses16..45C retention boundary",
+          !smb_charge_control_apply(&chip) &&
+          chip.safety_fcc_sel == (retained_cell[i]>=160 ? 40U : 10U));
+  }
+  for (int fault=0; fault<3; fault++) {
+    higher_setup(); chip.input_requested_ua=1800000;
+    if (fault==0) skin_error=-EIO;
+    if (fault==1) chip.charging_skin_chan=NULL;
+    if (fault==2) skin_delay=SMB_SAFETY_POLL_MS;
+    check("missing failed or stale skin selects independently qualified lower rate",
+          !smb_charge_control_apply(&chip) && chip.safety_fcc_sel==20 &&
+          chip.input_programmed_ua==900000 && !chip.higher_temperature_ready && stopped());
+  }
+}
+static void higher_transition_cases(void)
+{
+  higher_running(); io.props[POWER_SUPPLY_PROP_CAPACITY]=76; skin_value=38000;
+  check("thermal derating preserves active cycle at76percent",
+        !smb_charge_control_apply(&chip) && stopped() && chip.fcc_resume_active &&
+        !chip.charge_control_inhibited && chip.safety_fcc_sel==20 && chip.input_programmed_ua==900000);
+  jiffies+=SMB_SAFETY_POLL_MS; io.props[POWER_SUPPLY_PROP_CURRENT_NOW]=750000;
+  check("lower rate resumes at76percent after fresh drain",
+        !smb_charge_control_apply(&chip) && !stopped() && !chip.charge_control_inhibited);
+  skin_value=37000;
+  check("cooled skin must pass entry threshold again",
+        !smb_charge_control_apply(&chip) && chip.safety_fcc_sel==20);
+  skin_value=35999;
+  check("skin below36C can prepare higher rate again",
+        !smb_charge_control_apply(&chip) && stopped() && chip.safety_fcc_sel==40);
+  higher_running(); io.props[POWER_SUPPLY_PROP_CAPACITY]=76;
+  union power_supply_propval request={.intval=900000};
+  check("lower user request preserves cycle and verifies lower input",
+        !smb_set_property(&psy,POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,&request) &&
+        stopped() && !chip.charge_control_inhibited && chip.fcc_resume_active &&
+        chip.safety_fcc_sel==20 && chip.input_programmed_ua==900000 && !chip.higher_temperature_ready);
+  higher_running(); io.props[POWER_SUPPLY_PROP_CAPACITY]=80;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW]=1500000;
+  check("holding restores legacyFCC and900mA input behind cutoffs",
+        !smb_charge_control_apply(&chip) && stopped() && chip.charge_control_inhibited &&
+        chip.safety_fcc_sel==10 && chip.input_programmed_ua==900000 && !chip.higher_temperature_ready);
+  jiffies+=SMB_SAFETY_POLL_MS;
+  check("old2A average cannot become held debt or permission",
+        !smb_charge_control_apply(&chip) && stopped() && !chip.hold_balance.initialized &&
+        !chip.hold_balance.charge_uams && !chip.hold_balance.fault && chip.fcc_transition);
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW]=0;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies+=SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip)) abort();
+  check("settled hold preserves independent500mA accounting ceiling",
+        smb_hold_current_limit(&chip)==500000 && !uncut_rate_changes &&
+        chip.hold_balance.charge_uams==0);
+  higher_running(); chip.sleep_prepared=true;
+  check("sleep preparation removes higher admission before sleep",
+        !smb_charge_control_apply_locked(&chip) && stopped() && !chip.higher_temperature_ready &&
+        chip.safety_fcc_sel==20 && chip.input_programmed_ua==900000);
+  higher_running(); union power_supply_propval stop={.intval=0};
+  check("numericSTATUS0 verifies containment and clears higher admission",
+        !smb_set_property(&psy,POWER_SUPPLY_PROP_STATUS,&stop) && stopped() &&
+        chip.safety_user_suspend && !chip.higher_temperature_ready);
+}
+static void higher_failure_cases(void)
+{
+  const int regs[]={FAST_CHARGE_CURRENT_CFG,USBIN_CURRENT_LIMIT_CFG,
+    USBIN_ICL_OPTIONS,CMD_ICL_OVERRIDE,USBIN_LOAD_CFG};
+  for (int fault=0; fault<3; fault++) for (size_t i=0;i<ARRAY_SIZE(regs);i++) {
+    higher_setup(); chip.input_requested_ua=1800000;
+    /* Opposite mode bits ensure even an ignored mode write is observable. */
+    io.regs[USBIN_ICL_OPTIONS]=0; io.regs[CMD_ICL_OVERRIDE]=1; io.regs[USBIN_LOAD_CFG]=0;
+    if(fault==0) io.write_error=regs[i];
+    if(fault==1) io.read_error_after_write=regs[i];
+    if(fault==2) io.ignored_write=regs[i];
+    check("uncertainFCC orICL/mode leaves both cutoffs and invalid pair",
+          smb_charge_control_apply(&chip)<0 && stopped() && chip.fcc_config_invalid &&
+          chip.safety_fcc_sel==10 && !uncut_rate_changes);
+  }
+  const int cutoffs[]={USBIN_CMD_IL,CHARGING_ENABLE_CMD};
+  for(int fault=0;fault<3;fault++) for(size_t i=0;i<ARRAY_SIZE(cutoffs);i++) {
+    higher_setup(); chip.input_requested_ua=1800000;
+    if(fault==0) io.write_error=cutoffs[i];
+    if(fault==1) io.read_error=cutoffs[i];
+    if(fault==2) { io.ignored_write=cutoffs[i];
+      if(cutoffs[i]==USBIN_CMD_IL) io.regs[USBIN_CMD_IL]=0;
+      else io.regs[CHARGING_ENABLE_CMD]=1;
+    }
+    check("failed cutoff cannot program higher selectors",
+          smb_charge_control_apply(&chip)<0 && chip.safety_fcc_sel==10 &&
+          chip.input_programmed_ua==900000 && !uncut_rate_changes);
+  }
+  higher_running(); skin_delay=SMB_SAFETY_WATCHDOG_DEADLINE_MS+1;
+  check("slow sensor cannot extend watchdog into another admission",
+        !smb_charge_control_apply(&chip) && stopped() && chip.safety_fault_latch &&
+        !chip.higher_temperature_ready);
+}
+static void higher_rate_cases(void)
+{
+  int before = checks;
+  higher_setup();
+  check("higher image boots at qualified900mA without skin polling",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.input_programmed_ua == 900000 && chip.safety_fcc_sel == 20 && !skin_reads);
+  higher_setup(); chip.input_requested_ua = 1800000;
+  check("higher request prepares2A and1.8A behind both cutoffs",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.safety_fcc_sel == 40 && chip.input_programmed_ua == 1800000 && skin_reads);
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("settled higher rate opens only after fresh audit",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        !chip.charge_control_inhibited && chip.safety_afp_armed &&
+        chip.safety_fcc_sel == 40 && chip.input_programmed_ua == 1800000);
+  higher_lifecycle_cases();
+  higher_final_cases();
+  higher_thermal_cases();
+  higher_transition_cases();
+  higher_failure_cases();
+  printf("Higher current: %d checks, %d failures\n", checks-before, failures);
+}
