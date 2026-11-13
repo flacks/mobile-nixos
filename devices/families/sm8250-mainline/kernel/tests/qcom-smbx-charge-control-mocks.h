@@ -264,7 +264,7 @@ struct smb_chip {
   unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
   bool active_fcc_temperature_ready;
   unsigned int higher_input_ua, higher_fcc_ua;
-  bool higher_temperature_ready;
+  bool higher_temperature_ready, higher_icl_invalid;
   unsigned long higher_awake_after;
   u64 higher_ready_after_ms;
   bool higher_source_valid, higher_source_changed;

@@ -5,6 +5,10 @@ static void higher_setup(void)
   chip.higher_input_ua = 1800000; chip.higher_fcc_ua = 2000000;
   chip.safety_current_max = 2000000;
   chip.charging_skin_chan = &skin_value;
+  /* The fixture declares900mA already programmed; model its verified mode. */
+  io.regs[USBIN_ICL_OPTIONS]=USBIN_MODE_CHG_BIT;
+  io.regs[CMD_ICL_OVERRIDE]=0;
+  io.regs[USBIN_LOAD_CFG]=ICL_OVERRIDE_AFTER_APSD_BIT;
   skin_value = 25000; skin_error = skin_reads = 0; skin_delay = 0; skin_hook = NULL;
   watch_rate_changes = true; uncut_rate_changes = 0;
 }
@@ -219,6 +223,28 @@ static void higher_review_regressions(void)
     }
   }
 }
+
+static void higher_final_mode_cases(void)
+{
+  const int regs[]={USBIN_CURRENT_LIMIT_CFG,USBIN_ICL_OPTIONS,CMD_ICL_OVERRIDE,USBIN_LOAD_CFG};
+  const int changes[]={1,USBIN_MODE_CHG_BIT,ICL_OVERRIDE_BIT,ICL_OVERRIDE_AFTER_APSD_BIT};
+  for(int fault=0;fault<2;fault++)for(size_t i=0;i<ARRAY_SIZE(regs);i++) {
+    higher_setup();chip.input_requested_ua=1800000;
+    if(smb_charge_control_apply(&chip))abort();
+    jiffies+=SMB_SAFETY_POLL_MS;
+    if(fault==0)io.regs[regs[i]]^=changes[i];
+    if(fault==1)io.read_error=regs[i];
+    check("final input mode drift or read failure cannot use cached admission",
+          smb_charge_control_apply(&chip)<0 && stopped() && !chip.higher_temperature_ready);
+    io.read_error=-1;
+    check("uncertain input mode must reprogram both selectors behind cutoffs",
+          !smb_charge_control_apply(&chip) && stopped() && !chip.higher_icl_invalid &&
+          chip.fcc_transition);
+    jiffies+=SMB_SAFETY_POLL_MS;
+    check("repaired input mode can admit only after fresh drain",
+          !smb_charge_control_apply(&chip) && !stopped() && chip.higher_temperature_ready);
+  }
+}
 static void higher_rate_cases(void)
 {
   int before = checks;
@@ -241,5 +267,6 @@ static void higher_rate_cases(void)
   higher_transition_cases();
   higher_failure_cases();
   higher_review_regressions();
+  higher_final_mode_cases();
   printf("Higher current: %d checks, %d failures\n", checks-before, failures);
 }
