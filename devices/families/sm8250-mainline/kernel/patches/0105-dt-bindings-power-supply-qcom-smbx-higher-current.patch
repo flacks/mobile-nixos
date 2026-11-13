@@ -8,12 +8,11 @@ Signed-off-by: Jean Lucas <jean@4ray.co>
 diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
 --- a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
 +++ b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
-@@ -34,14 +34,20 @@
+@@ -34,14 +34,18 @@
        - const: usbin-icl-change
  
    io-channels:
 +    minItems: 2
-+    maxItems: 3
      items:
        - description: USB input current or current-sense voltage measurement
        - description: USB input voltage measurement
@@ -21,7 +20,6 @@ diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger
  
    io-channel-names:
 +    minItems: 2
-+    maxItems: 3
      items:
        - const: usbin_i
        - const: usbin_v
@@ -29,12 +27,11 @@ diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger
  
    monitored-battery: true
  
-@@ -70,12 +76,30 @@
+@@ -70,12 +74,27 @@
        and userspace request. Battery charging current is a separate limit.
        Only fixed 5 V PD with complete DCP detection can exceed 500 mA.
  
 +  qcom,higher-input-current-microamp:
-+    $ref: /schemas/types.yaml#/definitions/uint32
 +    const: 1800000
 +    description: |
 +      Opt into checked higher input from explicit fixed 5 V Type-C or PD
@@ -43,7 +40,6 @@ diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger
 +      independently enabled watchdog AFP and held-current accounting.
 +
 +  qcom,higher-charge-current-microamp:
-+    $ref: /schemas/types.yaml#/definitions/uint32
 +    const: 2000000
 +    description: |
 +      Higher active battery-current allowance matching the monitored
@@ -52,7 +48,7 @@ diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger
 +      independently qualified active fallback remains 1 A /900 mA input.
 +
    qcom,active-charge-current-microamp:
-     $ref: /schemas/types.yaml#/definitions/uint32
+-    $ref: /schemas/types.yaml#/definitions/uint32
      const: 1000000
      description: |
 -      Opt into guarded SMB5 active charging at up to 1 A, matching the
@@ -62,7 +58,7 @@ diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger
        lower source budgets and threshold holds retain 500 mA FCC. Enhanced
        current requires protected fixed 5 V input, watchdog AFP and a normal
        battery temperature audit; it never increases the 900 mA input ceiling.
-@@ -146,9 +170,33 @@
+@@ -146,9 +165,33 @@
          input-current-limit-microamp:
            const: 900000
  

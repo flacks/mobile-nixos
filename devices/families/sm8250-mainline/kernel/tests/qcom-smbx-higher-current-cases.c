@@ -160,6 +160,65 @@ static void higher_failure_cases(void)
         !smb_charge_control_apply(&chip) && stopped() && chip.safety_fault_latch &&
         !chip.higher_temperature_ready);
 }
+
+static void higher_review_regressions(void)
+{
+  probe_setup(); probe_properties.active=true;
+  probe_properties.higher_input_present=probe_properties.higher_fcc_present=true;
+  probe_properties.safety=false;
+  check("incomplete opt-in without safety flag cuts inherited charging",
+        actual_probe_config(&probe_chip,&probe_match)<0 && probe_cut_off());
+  higher_setup();chip.input_requested_ua=1800000;skin_value=35000;
+  if(smb_charge_control_apply(&chip))abort();
+  jiffies+=SMB_SAFETY_POLL_MS;skin_value=37000;
+  check("first physical higher admission still requires skin below36C",
+        !smb_charge_control_apply(&chip) && stopped() && chip.safety_fcc_sel==20 &&
+        chip.input_programmed_ua==900000 && !chip.higher_temperature_ready);
+  test_clock_offset=0;higher_running();sleep_enable();
+  io.props[POWER_SUPPLY_PROP_CAPACITY]=76;
+  for(int cycle=0;cycle<3;cycle++) {
+    if(smb_sleep_prepare(&sleep_device))abort();
+    fire_sleep_alarm(chip.sleep_alarm.deadline-ktime_to_ms(ktime_get_boottime()));
+    smb_sleep_complete(&sleep_device);
+    check("repeated monitor wake actually restores qualified lower charging",
+          chip.safety_fcc_sel==20 && chip.input_programmed_ua==900000 &&
+          !stopped() && !chip.charge_control_inhibited && !chip.fcc_transition &&
+          !chip.higher_temperature_ready && !chip.safety_fault_latch);
+    jiffies+=100;
+  }
+  jiffies+=SMB_SAFETY_POLL_MS;
+  check("real awake interval may prepare higher rate with fresh evidence",
+        !smb_charge_control_apply(&chip) && stopped() && chip.safety_fcc_sel==40);
+  jiffies+=SMB_SAFETY_POLL_MS;
+  check("awake settled higher rate is admitted again",
+        !smb_charge_control_apply(&chip) && !stopped() && chip.higher_temperature_ready);
+  test_clock_offset=0;
+  higher_setup();chip.input_requested_ua=1800000;
+  io.props[POWER_SUPPLY_PROP_TEMP]=180;
+  if(smb_charge_control_apply(&chip))abort();
+  jiffies+=SMB_SAFETY_POLL_MS;io.props[POWER_SUPPLY_PROP_TEMP]=160;
+  check("first physical higher admission still needs cell entry envelope",
+        !smb_charge_control_apply(&chip) && stopped() && chip.safety_fcc_sel!=40 &&
+        !chip.higher_temperature_ready);
+  for(int pair=0;pair<3;pair++) {
+    probe_setup();probe_properties.safety=false;
+    probe_properties.higher_input_present=pair!=1;
+    probe_properties.higher_fcc_present=pair!=0;
+    check("single or paired higher property without prerequisites cuts off",
+          actual_probe_config(&probe_chip,&probe_match)<0 && probe_cut_off());
+    for(int fault=0;fault<3;fault++) {
+      probe_setup();probe_properties.safety=false;
+      probe_properties.higher_input_present=pair!=1;
+      probe_properties.higher_fcc_present=pair!=0;
+      if(fault==0)probe_io.write_error=USBIN_CMD_IL;
+      if(fault==1)probe_io.read_error=CHARGING_ENABLE_CMD;
+      if(fault==2)probe_io.ignored_write=CHARGING_ENABLE_CMD;
+      check("incomplete opt-in cutoff error cannot pass validation",
+            actual_probe_config(&probe_chip,&probe_match)==-EIO &&
+            probe_io.input_writes && probe_io.charge_writes);
+    }
+  }
+}
 static void higher_rate_cases(void)
 {
   int before = checks;
@@ -181,5 +240,6 @@ static void higher_rate_cases(void)
   higher_thermal_cases();
   higher_transition_cases();
   higher_failure_cases();
+  higher_review_regressions();
   printf("Higher current: %d checks, %d failures\n", checks-before, failures);
 }

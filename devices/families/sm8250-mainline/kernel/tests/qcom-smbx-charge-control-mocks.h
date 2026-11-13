@@ -265,6 +265,8 @@ struct smb_chip {
   bool active_fcc_temperature_ready;
   unsigned int higher_input_ua, higher_fcc_ua;
   bool higher_temperature_ready;
+  unsigned long higher_awake_after;
+  u64 higher_ready_after_ms;
   bool higher_source_valid, higher_source_changed;
   int higher_source_values[6];
   void *charging_skin_chan;

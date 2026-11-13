@@ -1,27 +1,37 @@
 From: Jean Lucas <jean@4ray.co>
 Subject: [PATCH] power: supply: qcom_smbx: guard explicit higher-current charging
 
-Keep the qualified lower-rate policy distinct from the new opt-in.
-Higher input requires an explicit fixed-5 V source and paired limits.
+Keep source capability separate from the selected charging rate so thermal
+fallback does not end an active threshold cycle. Program FCC and input
+selectors behind verified cutoffs, drain old current averages, and recheck
+source, cell, skin and watchdog immediately before enable/release.
+
+Require paired opt-in and the stock charging-skin channel while retaining
+the 900 mA boot request. Commit higher thermal hysteresis only after
+physical
+admission. Short monitoring wakes finish the qualified lower-rate drain
+using elapsed boottime rather than repeatedly requesting a higher rate.
 
 Signed-off-by: Jean Lucas <jean@4ray.co>
 ---
 diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 --- a/drivers/power/supply/qcom_smbx.c
 +++ b/drivers/power/supply/qcom_smbx.c
-@@ -526,6 +526,11 @@
+@@ -526,6 +526,13 @@
  	unsigned long usb_hold_after;
  	unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
  	bool active_fcc_temperature_ready;
 +	unsigned int higher_input_ua, higher_fcc_ua;
 +	bool higher_temperature_ready;
++	unsigned long higher_awake_after;
++	u64 higher_ready_after_ms;
 +	bool higher_source_valid, higher_source_changed;
 +	int higher_source_values[6];
 +	struct iio_channel *charging_skin_chan;
  	bool fcc_transition, fcc_resume_active, fcc_config_invalid;
  	unsigned long fcc_ready_after;
  	unsigned int input_max_ua;
-@@ -1209,6 +1214,8 @@
+@@ -1209,6 +1216,8 @@
  {
  	chip->fcc_resume_active = false;
  	chip->active_fcc_temperature_ready = false;
@@ -30,7 +40,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	chip->charge_control_inhibited = true;
  	return smb_safety_cutoff(chip);
  }
-@@ -1289,6 +1296,8 @@
+@@ -1289,6 +1298,8 @@
  {
  	chip->fcc_resume_active = false;
  	chip->active_fcc_temperature_ready = false;
@@ -39,7 +49,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	chip->charge_control_inhibited = true;
  	return smb_hold_cutoff(chip);
  }
-@@ -1369,6 +1378,8 @@
+@@ -1369,6 +1380,8 @@
  /* Stay within the discrete modes exercised by the current 5 V policy. */
  static unsigned int smb_source_round_limit(unsigned int limit)
  {
@@ -48,7 +58,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	if (limit >= 900000)
  		return 900000;
  	if (limit >= 500000)
-@@ -1549,7 +1560,9 @@
+@@ -1549,7 +1562,9 @@
  	} else if (!available) {
  		return -ERANGE;
  	}
@@ -59,7 +69,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	budget = min(budget, available);
  	/* PD and explicit Type-C current supply their own 5 V budget.
  	 * BC1.2 is used only when TCPM has no default-current limit.
-@@ -1575,6 +1588,15 @@
+@@ -1575,6 +1590,15 @@
  	rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &present);
  	if (rc || !(present & USBIN_PLUGIN_RT_STS_BIT))
  		return rc;
@@ -75,7 +85,17 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	*limit = smb_source_round_limit(budget);
  	return 0;
  }
-@@ -2080,6 +2102,103 @@
+@@ -1991,6 +2015,9 @@
+ 	chip->safety_fcc_sel = selector;
+ 	chip->fcc_transition = true;
+ 	chip->fcc_ready_after = jiffies + msecs_to_jiffies(SMB_SAFETY_POLL_MS);
++	if (chip->higher_input_ua)
++		chip->higher_ready_after_ms = ktime_to_ms(ktime_get_boottime()) +
++			SMB_SAFETY_POLL_MS;
+ 	chip->fcc_config_invalid = false;
+ 	return 0;
+ }
+@@ -2080,10 +2107,113 @@
  	return 0;
  }
  
@@ -93,7 +113,9 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +	*fcc = active && source_limit >= 900000 && chip->safety_afp_enabled &&
 +		chip->active_fcc_temperature_ready ? chip->active_fcc_ua : chip->legacy_fcc_ua;
 +	*input = min(source_limit, chip->input_max_ua);
-+	if (!active || chip->sleep_prepared || source_limit < chip->higher_input_ua ||
++	if (!active || chip->sleep_prepared ||
++	    time_before(jiffies, chip->higher_awake_after) ||
++	    source_limit < chip->higher_input_ua ||
 +	    chip->input_requested_ua < chip->higher_input_ua || !chip->charging_skin_chan) {
 +		chip->higher_temperature_ready = false;
 +		return;
@@ -101,20 +123,22 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +	lower = chip->higher_temperature_ready ? 160 : 180;
 +	upper = chip->higher_temperature_ready ? 450 : 430;
 +	rc = iio_read_channel_processed(chip->charging_skin_chan, &skin);
-+	chip->higher_temperature_ready = !rc && skin >= 0 &&
-+		skin < (chip->higher_temperature_ready ? 38000 : 36000) &&
-+		cell_temp >= lower && cell_temp < upper &&
-+		time_before(jiffies, started + msecs_to_jiffies(SMB_SAFETY_POLL_MS));
-+	if (chip->higher_temperature_ready) {
-+		*fcc = chip->higher_fcc_ua;
-+		*input = chip->higher_input_ua;
++	if (rc || skin < 0 ||
++	    skin >= (chip->higher_temperature_ready ? 38000 : 36000) ||
++	    cell_temp < lower || cell_temp >= upper ||
++	    !time_before(jiffies, started + msecs_to_jiffies(SMB_SAFETY_POLL_MS))) {
++		chip->higher_temperature_ready = false;
++		return;
 +	}
++	/* Hysteresis becomes owned only after physical admission succeeds. */
++	*fcc = chip->higher_fcc_ua;
++	*input = chip->higher_input_ua;
 +}
 +
 +/* One phase snapshot and one transaction own both selectors. Caller holds lock. */
 +static int smb_higher_rate_prepare(struct smb_chip *chip, unsigned int source_limit,
 +				   int capacity, int cell_temp, int cell_current,
-+				   unsigned long audit_started, bool *ready)
++				   u64 audit_started_ms, bool *ready)
 +{
 +	enum smb_charge_control_action action;
 +	unsigned int fcc, input, selector, step = chip->match_data->fcc_step_ua;
@@ -159,14 +183,15 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +		chip->safety_fcc_sel = selector;
 +		chip->fcc_config_invalid = false;
 +		chip->fcc_transition = true;
-+		chip->fcc_ready_after = jiffies + msecs_to_jiffies(SMB_SAFETY_POLL_MS);
++		chip->higher_ready_after_ms = ktime_to_ms(ktime_get_boottime()) +
++			SMB_SAFETY_POLL_MS;
 +		return 0;
 +	}
 +	if (chip->fcc_transition) {
 +		rc = smb_hold_cutoff(chip);
 +		if (rc)
 +			return rc;
-+		if (time_before(audit_started, chip->fcc_ready_after) ||
++		if (audit_started_ms < chip->higher_ready_after_ms ||
 +		    (!active && cell_current > 0) || (active && cell_current > (int)fcc))
 +			return 0;
 +		chip->fcc_audit_limit_ua = fcc;
@@ -179,7 +204,12 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  static int smb_charge_control_apply_locked(struct smb_chip *chip)
  {
  	unsigned int source_limit = 0, current_limit;
-@@ -2132,7 +2251,8 @@
+ 	unsigned long audit_started = jiffies;
++	u64 audit_started_ms = ktime_to_ms(ktime_get_boottime());
+ 	const char *stage = "battery audit";
+ 	bool allow_hold, fcc_ready, active_charging = false, input_present = false;
+ 	int rc, stop_rc, cell_temp, cell_current, capacity;
+@@ -2132,7 +2262,8 @@
  		if (rc)
  			goto unsafe;
  		stage = "source limit";
@@ -189,7 +219,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  		if (rc)
  			goto unsafe;
  		stage = "watchdog deadline";
-@@ -2143,14 +2263,17 @@
+@@ -2143,14 +2274,17 @@
  			goto healthy;
  	}
  	stage = "FCC preparation";
@@ -197,7 +227,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 -				    cell_current, audit_started, &fcc_ready);
 +	rc = chip->higher_input_ua ?
 +		smb_higher_rate_prepare(chip, source_limit, capacity, cell_temp,
-+				cell_current, audit_started, &fcc_ready) :
++				cell_current, audit_started_ms, &fcc_ready) :
 +		smb_active_fcc_prepare(chip, source_limit, capacity, cell_temp,
 +				cell_current, audit_started, &fcc_ready);
  	if (rc)
@@ -210,7 +240,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	if (rc)
  		goto unsafe;
  	if (chip->charge_control_inhibited) {
-@@ -2195,10 +2318,41 @@
+@@ -2195,10 +2329,41 @@
  		rc = smb_source_get_limit(chip, &current_limit);
  		if (rc)
  			goto unsafe;
@@ -253,7 +283,18 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	}
  	if (chip->safety_input_held) {
  		stage = "USB input release";
-@@ -2624,7 +2778,8 @@
+@@ -2212,6 +2377,10 @@
+ 	rc = smb_safety_watchdog_check(chip);
+ 	if (rc)
+ 		goto unsafe;
++	if (chip->higher_input_ua && active_charging &&
++	    chip->input_programmed_ua == chip->higher_input_ua &&
++	    chip->safety_fcc_sel * chip->match_data->fcc_step_ua == chip->higher_fcc_ua)
++		chip->higher_temperature_ready = true;
+ 	if (hold_balance && active_charging)
+ 		chip->hold_balance = (struct smb_hold_balance) { };
+ healthy:
+@@ -2624,7 +2793,8 @@
  	case POWER_SUPPLY_PROP_CURRENT_MAX:
  	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
  		if (chip->source_control) {
@@ -263,7 +304,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  				return -EINVAL;
  			{
  				guard(mutex)(&chip->charge_control_lock);
-@@ -2803,7 +2958,8 @@
+@@ -2803,7 +2973,8 @@
  		chip->safety_voltage_max = batt_info->voltage_max_design_uv;
  		chip->safety_current_max = batt_info->constant_charge_current_max_ua;
  		if (chip->active_fcc_ua &&
@@ -273,7 +314,20 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  			rc = dev_err_probe(chip->dev, -EINVAL,
  					   "active current must match the declared battery ceiling\n");
  			goto out_put_batt_info;
-@@ -3295,7 +3451,7 @@
+@@ -3268,7 +3439,11 @@
+ 	 * charging before a property error can abort probe. The later setup
+ 	 * cutoff still establishes the watchdog and first-audit delay.
+ 	 */
+-	if (chip->safety_enabled && chip->gen == SMB5) {
++	if (chip->gen == SMB5 &&
++	    (chip->safety_enabled ||
++	     device_property_present(chip->dev, "qcom,active-charge-current-microamp") ||
++	     device_property_present(chip->dev, "qcom,higher-input-current-microamp") ||
++	     device_property_present(chip->dev, "qcom,higher-charge-current-microamp"))) {
+ 		rc = smb_safety_stop(chip);
+ 		if (rc)
+ 			return dev_err_probe(chip->dev, rc,
+@@ -3295,7 +3470,7 @@
  		if (rc)
  			return dev_err_probe(chip->dev, rc, "invalid input current ceiling\n");
  		if (!chip->source_control ||
@@ -282,7 +336,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  		    smb_source_round_limit(chip->input_max_ua) != chip->input_max_ua)
  			return dev_err_probe(chip->dev, -EINVAL,
  					     "input ceiling requires a supplier and a supported discrete limit\n");
-@@ -3335,6 +3491,33 @@
+@@ -3335,6 +3510,33 @@
  			return dev_err_probe(chip->dev, -EINVAL,
  				"active current requires protected 900 mA input and representable 1 A FCC\n");
  		chip->legacy_fcc_ua = 500000;
@@ -316,3 +370,15 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	}
  
  	if (chip->safety_enabled) {
+@@ -3640,6 +3842,11 @@
+ 			__pm_relax(chip->sleep_ws);
+ 			return;
+ 		}
++		/* Short monitoring wakes must finish the lower-rate drain, not start
++		 * another higher-rate transition before the next prepare callback.
++		 */
++		if (chip->higher_input_ua)
++			chip->higher_awake_after = jiffies + msecs_to_jiffies(SMB_SAFETY_POLL_MS);
+ 		chip->sleep_prepared = false;
+ 		chip->sleep_input_off = false;
+ 		chip->sleep_usb_independent = false;
