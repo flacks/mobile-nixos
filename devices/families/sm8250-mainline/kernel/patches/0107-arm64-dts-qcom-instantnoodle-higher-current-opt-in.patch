@@ -1,0 +1,43 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: opt into guarded higher current
+
+Select the paired declarations qualified on the development phone only when
+the configuration explicitly enables this hardware capability. Preserve the
+900 mA initial request, the 500 mA holding allowance and 1 A active fallback.
+The stage-2 request and existing source/thermal guards control higher admission.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -312,7 +312,7 @@
+ 		voltage-min-design-microvolt = <3400000>;
+ 		voltage-max-design-microvolt = <4435000>;
+ 		constant-charge-voltage-max-microvolt = <4400000>;
+-		constant-charge-current-max-microamp = <500000>;
++		constant-charge-current-max-microamp = <2000000>;
+ 		/* Conservative subset of the stock normal-temperature charging range. */
+ 		alert-celsius = <5 45>;
+ 	};
+@@ -1446,14 +1446,18 @@
+ 					  "usbin-icl-change";
+ 
+ 			io-channels = <&pm8150b_adc ADC5_USB_IN_I>,
+-				      <&pm8150b_adc ADC5_USB_IN_V_16>;
+-			io-channel-names = "usbin_i", "usbin_v";
++				      <&pm8150b_adc ADC5_USB_IN_V_16>,
++				      <&pm8150b_adc ADC5_AMUX_THM1_100K_PU>;
++			io-channel-names = "usbin_i", "usbin_v", "charging_skin";
+ 
+ 			monitored-battery = <&battery>;
+ 			qcom,fuel-gauge = <&smart_battery>;
+ 			qcom,software-charge-safety;
+ 			power-supplies = <&pm8150b_typec>;
+ 			input-current-limit-microamp = <900000>;
++			qcom,active-charge-current-microamp = <1000000>;
++			qcom,higher-input-current-microamp = <1800000>;
++			qcom,higher-charge-current-microamp = <2000000>;
+ 			qcom,usb-powered-charge-hold;
+ 			qcom,charge-control-start-threshold = <75>;
+ 			qcom,charge-control-end-threshold = <80>;

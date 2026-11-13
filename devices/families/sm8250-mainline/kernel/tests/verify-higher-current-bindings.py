@@ -10,6 +10,7 @@ import jsonschema
 p=argparse.ArgumentParser()
 p.add_argument("--binding",type=Path,required=True)
 p.add_argument("--dts",type=Path,required=True)
+p.add_argument("--higher-opt-in",action="store_true",help="Check an explicitly selected paired higher-current DTS")
 a=p.parse_args()
 b=yaml.safe_load(a.binding.read_text())
 props=b["properties"]
@@ -52,5 +53,15 @@ invalid += [high|{"qcom,higher-input-current-microamp":1500000},
 for x in invalid: assert list(v.iter_errors(x)), x
 text=a.dts.read_text()
 assert re.search(r'&pm8150b_adc\s*\{\s*channel@4d\s*\{[^}]*reg = <ADC5_AMUX_THM1_100K_PU>;[^}]*qcom,pre-scaling = <1 1>;[^}]*qcom,ratiometric;[^}]*qcom,hw-settle-time = <200>;[^}]*label = "charging_skin_therm";',text,re.S)
-assert "qcom,higher-input-current-microamp" not in text, "normal DTS must not opt into higher charging"
-print("PASS: 10 focused schema cases and passive PM8150B THM1 mapping; no normal higher opt-in")
+if a.higher_opt_in:
+    for name,value in (("input-current-limit-microamp",900000),
+                       ("qcom,active-charge-current-microamp",1000000),
+                       ("qcom,higher-input-current-microamp",1800000),
+                       ("qcom,higher-charge-current-microamp",2000000),
+                       ("constant-charge-current-max-microamp",2000000)):
+        assert re.search(re.escape(name)+r"\s*=\s*<"+str(value)+r">;",text),name
+    assert '"usbin_i", "usbin_v", "charging_skin"' in text
+    print("PASS: 10 focused schema cases, passive sensor and selected paired higher-current DTS")
+else:
+    assert "qcom,higher-input-current-microamp" not in text, "ordinary DTS must not opt into higher charging"
+    print("PASS: 10 focused schema cases and passive PM8150B THM1 mapping; ordinary higher opt-in remains absent")

@@ -7,6 +7,7 @@
 
 let
   useCcache = pkgs ? kernelCcacheStdenv;
+  higherCurrentCharging = config.mobile.hardware.charging.oneplus8HigherCurrent or false;
   kernelBuilder =
     if useCcache then
       pkgs.mobile-nixos.kernel-builder.override {
@@ -18,6 +19,7 @@ let
     (pkgs.callPackage ./kernel {
       dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
       usbCurrentBudget = config.mobile.hardware.usb.gadgetCurrentBudget;
+      inherit higherCurrentCharging;
       mhiResumeTracing = config.mobile.development.mhiResumeTracing;
       voiceAudio = config.mobile.development.voiceAudio;
       voiceHostPCM = config.mobile.development.voiceHostPCM;
@@ -30,6 +32,8 @@ let
           features = (old.passthru.features or { }) // {
             qcomSmbxChargeBalance = true;
             qcomSmbxSleepMonitor = true;
+            qcomSmbxHigherCurrent = true;
+            qcomSmbxHigherCurrentDtb = higherCurrentCharging;
           };
         };
       });

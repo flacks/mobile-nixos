@@ -2,6 +2,7 @@
   buildPackages,
   dockedDataHost ? false,
   usbCurrentBudget ? false,
+  higherCurrentCharging ? false,
   fetchFromGitHub,
   kernelBuilder,
   lib,
@@ -126,6 +127,9 @@ kernelBuilder (
       ./patches/0104-power-supply-qcom-smbx-higher-current.patch
       ./patches/0105-dt-bindings-power-supply-qcom-smbx-higher-current.patch
       ./patches/0106-arm64-dts-qcom-instantnoodle-charging-skin.patch
+    ]
+    ++ lib.optional higherCurrentCharging ./patches/0107-arm64-dts-qcom-instantnoodle-higher-current-opt-in.patch
+    ++ [
       ./patches/0067-bus-mhi-preserve-embedded-clients-on-duplicate-mission.patch
     ]
     ++ lib.optional mhiResumeTracing ./patches/0068-bus-mhi-trace-embedded-resume-state.patch

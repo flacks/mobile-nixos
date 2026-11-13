@@ -8,6 +8,7 @@
 {
   imports = [
     ../families/sm8250-mainline
+    ./charging.nix
     ./usb-data-role.nix
   ];
 
