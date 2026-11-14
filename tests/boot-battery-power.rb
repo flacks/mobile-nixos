@@ -73,6 +73,20 @@ put_supply.call("gauge", battery_data)
 put_supply.call("charger", charger_data)
 reader = Hal::BootBattery::Reader.new("gauge", ["charger", "typec"], root, external_config, clock)
 power_check.call(reader.read[:external_power][:eligible], "Actual reader admits complete measured input")
+{"gauge" => "Battery", "charger" => "USB"}.each do |name, type|
+  path = File.join(root, name, "uevent")
+  File.write(path, File.read(path) + "POWER_SUPPLY_TYPE=#{type}\n")
+end
+policy = Hal::BootBattery::Policy.new(power_config)
+[100, 105, 110].each do |time|
+  clock_time = time
+  sample = reader.read
+  power_check.call(sample[:capacity] == 1 && sample[:external_power][:eligible], "Linux duplicate TYPE entries preserve complete external evidence")
+  power_check.call(policy.step(sample, time) == (time == 110 ? :boot : :wait), "Linux duplicate TYPE entries retain ten-second power qualification")
+end
+path = File.join(root, "charger", "uevent")
+File.write(path, File.read(path) + "POWER_SUPPLY_CURRENT_MAX=900000\n")
+power_check.call(!reader.read[:external_power][:eligible], "Conflicting effective input values cannot qualify external power")
 {
   "CURRENT_MAX" => ["1799999", "900000", nil, "1800000bad"],
   "INPUT_CURRENT_LIMIT" => ["1799999", nil],

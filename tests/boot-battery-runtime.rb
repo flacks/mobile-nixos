@@ -13,6 +13,12 @@ write.call("gauge", "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_PRESENT=1\nPOWER_SU
 write.call("charger", "POWER_SUPPLY_TYPE=USB\nPOWER_SUPPLY_ONLINE=0\n")
 write.call("typec", "POWER_SUPPLY_TYPE=USB\nPOWER_SUPPLY_ONLINE=1\n")
 check.call(reader.read == {capacity: 78, voltage: 4104000, online: true}, "Attached Type-C must survive PMIC input off")
+{"gauge" => "Battery", "charger" => "USB", "typec" => "USB"}.each do |name, type|
+  write.call(name, File.read(File.join(root, name, "uevent")) + "POWER_SUPPLY_TYPE=#{type}\n")
+end
+check.call(reader.read == {capacity: 78, voltage: 4104000, online: true}, "Linux identical TYPE entries must retain battery and source readings")
+write.call("gauge", File.read(File.join(root, "gauge", "uevent")) + "POWER_SUPPLY_CAPACITY=99\n")
+check.call(reader.read[:capacity].nil? && reader.read[:voltage].nil?, "Conflicting duplicate gauge data must remain unknown")
 write.call("gauge", "POWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_CAPACITY=78bad\nPOWER_SUPPLY_VOLTAGE_NOW=0\n")
 check.call(reader.read[:capacity].nil? && reader.read[:voltage].nil?, "Invalid gauge values must not admit boot")
 write.call("typec", "POWER_SUPPLY_TYPE=USB\nPOWER_SUPPLY_ONLINE=0\n")

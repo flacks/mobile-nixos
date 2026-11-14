@@ -13,8 +13,11 @@ module Hal
         rows = File.read(File.join(@root, name, "uevent")).split("\n")
         return {} unless rows.all? { |row| row.match(/\A[A-Za-z0-9_]+=.*\z/) }
         pairs = rows.map { |row| row.split("=", 2) }
-        return {} unless pairs.map { |pair| pair[0] }.uniq.length == pairs.length
-        pairs.to_h
+        pairs.each_with_object({}) do |(key, value), properties|
+          # Linux may emit TYPE through both the core and driver properties.
+          return {} if properties.key?(key) && properties[key] != value
+          properties[key] = value
+        end
       rescue StandardError
         # A late probe, removed supply or failed read is unknown, not zero.
         {}
