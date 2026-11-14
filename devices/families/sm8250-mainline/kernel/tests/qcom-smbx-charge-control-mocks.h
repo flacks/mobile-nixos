@@ -225,8 +225,14 @@ static void wakeup_source_unregister(struct wakeup_source *ws)
 static void pm_system_wakeup(void) { hard_wakes++; }
 static bool device_may_wakeup(struct device *dev)
 { return dev && dev->may_wake; }
+static int boot_input_cells = 1;
 static int device_property_count_u32(void *dev, const char *name)
-{ (void)dev; if (strcmp(name, "power-supplies")) abort(); return sleep_source_count; }
+{
+  (void)dev;
+  if (!strcmp(name, "qcom,boot-input-current-microamp")) return boot_input_cells;
+  if (strcmp(name, "power-supplies")) abort();
+  return sleep_source_count;
+}
 struct smb_chip {
   const struct smb_match_data *match_data;
   unsigned int icl_status, usbin_current_scale;

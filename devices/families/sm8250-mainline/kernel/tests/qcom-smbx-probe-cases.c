@@ -36,6 +36,7 @@ static void probe_setup(void)
   probe_properties.boot_present = false;
   probe_properties.boot_input = 1800000;
   probe_properties.boot_error = 0;
+  boot_input_cells = 1;
 }
 
 static void boot_input_config_cases(void)
@@ -54,6 +55,9 @@ static void boot_input_config_cases(void)
   const unsigned int invalid[] = {0, 100000, 500000, 900000, 1700000, 1800001, 2000000, ~0U};
   for (size_t i = 0; i < ARRAY_SIZE(invalid); i++) {
     probe_setup();
+    probe_properties.active = true;
+    probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+    sleep_monitor = true;
     probe_properties.boot_present = true;
     probe_properties.boot_input = invalid[i];
     check("unsupported boot intent cannot retain inherited charging",
@@ -66,6 +70,18 @@ static void boot_input_config_cases(void)
   check("unreadable boot intent refuses behind both cutoffs",
         actual_probe_config(&probe_chip, &probe_match) == -EIO && probe_cut_off() &&
         probe_chip.input_requested_ua == 900000);
+  const int cells[] = {0, 2, 3, -EINVAL, -EIO};
+  for (size_t i = 0; i < ARRAY_SIZE(cells); i++) {
+    probe_setup();
+    probe_properties.active = true;
+    probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+    probe_properties.boot_present = true;
+    sleep_monitor = true;
+    boot_input_cells = cells[i];
+    check("boot intent requires exactly one readable u32 cell",
+          actual_probe_config(&probe_chip, &probe_match) < 0 && probe_cut_off() &&
+          probe_chip.input_requested_ua == 900000);
+  }
   probe_setup();
   watchdog_afp = hold_balance = false;
   probe_properties.safety = probe_properties.supplier = probe_properties.hold = false;

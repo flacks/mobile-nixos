@@ -10,7 +10,7 @@ Signed-off-by: Jean Lucas <jean@4ray.co>
 diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 --- a/drivers/power/supply/qcom_smbx.c
 +++ b/drivers/power/supply/qcom_smbx.c
-@@ -3434,6 +3434,32 @@
+@@ -3434,6 +3434,36 @@
  	}
  }
  
@@ -21,6 +21,10 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +
 +	if (!device_property_present(chip->dev, "qcom,boot-input-current-microamp"))
 +		return 0;
++
++	rc = device_property_count_u32(chip->dev, "qcom,boot-input-current-microamp");
++	if (rc != 1)
++		return rc < 0 ? rc : -EINVAL;
 +
 +	rc = device_property_read_u32(chip->dev, "qcom,boot-input-current-microamp",
 +				      &requested);
@@ -43,7 +47,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  static int smb_probe(struct platform_device *pdev)
  {
  	struct power_supply_config supply_config = {};
-@@ -3478,7 +3504,8 @@
+@@ -3478,7 +3508,8 @@
  	    (chip->safety_enabled ||
  	     device_property_present(chip->dev, "qcom,active-charge-current-microamp") ||
  	     device_property_present(chip->dev, "qcom,higher-input-current-microamp") ||
@@ -53,7 +57,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  		rc = smb_safety_stop(chip);
  		if (rc)
  			return dev_err_probe(chip->dev, rc,
-@@ -3583,6 +3610,10 @@
+@@ -3583,6 +3614,10 @@
  		dev_info(chip->dev, "battery safety: initial input hold for %d ms\n",
  			 SMB_SAFETY_POLL_MS);
  	}
