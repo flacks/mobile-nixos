@@ -135,6 +135,7 @@ kernelBuilder (
       ./patches/0106-arm64-dts-qcom-instantnoodle-charging-skin.patch
       ./patches/0108-power-supply-qcom-smbx-boot-current-request.patch
       ./patches/0108-02-dt-bindings-power-supply-qcom-smbx-boot-current-request.patch
+      ./patches/0110-power-supply-qcom-smbx-adaptive-input-current.patch
     ]
     ++ lib.optional higherCurrentCharging ./patches/0107-arm64-dts-qcom-instantnoodle-higher-current-opt-in.patch
     ++ lib.optional (

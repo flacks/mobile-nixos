@@ -105,3 +105,20 @@ The paired 1.8 A input /2 A FCC opt-in retains the 900 mA boot request. Its rate
 Independent review added regressions for repeated real prepare/alarm/complete callbacks, omitted software-safety prerequisites and entry-to-retention temperatures before first release. The higher-only drain uses elapsed boottime with a fresh eligible current sample; a five-second awake interval after resume prevents short monitor wakes from restarting a higher transaction. Only a fully verified physical admission grants higher thermal retention. Legacy drain behavior is unchanged.
 
 Final hardware admission also re-reads the actual input selector and all three mode/override controls after the drain and thermal conversion. Drift or read failure retains cutoffs and marks the input configuration uncertain; a later eligible audit must reprogram and verify both rate selectors before a fresh drain. Actual-C cases inject all four register failures and prove guarded recovery.
+
+Explicit fixed 5 V Type-C and PD source budgets between 1.5 A and 1.8 A
+now select a guarded 1.5 A input step with the existing 1 A battery allowance.
+Both steps use the same fresh skin/cell checks, cutoff/readback transaction
+and current drain. Temperature retention is granted only after physical
+admission at that input step; moving to another elevated step needs entry
+temperatures again. A lower numeric user request preserves an active charge
+cycle, while a changed physical contract still ends it. Default-current USB
+and configurations without the paired higher opt-in keep their old ceilings.
+Threshold holding and sleep preparation return to the qualified lower rate.
+
+The actual-C cases exercise advertised and requested budgets around both
+steps, thermal retention and re-entry, 76% transitions, 80% holding, missing
+or stale sensors, sleep preparation and uncertain selector/cutoff writes.
+These software checks do not qualify a physical 1.5 A source or higher
+voltage. The early-boot below-reserve proof still requires effective input
+of at least 1.8 A; a 1.5 A allowance does not satisfy it.

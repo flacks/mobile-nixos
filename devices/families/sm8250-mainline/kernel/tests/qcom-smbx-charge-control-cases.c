@@ -2192,7 +2192,7 @@ static void higher_source_cases(void)
   chip.input_requested_ua = 1800000;
   check("explicit PD higher budget can reach1.8A", !smb_source_get_limit(&chip, &limit) && limit == 1800000);
   supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000;
-  check("1.5A source is not rounded upward", !smb_source_get_limit(&chip, &limit) && limit == 900000);
+  check("1.5A source retains its supported intermediate budget", !smb_source_get_limit(&chip, &limit) && limit == 1500000);
   supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1800000;
   supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;
   check("explicit TypeC higher budget can reach1.8A", !smb_source_get_limit(&chip, &limit) && limit == 1800000);
@@ -2201,7 +2201,7 @@ static void higher_source_cases(void)
   check("DCP fallback remains capped900mA", !smb_source_get_limit(&chip, &limit) && limit == 900000);
   supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 3000000;
   chip.input_requested_ua = 1500000;
-  check("smaller user request stays conservative", !smb_source_get_limit(&chip, &limit) && limit == 900000);
+  check("smaller user request caps a3A source at1.5A", !smb_source_get_limit(&chip, &limit) && limit == 1500000);
   chip.safety_stopped = true;
   union power_supply_propval request = {.intval = 1800000};
   check("runtime1.8A request accepted only for opted-in board",

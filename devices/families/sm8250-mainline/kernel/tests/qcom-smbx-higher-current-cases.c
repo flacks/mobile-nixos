@@ -284,6 +284,148 @@ static void higher_boot_request_cases(void)
   probe_properties.boot_present = false;
 }
 
+/* A 1.5 A contract must reach the intermediate rate owner, including its
+ * physical-admission hysteresis, rather than only changing budget rounding.
+ */
+static void intermediate_running(void)
+{
+  higher_setup(); chip.input_requested_ua = 1800000;
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip)) abort();
+}
+static void adaptive_source_cases(void)
+{
+  const int types[] = {POWER_SUPPLY_USB_TYPE_C, POWER_SUPPLY_USB_TYPE_PD};
+  const struct { int available, input, fcc; } budgets[] = {
+    {1499999, 900000, 20}, {1500000, 1500000, 20},
+    {1799999, 1500000, 20}, {1800000, 1800000, 40}, {3000000, 1800000, 40},
+  };
+  for (size_t t = 0; t < ARRAY_SIZE(types); t++)
+    for (size_t i = 0; i < ARRAY_SIZE(budgets); i++) {
+      higher_setup(); chip.input_requested_ua = 1800000;
+      supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = types[t];
+      supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = budgets[i].available;
+      check("explicit 5V source prepares the greatest supported current below its budget",
+            !smb_charge_control_apply(&chip) && stopped() &&
+            chip.input_programmed_ua == budgets[i].input &&
+            chip.safety_fcc_sel == (unsigned int)budgets[i].fcc &&
+            !chip.higher_temperature_ready && !uncut_rate_changes);
+      jiffies += SMB_SAFETY_POLL_MS;
+      check("explicit source rate releases only after a complete fresh audit",
+            !smb_charge_control_apply(&chip) && !stopped() &&
+            chip.input_programmed_ua == budgets[i].input &&
+            chip.higher_temperature_ready == (budgets[i].input > 900000));
+    }
+  higher_running(); io.props[POWER_SUPPLY_PROP_CAPACITY] = 76;
+  union power_supply_propval request = {.intval = 1500000};
+  check("intermediate user request preserves charge cycle inside threshold band",
+        !smb_set_property(&psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &request) &&
+        stopped() && !chip.charge_control_inhibited && chip.fcc_resume_active &&
+        chip.input_programmed_ua == 1500000 && chip.safety_fcc_sel == 20);
+  jiffies += SMB_SAFETY_POLL_MS; io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 750000;
+  check("intermediate request becomes physically admitted after old-current drain",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        chip.input_programmed_ua == 1500000 && chip.higher_temperature_ready);
+  request.intval = 1499999;
+  check("request below intermediate step cannot be rounded upward",
+        !smb_set_property(&psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &request) &&
+        stopped() && chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+  higher_setup(); chip.higher_input_ua = chip.higher_fcc_ua = 0;
+  chip.input_requested_ua = 1800000;
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000;
+  unsigned int limit;
+  check("unopted board retains its900mA source ceiling",
+        !smb_source_get_limit(&chip, &limit) && limit == 900000);
+  higher_setup(); chip.input_requested_ua = 1800000;
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 0;
+  io.regs[APSD_RESULT_STATUS] = DCP_CHARGER_BIT;
+  check("legacy default-current source retains its900mA ceiling",
+        !smb_source_get_limit(&chip, &limit) && limit == 900000);
+}
+static void adaptive_lifecycle_cases(void)
+{
+  intermediate_running(); skin_value = 37999;
+  check("physically admitted intermediate input owns skin retention hysteresis",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        chip.input_programmed_ua == 1500000 && chip.higher_temperature_ready);
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 76; skin_value = 38000;
+  check("intermediate thermal derating preserves charge cycle behind cutoffs",
+        !smb_charge_control_apply(&chip) && stopped() && !chip.charge_control_inhibited &&
+        chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+  jiffies += SMB_SAFETY_POLL_MS; skin_value = 37000;
+  check("derated intermediate rate must meet entry temperature again",
+        !smb_charge_control_apply(&chip) && !stopped() && chip.input_programmed_ua == 900000);
+  intermediate_running(); chip.sleep_prepared = true;
+  check("sleep preparation derates intermediate input before sleep",
+        !smb_charge_control_apply_locked(&chip) && stopped() &&
+        chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+  intermediate_running(); io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 750000;
+  check("intermediate input cannot bypass upper threshold holding",
+        !smb_charge_control_apply(&chip) && stopped() && chip.charge_control_inhibited &&
+        chip.safety_fcc_sel == 10 && chip.input_programmed_ua == 900000);
+  intermediate_running(); io.props[POWER_SUPPLY_PROP_CAPACITY] = 76;
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1800000;
+  check("physical source replacement ends intermediate cycle inside threshold band",
+        !smb_charge_control_apply(&chip) && stopped() && chip.charge_control_inhibited &&
+        !chip.higher_temperature_ready && chip.safety_fcc_sel == 10);
+  for (int fault = 0; fault < 3; fault++) {
+    higher_setup(); chip.input_requested_ua = 1800000;
+    supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000;
+    if (fault == 0) skin_error = -EIO;
+    if (fault == 1) chip.charging_skin_chan = NULL;
+    if (fault == 2) skin_delay = SMB_SAFETY_POLL_MS;
+    check("intermediate input requires a fresh readable skin sensor",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+  }
+  higher_setup(); chip.input_requested_ua = 1800000;
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += SMB_SAFETY_POLL_MS; skin_value = 37000;
+  check("preparing intermediate input cannot grant retained temperature limits",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+  higher_setup(); chip.input_requested_ua = 1500000;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip)) abort();
+  skin_value = 37000;
+  union power_supply_propval request = {.intval = 1800000};
+  check("intermediate admission cannot lend retained warmth to a higher step",
+        !smb_set_property(&psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &request) &&
+        stopped() && chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+}
+static void adaptive_failure_cases(void)
+{
+  const int regs[] = {FAST_CHARGE_CURRENT_CFG, USBIN_CURRENT_LIMIT_CFG,
+    USBIN_ICL_OPTIONS, CMD_ICL_OVERRIDE, USBIN_LOAD_CFG};
+  for (int fault = 0; fault < 3; fault++) for (size_t i = 0; i < ARRAY_SIZE(regs); i++) {
+    higher_setup(); chip.input_requested_ua = 1800000;
+    supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000;
+    io.regs[USBIN_ICL_OPTIONS] = 0; io.regs[CMD_ICL_OVERRIDE] = 1;
+    io.regs[USBIN_LOAD_CFG] = 0;
+    if (fault == 0) io.write_error = regs[i];
+    if (fault == 1) io.read_error_after_write = regs[i];
+    if (fault == 2) io.ignored_write = regs[i];
+    check("intermediate selector or mode uncertainty leaves both cutoffs held",
+          smb_charge_control_apply(&chip) < 0 && stopped() && chip.fcc_config_invalid &&
+          !chip.higher_temperature_ready && !uncut_rate_changes);
+  }
+  const int cutoffs[] = {USBIN_CMD_IL, CHARGING_ENABLE_CMD};
+  for (size_t i = 0; i < ARRAY_SIZE(cutoffs); i++) {
+    higher_setup(); chip.input_requested_ua = 1800000;
+    supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 1500000;
+    io.write_error = cutoffs[i];
+    check("failed cutoff cannot program intermediate input",
+          smb_charge_control_apply(&chip) < 0 && chip.input_programmed_ua == 900000 &&
+          chip.safety_fcc_sel == 10 && !uncut_rate_changes);
+  }
+}
+
 static void higher_rate_cases(void)
 {
   int before = checks;
@@ -308,5 +450,8 @@ static void higher_rate_cases(void)
   higher_review_regressions();
   higher_final_mode_cases();
   higher_boot_request_cases();
+  adaptive_source_cases();
+  adaptive_lifecycle_cases();
+  adaptive_failure_cases();
   printf("Higher current: %d checks, %d failures\n", checks-before, failures);
 }

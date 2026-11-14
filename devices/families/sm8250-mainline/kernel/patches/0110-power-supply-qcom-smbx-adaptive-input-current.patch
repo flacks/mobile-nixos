@@ -1,0 +1,70 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: admit guarded intermediate input current
+
+Use the explicit 1.5 A source budget without increasing battery FCC above
+the existing lower 1 A allowance. Keep the same thermal, drain and final
+readback gates as the 1.8 A rate, and grant temperature retention only to
+the physically admitted input step. Legacy/default USB ceilings remain
+unchanged.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1381,6 +1381,8 @@
+ {
+ 	if (limit >= 1800000)
+ 		return 1800000;
++	if (limit >= 1500000)
++		return 1500000;
+ 	if (limit >= 900000)
+ 		return 900000;
+ 	if (limit >= 500000)
+@@ -2141,6 +2143,7 @@
+ 				  unsigned int *input)
+ {
+ 	unsigned long started = jiffies;
++	unsigned int higher_input = min(source_limit, chip->higher_input_ua);
+ 	int skin, rc, lower, upper;
+ 
+ 	lower = chip->active_fcc_temperature_ready ? 160 : 180;
+@@ -2151,11 +2154,14 @@
+ 	*input = min(source_limit, chip->input_max_ua);
+ 	if (!active || chip->sleep_prepared ||
+ 	    time_before(jiffies, chip->higher_awake_after) ||
+-	    source_limit < chip->higher_input_ua ||
+-	    chip->input_requested_ua < chip->higher_input_ua || !chip->charging_skin_chan) {
++	    higher_input < 1500000 ||
++	    chip->input_requested_ua < 1500000 || !chip->charging_skin_chan) {
+ 		chip->higher_temperature_ready = false;
+ 		return;
+ 	}
++	/* Retained warmth belongs only to this physically admitted input step. */
++	if (chip->input_programmed_ua != higher_input)
++		chip->higher_temperature_ready = false;
+ 	lower = chip->higher_temperature_ready ? 160 : 180;
+ 	upper = chip->higher_temperature_ready ? 450 : 430;
+ 	rc = iio_read_channel_processed(chip->charging_skin_chan, &skin);
+@@ -2167,8 +2173,9 @@
+ 		return;
+ 	}
+ 	/* Hysteresis becomes owned only after physical admission succeeds. */
+-	*fcc = chip->higher_fcc_ua;
+-	*input = chip->higher_input_ua;
++	if (higher_input == chip->higher_input_ua)
++		*fcc = chip->higher_fcc_ua;
++	*input = higher_input;
+ }
+ 
+ /* One phase snapshot and one transaction own both selectors. Caller holds lock. */
+@@ -2413,8 +2420,7 @@
+ 	if (rc)
+ 		goto unsafe;
+ 	if (chip->higher_input_ua && active_charging &&
+-	    chip->input_programmed_ua == chip->higher_input_ua &&
+-	    chip->safety_fcc_sel * chip->match_data->fcc_step_ua == chip->higher_fcc_ua)
++	    chip->input_programmed_ua >= 1500000)
+ 		chip->higher_temperature_ready = true;
+ 	if (hold_balance && active_charging)
+ 		chip->hold_balance = (struct smb_hold_balance) { };
