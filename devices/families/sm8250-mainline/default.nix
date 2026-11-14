@@ -8,6 +8,7 @@
 let
   useCcache = pkgs ? kernelCcacheStdenv;
   higherCurrentCharging = config.mobile.hardware.charging.oneplus8HigherCurrent or false;
+  bootInputCurrent = config.mobile.hardware.charging.oneplus8BootInputCurrent or 900000;
   kernelBuilder =
     if useCcache then
       pkgs.mobile-nixos.kernel-builder.override {
@@ -19,7 +20,7 @@ let
     (pkgs.callPackage ./kernel {
       dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
       usbCurrentBudget = config.mobile.hardware.usb.gadgetCurrentBudget;
-      inherit higherCurrentCharging;
+      inherit higherCurrentCharging bootInputCurrent;
       mhiResumeTracing = config.mobile.development.mhiResumeTracing;
       voiceAudio = config.mobile.development.voiceAudio;
       voiceHostPCM = config.mobile.development.voiceHostPCM;
@@ -32,11 +33,14 @@ let
           # Extended voice kernels may select hardware after capturing this
           # package. Their apply hook uses this owned, deduplicated DTS delta.
           qcomSmbxHigherCurrentDtbPatch = ./kernel/patches/0107-arm64-dts-qcom-instantnoodle-higher-current-opt-in.patch;
+          qcomSmbxBootInputDtbPatch = ./kernel/patches/0109-arm64-dts-qcom-instantnoodle-boot-higher-request.patch;
+          qcomSmbxBootInputCurrent = bootInputCurrent;
           features = (old.passthru.features or { }) // {
             qcomSmbxChargeBalance = true;
             qcomSmbxSleepMonitor = true;
             qcomSmbxHigherCurrent = true;
             qcomSmbxHigherCurrentDtb = higherCurrentCharging;
+            qcomSmbxBootInputRequest = true;
           };
         };
       });

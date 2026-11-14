@@ -278,6 +278,9 @@ static struct {
   unsigned int limit, active_limit, higher_input, higher_fcc;
   bool higher_input_present, higher_fcc_present;
   int limit_error, active_error;
+  bool boot_present;
+  unsigned int boot_input;
+  int boot_error;
 } probe_properties;
 static bool device_property_read_bool(void *dev, const char *name) {
   if (!strcmp(name, "qcom,software-charge-safety")) return probe_properties.safety;
@@ -285,6 +288,7 @@ static bool device_property_read_bool(void *dev, const char *name) {
   abort();
 }
 static bool device_property_present(void *dev, const char *name) {
+  if (!strcmp(name, "qcom,boot-input-current-microamp")) return probe_properties.boot_present;
   if (!strcmp(name, "qcom,fuel-gauge")) return probe_properties.gauge;
   if (!strcmp(name, "power-supplies")) return probe_properties.supplier;
   if (!strcmp(name, "input-current-limit-microamp")) return probe_properties.ceiling;
@@ -294,6 +298,11 @@ static bool device_property_present(void *dev, const char *name) {
   abort();
 }
 static int device_property_read_u32(void *dev, const char *name, unsigned int *value) {
+  if (!strcmp(name, "qcom,boot-input-current-microamp")) {
+    if (probe_properties.boot_error) return probe_properties.boot_error;
+    *value = probe_properties.boot_input;
+    return 0;
+  }
   if (!strcmp(name, "qcom,active-charge-current-microamp")) {
     if (probe_properties.active_error) return probe_properties.active_error;
     *value = probe_properties.active_limit;

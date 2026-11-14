@@ -1,0 +1,20 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: select guarded boot intent
+
+Select startup intent only for the configured higher mode. The ordinary
+board ceiling remains 900 mA. Physical admission remains owned by the
+protected charger state machine.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -1458,6 +1458,7 @@
+ 			qcom,active-charge-current-microamp = <1000000>;
+ 			qcom,higher-input-current-microamp = <1800000>;
+ 			qcom,higher-charge-current-microamp = <2000000>;
++			qcom,boot-input-current-microamp = <1800000>;
+ 			qcom,usb-powered-charge-hold;
+ 			qcom,charge-control-start-threshold = <75>;
+ 			qcom,charge-control-end-threshold = <80>;

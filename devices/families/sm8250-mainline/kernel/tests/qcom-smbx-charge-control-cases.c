@@ -2305,6 +2305,7 @@ int main(void)
   int config_before = checks;
   active_fcc_config_cases();
   higher_config_cases();
+  boot_input_config_cases();
   higher_source_cases();
   higher_rate_cases();
   printf("Guarded active FCC configuration: %d checks, %d failures\n",

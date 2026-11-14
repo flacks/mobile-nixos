@@ -3,6 +3,7 @@
   dockedDataHost ? false,
   usbCurrentBudget ? false,
   higherCurrentCharging ? false,
+  bootInputCurrent ? 900000,
   fetchFromGitHub,
   kernelBuilder,
   lib,
@@ -14,6 +15,11 @@
 }:
 
 assert !voiceHostPCM || voiceAudio;
+assert builtins.elem bootInputCurrent [
+  900000
+  1800000
+];
+assert bootInputCurrent == 900000 || higherCurrentCharging;
 kernelBuilder (
   {
     version = "7.1.9";
@@ -127,8 +133,13 @@ kernelBuilder (
       ./patches/0104-power-supply-qcom-smbx-higher-current.patch
       ./patches/0105-dt-bindings-power-supply-qcom-smbx-higher-current.patch
       ./patches/0106-arm64-dts-qcom-instantnoodle-charging-skin.patch
+      ./patches/0108-power-supply-qcom-smbx-boot-current-request.patch
+      ./patches/0108-02-dt-bindings-power-supply-qcom-smbx-boot-current-request.patch
     ]
     ++ lib.optional higherCurrentCharging ./patches/0107-arm64-dts-qcom-instantnoodle-higher-current-opt-in.patch
+    ++ lib.optional (
+      bootInputCurrent == 1800000
+    ) ./patches/0109-arm64-dts-qcom-instantnoodle-boot-higher-request.patch
     ++ [
       ./patches/0067-bus-mhi-preserve-embedded-clients-on-duplicate-mission.patch
     ]

@@ -3,6 +3,7 @@ static void check(const char *name, bool ok);
 static struct fake_io probe_io;
 static struct smb_chip probe_chip;
 static struct smb_match_data probe_match;
+static bool probe_cut_off(void);
 
 static void probe_setup(void)
 {
@@ -31,6 +32,70 @@ static void probe_setup(void)
   skin_channel_error = 0;
   watchdog_afp = true;
   hold_balance = true;
+  sleep_monitor = false;
+  probe_properties.boot_present = false;
+  probe_properties.boot_input = 1800000;
+  probe_properties.boot_error = 0;
+}
+
+static void boot_input_config_cases(void)
+{
+  probe_setup();
+  probe_properties.active = true;
+  probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+  probe_properties.boot_present = true;
+  sleep_monitor = true;
+  check("boot request selects intent with initial input and FCC still inhibited",
+        !actual_probe_config(&probe_chip, &probe_match) && probe_cut_off() &&
+        probe_chip.input_requested_ua == 1800000 &&
+        probe_chip.input_max_ua == 900000 &&
+        !probe_io.regs[USBIN_CURRENT_LIMIT_CFG] &&
+        !probe_io.regs[FAST_CHARGE_CURRENT_CFG]);
+  const unsigned int invalid[] = {0, 100000, 500000, 900000, 1700000, 1800001, 2000000, ~0U};
+  for (size_t i = 0; i < ARRAY_SIZE(invalid); i++) {
+    probe_setup();
+    probe_properties.boot_present = true;
+    probe_properties.boot_input = invalid[i];
+    check("unsupported boot intent cannot retain inherited charging",
+          actual_probe_config(&probe_chip, &probe_match) < 0 && probe_cut_off() &&
+          probe_chip.input_requested_ua == 900000);
+  }
+  probe_setup();
+  probe_properties.boot_present = true;
+  probe_properties.boot_error = -EIO;
+  check("unreadable boot intent refuses behind both cutoffs",
+        actual_probe_config(&probe_chip, &probe_match) == -EIO && probe_cut_off() &&
+        probe_chip.input_requested_ua == 900000);
+  probe_setup();
+  watchdog_afp = hold_balance = false;
+  probe_properties.safety = probe_properties.supplier = probe_properties.hold = false;
+  probe_properties.ceiling = false;
+  probe_properties.boot_present = true;
+  check("isolated boot property cuts firmware charging before rejecting",
+        actual_probe_config(&probe_chip, &probe_match) < 0 && probe_cut_off());
+
+  for (int fault = 0; fault < 11; fault++) {
+    probe_setup();
+    probe_properties.active = true;
+    probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+    probe_properties.boot_present = true;
+    sleep_monitor = true;
+    if (fault == 0) probe_properties.higher_input_present = false;
+    if (fault == 1) probe_properties.higher_fcc_present = false;
+    if (fault == 2) probe_properties.active = false;
+    if (fault == 3) watchdog_afp = false;
+    if (fault == 4) hold_balance = false;
+    if (fault == 5) sleep_monitor = false;
+    if (fault == 6) probe_properties.safety = false;
+    if (fault == 7) probe_properties.supplier = false;
+    if (fault == 8) probe_properties.hold = false;
+    if (fault == 9) skin_channel_error = -ENODEV;
+    if (fault == 10) probe_properties.ceiling = false;
+    check("boot intent requires complete higher configuration and all guards",
+          actual_probe_config(&probe_chip, &probe_match) < 0 && probe_cut_off() &&
+          probe_chip.input_requested_ua != 1800000);
+  }
+  probe_setup();
 }
 
 static bool probe_cut_off(void)

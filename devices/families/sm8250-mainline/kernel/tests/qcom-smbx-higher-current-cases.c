@@ -245,6 +245,45 @@ static void higher_final_mode_cases(void)
           !smb_charge_control_apply(&chip) && !stopped() && chip.higher_temperature_ready);
   }
 }
+static void higher_boot_request_cases(void)
+{
+  higher_setup();
+  chip.sleep_enabled = true;
+  probe_properties.boot_present = true;
+  probe_properties.boot_input = 1800000;
+  probe_properties.boot_error = 0;
+  unsigned int writes = io.input_writes + io.charge_writes;
+  check("boot intent parser never programs charging registers",
+        !smb_apply_boot_input_request(&chip) &&
+        chip.input_requested_ua == 1800000 &&
+        writes == io.input_writes + io.charge_writes);
+  check("startup higher intent still prepares behind cutoffs",
+        !smb_charge_control_apply(&chip) && stopped());
+  unsigned long drain_after = chip.fcc_ready_after;
+  union power_supply_propval request = {.intval = 1800000};
+  check("same stage2 request cannot skip or restart fresh drain",
+        !smb_set_property(&psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &request) &&
+        stopped() && chip.fcc_ready_after == drain_after);
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("startup intent releases only after the existing audit",
+        !smb_charge_control_apply(&chip) && !stopped());
+  check("same stage2 request preserves admitted higher charging",
+        !smb_set_property(&psy, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &request) &&
+        !stopped() && chip.input_programmed_ua == 1800000 && chip.safety_fcc_sel == 40);
+  for (int fault = 0; fault < 3; fault++) {
+    higher_setup(); chip.sleep_enabled = true;
+    if (smb_apply_boot_input_request(&chip)) abort();
+    if (fault == 0) supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 500000;
+    if (fault == 1) skin_value = 38000;
+    if (fault == 2) supplier.error = POWER_SUPPLY_PROP_ONLINE;
+    int rc = smb_charge_control_apply(&chip);
+    check("boot intent retains weak warm and missing-source protections",
+          stopped() && (rc < 0 ||
+          (chip.input_programmed_ua <= 900000 && chip.safety_fcc_sel <= 20)));
+  }
+  probe_properties.boot_present = false;
+}
+
 static void higher_rate_cases(void)
 {
   int before = checks;
@@ -268,5 +307,6 @@ static void higher_rate_cases(void)
   higher_failure_cases();
   higher_review_regressions();
   higher_final_mode_cases();
+  higher_boot_request_cases();
   printf("Higher current: %d checks, %d failures\n", checks-before, failures);
 }

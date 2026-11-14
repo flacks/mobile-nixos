@@ -30,7 +30,7 @@ smb_sleep_prepare smb_sleep_complete smb_suspend smb_freeze smb_shutdown
 smb_restore_charge_state smb_handle_usb_plugin smb_external_power_changed
 smb_set_property smb_handle_wdog_bark smb_charge_control_poll_delay
 smb_charge_control_work smb_charge_control_notifier
-smb_batt_info_has_prop smb_power_supply_init
+smb_batt_info_has_prop smb_power_supply_init smb_apply_boot_input_request
 """.split()
 DRIVER = "drivers/power/supply/qcom_smbx.c"
 HERE = Path(__file__).resolve().parent
