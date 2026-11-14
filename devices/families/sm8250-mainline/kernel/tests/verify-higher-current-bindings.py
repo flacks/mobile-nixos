@@ -12,11 +12,13 @@ p.add_argument("--binding",type=Path,required=True)
 p.add_argument("--dts",type=Path,required=True)
 p.add_argument("--higher-opt-in",action="store_true",help="Check an explicitly selected paired higher-current DTS")
 p.add_argument("--boot-input-request",action="store_true",help="Check selected guarded higher startup intent")
+p.add_argument("--input-ceiling",type=int,choices=[1800000,3000000],default=1800000)
 a=p.parse_args()
 assert not a.boot_input_request or a.higher_opt_in, "Boot intent requires paired higher limits"
+assert a.input_ceiling == 1800000 or a.higher_opt_in, "3 A requires explicit hardware opt-in"
 b=yaml.safe_load(a.binding.read_text())
 props=b["properties"]
-assert props["qcom,higher-input-current-microamp"]["const"]==1800000
+assert props["qcom,higher-input-current-microamp"]["enum"]==[1800000,3000000]
 assert props["qcom,higher-charge-current-microamp"]["const"]==2000000
 assert props["qcom,boot-input-current-microamp"]["const"]==1800000
 # Exercise new local constraints while the Linux schema owns common properties.
@@ -45,13 +47,18 @@ normalize(s)
 v=jsonschema.Draft202012Validator(s)
 assert not list(v.iter_errors(base)), list(v.iter_errors(base))
 assert not list(v.iter_errors(high)), list(v.iter_errors(high))
+high3=high|{"qcom,higher-input-current-microamp":3000000}
+assert not list(v.iter_errors(high3)), list(v.iter_errors(high3))
 boot=high|{"qcom,boot-input-current-microamp":1800000}
 assert not list(v.iter_errors(boot)), list(v.iter_errors(boot))
+assert not list(v.iter_errors(high3|{"qcom,boot-input-current-microamp":1800000}))
+assert list(v.iter_errors(high3|{"qcom,boot-input-current-microamp":3000000}))
 invalid=[]
 for key in ["qcom,higher-input-current-microamp","qcom,higher-charge-current-microamp",
             "qcom,active-charge-current-microamp","qcom,usb-powered-charge-hold"]:
     x=copy.deepcopy(high);del x[key];invalid.append(x)
 invalid += [high|{"qcom,higher-input-current-microamp":1500000},
+            high|{"qcom,higher-input-current-microamp":2000000},
             high|{"qcom,higher-charge-current-microamp":1800000},
             high|{"io-channel-names":["usbin_i","usbin_v"]},
             base|{"io-channel-names":["usbin_i","usbin_v","charging_skin"]}]
@@ -70,12 +77,12 @@ assert re.search(r'&pm8150b_adc\s*\{\s*channel@4d\s*\{[^}]*reg = <ADC5_AMUX_THM1
 if a.higher_opt_in:
     for name,value in (("input-current-limit-microamp",900000),
                        ("qcom,active-charge-current-microamp",1000000),
-                       ("qcom,higher-input-current-microamp",1800000),
+                       ("qcom,higher-input-current-microamp",a.input_ceiling),
                        ("qcom,higher-charge-current-microamp",2000000),
                        ("constant-charge-current-max-microamp",2000000)):
         assert re.search(re.escape(name)+r"\s*=\s*<"+str(value)+r">;",text),name
     assert '"usbin_i", "usbin_v", "charging_skin"' in text
-    print("PASS: 18 focused schema cases, passive sensor and selected paired higher-current DTS")
+    print("PASS: focused schema cases, passive sensor and selected paired higher-current DTS; input ceiling",a.input_ceiling)
 else:
     assert "qcom,higher-input-current-microamp" not in text, "ordinary DTS must not opt into higher charging"
-    print("PASS: 18 focused schema cases and passive PM8150B THM1 mapping; ordinary higher opt-in remains absent")
+    print("PASS: focused schema cases and passive PM8150B THM1 mapping; ordinary higher opt-in remains absent")

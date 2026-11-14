@@ -3,6 +3,7 @@
   dockedDataHost ? false,
   usbCurrentBudget ? false,
   higherCurrentCharging ? false,
+  higherInputCurrent ? 1800000,
   bootInputCurrent ? 900000,
   fetchFromGitHub,
   kernelBuilder,
@@ -15,6 +16,11 @@
 }:
 
 assert !voiceHostPCM || voiceAudio;
+assert builtins.elem higherInputCurrent [
+  1800000
+  3000000
+];
+assert higherInputCurrent == 1800000 || higherCurrentCharging;
 assert builtins.elem bootInputCurrent [
   900000
   1800000
@@ -136,11 +142,15 @@ kernelBuilder (
       ./patches/0108-power-supply-qcom-smbx-boot-current-request.patch
       ./patches/0108-02-dt-bindings-power-supply-qcom-smbx-boot-current-request.patch
       ./patches/0110-power-supply-qcom-smbx-adaptive-input-current.patch
+      ./patches/0111-power-supply-qcom-smbx-5v-input-profile.patch
     ]
     ++ lib.optional higherCurrentCharging ./patches/0107-arm64-dts-qcom-instantnoodle-higher-current-opt-in.patch
     ++ lib.optional (
       bootInputCurrent == 1800000
     ) ./patches/0109-arm64-dts-qcom-instantnoodle-boot-higher-request.patch
+    ++ lib.optional (
+      higherCurrentCharging && higherInputCurrent == 3000000
+    ) ./patches/0112-arm64-dts-qcom-instantnoodle-3a-input-profile.patch
     ++ [
       ./patches/0067-bus-mhi-preserve-embedded-clients-on-duplicate-mission.patch
     ]

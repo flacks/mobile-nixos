@@ -21,7 +21,26 @@
     '';
   };
 
+  options.mobile.hardware.charging.oneplus8InputCurrentCeiling = lib.mkOption {
+    type = lib.types.enum [
+      1800000
+      3000000
+    ];
+    default = 1800000;
+    description = ''
+      Guarded fixed-5 V input capability in microamps. The 3 A profile is
+      explicit and requires separate hardware qualification. Battery current
+      stays capped at 2 A and early-boot intent remains at most 1.8 A.
+    '';
+  };
+
   config.assertions = [
+    {
+      assertion =
+        config.mobile.hardware.charging.oneplus8InputCurrentCeiling == 1800000
+        || config.mobile.hardware.charging.oneplus8HigherCurrent;
+      message = "The OnePlus 8 3 A input profile requires guarded higher-current hardware support.";
+    }
     {
       assertion =
         config.mobile.hardware.charging.oneplus8BootInputCurrent == 900000

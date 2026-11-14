@@ -1,0 +1,82 @@
+From: Jean Lucas <jean@4ray.co>
+Subject: [PATCH] power: supply: qcom-smbx: describe explicit 5 V input profile
+
+Allow a separately selected 3 A input ceiling at fixed 5 V, preserving
+the existing 2 A battery maximum and 1.8 A early-boot request. A weaker
+source still selects its qualified lower step; no higher voltage or
+proprietary path is enabled. Default board configuration stays 1.8 A.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -1379,6 +1379,10 @@
+ /* Stay within the discrete modes exercised by the current 5 V policy. */
+ static unsigned int smb_source_round_limit(unsigned int limit)
+ {
++	if (limit >= 3000000)
++		return 3000000;
++	if (limit >= 2000000)
++		return 2000000;
+ 	if (limit >= 1800000)
+ 		return 1800000;
+ 	if (limit >= 1500000)
+@@ -2173,7 +2177,7 @@
+ 		return;
+ 	}
+ 	/* Hysteresis becomes owned only after physical admission succeeds. */
+-	if (higher_input == chip->higher_input_ua)
++	if (higher_input >= 1800000)
+ 		*fcc = chip->higher_fcc_ua;
+ 	*input = higher_input;
+ }
+@@ -3461,7 +3465,8 @@
+ 	    !chip->safety_afp_enabled || !chip->sleep_enabled ||
+ 	    !chip->usb_hold_enabled || !hold_balance ||
+ 	    chip->input_max_ua != 900000 || chip->active_fcc_ua != 1000000 ||
+-	    chip->higher_input_ua != requested || chip->higher_fcc_ua != 2000000 ||
++	    (chip->higher_input_ua != 1800000 && chip->higher_input_ua != 3000000) ||
++	    chip->higher_fcc_ua != 2000000 ||
+ 	    IS_ERR_OR_NULL(chip->charging_skin_chan))
+ 		return -EINVAL;
+ 
+@@ -3594,7 +3599,8 @@
+ 					      &chip->higher_fcc_ua);
+ 		if (rc)
+ 			return dev_err_probe(chip->dev, rc, "missing higher FCC limit\n");
+-		if (chip->higher_input_ua != 1800000 || chip->higher_fcc_ua != 2000000 ||
++		if ((chip->higher_input_ua != 1800000 && chip->higher_input_ua != 3000000) ||
++		    chip->higher_fcc_ua != 2000000 ||
+ 		    chip->active_fcc_ua != 1000000 || !chip->usb_hold_enabled ||
+ 		    !chip->safety_afp_enabled || !hold_balance ||
+ 		    chip->higher_fcc_ua > match_data->fcc_max_ua ||
+@@ -3604,7 +3610,7 @@
+ 		    chip->higher_input_ua > chip->icl_max_ua ||
+ 		    chip->higher_input_ua % chip->icl_step_ua)
+ 			return dev_err_probe(chip->dev, -EINVAL,
+-				"higher charging requires protected 1.8 A input /2 A FCC\n");
++				"higher charging requires protected 1.8/3 A input and2 A FCC\n");
+ 		chip->charging_skin_chan = devm_iio_channel_get(chip->dev, "charging_skin");
+ 		if (IS_ERR(chip->charging_skin_chan))
+ 			return dev_err_probe(chip->dev, PTR_ERR(chip->charging_skin_chan),
+diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+--- a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
++++ b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+@@ -82,12 +82,14 @@
+       watchdog AFP, held-current accounting and sleep monitoring enabled.
+       This does not program a higher rate directly or bypass qualification.
+ 
+   qcom,higher-input-current-microamp:
+-    const: 1800000
++    enum: [1800000, 3000000]
+     description: |
+       Opt into checked higher input from explicit fixed 5 V Type-C or PD
+-      sources. The ordinary board ceiling and initial userspace request
++      sources. The 3 A ceiling requires separate board qualification and does
++      not increase the 2 A battery-current ceiling or early-boot intent.
++      The ordinary board ceiling and initial userspace request
+       remain 900 mA. Requires paired higher FCC, charging-skin IIO and
+       independently enabled watchdog AFP and held-current accounting.
+ 
+   qcom,higher-charge-current-microamp:

@@ -426,6 +426,72 @@ static void adaptive_failure_cases(void)
   }
 }
 
+static void pd_input_profile_cases(void)
+{
+  probe_setup(); probe_properties.active = true;
+  probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+  probe_properties.higher_input = 3000000;
+  check("explicit3A capability parses without increasing battery FCC or boot intent",
+        !actual_probe_config(&probe_chip, &probe_match) && probe_cut_off() &&
+        probe_chip.higher_input_ua == 3000000 && probe_chip.higher_fcc_ua == 2000000 &&
+        probe_chip.input_requested_ua == 900000);
+  higher_setup(); chip.higher_input_ua = 3000000; chip.sleep_enabled = true;
+  probe_properties.boot_present = true; probe_properties.boot_input = 1800000;
+  check("3A capability still accepts only existing1.8A early intent",
+        !smb_apply_boot_input_request(&chip) && chip.input_requested_ua == 1800000);
+  probe_properties.boot_input = 3000000;
+  check("3A runtime capability cannot raise early-boot intent",
+        smb_apply_boot_input_request(&chip) == -EINVAL && chip.input_requested_ua == 1800000);
+  probe_properties.boot_present = false;
+  const struct { int advertised, requested, input, fcc; } budgets[] = {
+    {1500000, 3000000, 1500000, 20}, {1800000, 3000000, 1800000, 40},
+    {1999999, 3000000, 1800000, 40}, {2000000, 3000000, 2000000, 40},
+    {2999999, 3000000, 2000000, 40}, {3000000, 3000000, 3000000, 40},
+    {3000000, 1800000, 1800000, 40}, {3000000, 2000000, 2000000, 40},
+    {3000000, 2500000, 2000000, 40},
+  };
+  for (size_t i = 0; i < ARRAY_SIZE(budgets); i++) {
+    higher_setup(); chip.higher_input_ua = 3000000;
+    chip.input_requested_ua = budgets[i].requested;
+    supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = budgets[i].advertised;
+    check("3A profile prepares a budgeted input with independent2A battery ceiling",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          chip.input_programmed_ua == (unsigned int)budgets[i].input &&
+          chip.safety_fcc_sel == (unsigned int)budgets[i].fcc && !uncut_rate_changes);
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("3A profile admits selected input only after drain and final audit",
+          !smb_charge_control_apply(&chip) && !stopped() && chip.higher_temperature_ready &&
+          chip.input_programmed_ua == (unsigned int)budgets[i].input &&
+          chip.safety_fcc_sel == (unsigned int)budgets[i].fcc);
+  }
+  higher_setup(); chip.higher_input_ua = chip.input_requested_ua = 3000000;
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;
+  check("explicit TypeC3A advertisement can prepare the same guarded profile",
+        !smb_charge_control_apply(&chip) && stopped() && chip.input_programmed_ua == 3000000);
+  higher_setup(); chip.higher_input_ua = chip.input_requested_ua = 3000000;
+  skin_value = 36000;
+  check("3A capability still requires the existing cool entry boundary",
+        !smb_charge_control_apply(&chip) && stopped() && chip.input_programmed_ua == 900000);
+  higher_setup(); chip.higher_input_ua = chip.input_requested_ua = 3000000;
+  supplier.values[POWER_SUPPLY_PROP_VOLTAGE_MIN] = 9000000;
+  supplier.values[POWER_SUPPLY_PROP_VOLTAGE_MAX] = 9000000;
+  supplier.values[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 9000000;
+  check("3A profile still rejects a9V contract behind cutoffs",
+        smb_charge_control_apply(&chip) < 0 && stopped() && chip.input_programmed_ua == 900000);
+  higher_setup(); chip.higher_input_ua = chip.input_requested_ua = 3000000;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip)) abort();
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
+  check("3A profile restores lower holding without increasing battery limit",
+        !smb_charge_control_apply(&chip) && stopped() && chip.charge_control_inhibited &&
+        chip.input_programmed_ua == 900000 && chip.safety_fcc_sel == 10);
+  higher_setup(); chip.higher_input_ua = chip.input_requested_ua = 3000000;
+  io.ignored_write = USBIN_CURRENT_LIMIT_CFG;
+  check("ignored3A selector write cannot admit input",
+        smb_charge_control_apply(&chip) < 0 && stopped() && !chip.higher_temperature_ready);
+}
+
 static void higher_rate_cases(void)
 {
   int before = checks;
@@ -453,5 +519,6 @@ static void higher_rate_cases(void)
   adaptive_source_cases();
   adaptive_lifecycle_cases();
   adaptive_failure_cases();
+  pd_input_profile_cases();
   printf("Higher current: %d checks, %d failures\n", checks-before, failures);
 }

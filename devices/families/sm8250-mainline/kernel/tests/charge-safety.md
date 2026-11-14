@@ -122,3 +122,12 @@ or stale sensors, sleep preparation and uncertain selector/cutoff writes.
 These software checks do not qualify a physical 1.5 A source or higher
 voltage. The early-boot below-reserve proof still requires effective input
 of at least 1.8 A; a 1.5 A allowance does not satisfy it.
+
+An explicit `oneplus8InputCurrentCeiling = 3000000` hardware profile adds
+fixed-5 V input steps of 2 A and 3 A, while keeping battery FCC at 2 A
+and early-boot intent at 1.8 A. The default ceiling remains 1.8 A. Weaker
+sources still select 1.5 A /1 A battery or 1.8 A /2 A battery as permitted;
+the higher hardware maximum does not reduce the accepted weaker-source FCC.
+Probe accepts only the two declared hardware ceilings. Higher-voltage and
+active programmable contracts remain rejected. This profile requires its
+own physical qualification; its declaration does not establish actual draw.
