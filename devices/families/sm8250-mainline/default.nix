@@ -29,6 +29,9 @@ let
         # Configuration can require this capability before emitting the
         # experimental parameter. Passthru does not alter the kernel build.
         passthru = (old.passthru or { }) // {
+          # Extended voice kernels may select hardware after capturing this
+          # package. Their apply hook uses this owned, deduplicated DTS delta.
+          qcomSmbxHigherCurrentDtbPatch = ./kernel/patches/0107-arm64-dts-qcom-instantnoodle-higher-current-opt-in.patch;
           features = (old.passthru.features or { }) // {
             qcomSmbxChargeBalance = true;
             qcomSmbxSleepMonitor = true;
