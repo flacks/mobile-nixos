@@ -32,7 +32,8 @@ class Tasks::BootBattery < SingletonTask
 
   def run
     return unless @config
-    reader = Hal::BootBattery::Reader.new(@config["battery"], @config["inputs"])
+    reader = Hal::BootBattery::Reader.new(@config["battery"], @config["inputs"],
+      "/sys/class/power_supply", @config["externalPower"])
     policy = Hal::BootBattery::Policy.new(@config)
     backlight = Hal::BootBattery::Backlight.new(@config["backlights"], @config["brightnessPercent"])
     FileUtils.mkdir_p("/run/boot")
@@ -40,12 +41,13 @@ class Tasks::BootBattery < SingletonTask
     loop do
       sample = reader.read
       action = policy.step(sample, now)
-      File.write("/run/boot/battery-gate.json", sample.merge(action: action, uptime: now).to_json)
+      File.write("/run/boot/battery-gate.json", sample.merge(action: action,
+        reason: policy.admission_reason, uptime: now).to_json)
       if action == :boot
         Hal::Recovery.end_battery_hold
         backlight.restore
         Progress.update({label: nil, battery_hold: nil})
-        $logger.info("Battery boot gate admitted startup")
+        $logger.info("Battery boot gate admitted startup: #{policy.admission_reason}")
         return
       end
 
@@ -55,6 +57,9 @@ class Tasks::BootBattery < SingletonTask
         "Battery #{sample[:capacity]}%. Waiting for #{@config["resumeCapacity"]}% and sufficient voltage before starting."
       else
         "Waiting for battery readings. Connect a charger."
+      end
+      if @config["externalPower"] && @config["externalPower"]["enable"]
+        label = "Battery #{sample[:capacity] || "unknown"}%. Waiting for battery reserve or stable usable charger power before starting."
       end
       label += " Connect a charger." if sample[:online] == false
       Progress.update({label: label, battery_hold: true})

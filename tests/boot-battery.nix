@@ -33,6 +33,7 @@ runCommand "mobile-boot-battery-tests"
     gate = (root / 'init/tasks/boot_battery.rb').read_text()
     Path('tasks.rb').write_text('\n'.join([source, modes, prelude, tasks, helper, gate, body]))
     Path('runtime.rb').write_text('\n'.join([source, helper, Path('${./boot-battery-runtime.rb}').read_text()]))
+    Path('power.rb').write_text('\n'.join([source, helper, Path('${./boot-battery-power.rb}').read_text()]))
     # Exercise the real render loop and splash message consumer with fake IPC
     # and rendering, using the same fixtures as the host Ruby test.
     gui = (root / 'lib/lvgui/lvgui/__init.rb').read_text()
@@ -49,13 +50,15 @@ runCommand "mobile-boot-battery-tests"
     PY
     mrbc -g -o $out/tasks.mrb tasks.rb
     mrbc -g -o $out/runtime.mrb runtime.rb
+    mrbc -g -o $out/power.mrb power.rb
     mrbc -g -o $out/splash.mrb splash.rb
     mrbc -g -o $out/display.mrb display.rb
     mrbc -g -o $out/recovery.mrb recovery.rb
-    for mode in recover no-resize backing-mount failed-poweroff disabled standalone; do
+    for mode in recover no-resize backing-mount failed-poweroff external-power disabled standalone; do
       ${mobile-nixos.stage-1.script-loader}/bin/loader $out/tasks.mrb "$mode" >> $out/results
     done
     ${mobile-nixos.stage-1.script-loader}/bin/loader $out/runtime.mrb "$PWD/fixture" >> $out/results
+    ${mobile-nixos.stage-1.script-loader}/bin/loader $out/power.mrb "$PWD/fixture" >> $out/results
     for mode in hold-release ask quit ordinary default-loop dark-ask dark-quit poweroff; do
       ${mobile-nixos.stage-1.script-loader}/bin/loader $out/splash.mrb "$mode" >> $out/results
     done

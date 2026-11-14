@@ -7,6 +7,29 @@ in
 {
   options.mobile.boot.stage-1.battery = {
     enable = lib.mkEnableOption "battery admission before normal root unlock and mounting";
+    externalPower = {
+      enable = lib.mkEnableOption "measured external-power boot admission below the capacity threshold";
+      charger = lib.mkOption {
+        type = supplyName;
+        default = "unconfigured";
+        description = "Exact protected USB charger name, with effective AICL and measured voltage.";
+      };
+      minimumInputCurrent = lib.mkOption {
+        type = lib.types.ints.between 1800000 5000000;
+        default = 1800000;
+        description = "Required programmed and effective input limits in microamps.";
+      };
+      minimumInputVoltage = lib.mkOption {
+        type = lib.types.ints.between 4500000 5500000;
+        default = 4500000;
+        description = "Minimum measured USB input voltage in microvolts.";
+      };
+      maximumInputVoltage = lib.mkOption {
+        type = lib.types.ints.between 4500000 5500000;
+        default = 5500000;
+        description = "Maximum measured USB input voltage in microvolts.";
+      };
+    };
     battery = lib.mkOption {
       type = supplyName;
       description = "Exact system battery name in /sys/class/power_supply.";
@@ -80,6 +103,16 @@ in
 
   config = lib.mkIf cfg.enable {
     assertions = [
+      {
+        assertion =
+          !cfg.externalPower.enable
+          || (
+            builtins.elem cfg.externalPower.charger cfg.inputs
+            && cfg.externalPower.minimumInputVoltage <= cfg.externalPower.maximumInputVoltage
+            && cfg.minimumVoltage >= 3600000
+          );
+        message = "External boot power requires a configured attachment supply, fixed 5 V bounds and at least 3.6 V battery voltage.";
+      }
       {
         assertion = cfg.inputs != [ ];
         message = "The stage-1 battery gate requires explicit charger attachment supplies.";

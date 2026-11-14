@@ -7,12 +7,12 @@ require "fileutils"
 require "tmpdir"
 
 ROOT = File.expand_path("..", __dir__)
-MODES = %w[recover no-resize backing-mount failed-poweroff disabled standalone]
+MODES = %w[recover no-resize backing-mount failed-poweroff external-power disabled standalone]
 unless ARGV[0]
   MODES.each do |mode|
     raise "Failed #{mode}" unless system(RbConfig.ruby, __FILE__, mode)
   end
-  puts "6 task resolver scenarios passed"
+  puts "7 task resolver scenarios passed"
   exit
 end
 mode = ARGV[0]
@@ -34,6 +34,7 @@ Configuration = {
     "enable" => mode != "disabled", "battery" => "gauge", "inputs" => ["charger", "typec"],
     "minimumCapacity" => 5, "resumeCapacity" => 10, "minimumVoltage" => 3_600_000,
     "stableSeconds" => 10, "unplugGraceSeconds" => 10, "backlights" => [], "brightnessPercent" => 5,
+    "externalPower" => {"enable" => mode == "external-power", "charger" => "charger"},
     "deferredMounts" => mode == "backing-mount" ? ["/run/initramfs/storage"] : [],
   },
   "standaloneRecovery" => mode == "standalone",
@@ -109,7 +110,10 @@ end
 class Hal::BootBattery::Reader
   def read
     $events << [:sample, $clock]
-    if $clock >= 20
+    if ARGV[0] == "external-power"
+      {capacity: 1, voltage: 3_600_000, online: true,
+       external_power: {eligible: true, sampled_at: $clock, capture_seconds: 0.1}}
+    elsif $clock >= 20
       {capacity: 10, voltage: 3_700_000, online: true}
     else
       {capacity: 2, voltage: 3_500_000, online: ARGV[0] != "failed-poweroff"}
@@ -138,6 +142,7 @@ class << File
   def write(path, data)
     raise "Unexpected write #{path}" unless path == "/run/boot/battery-gate.json"
     $events << [:gate_status, JSON.parse(data)["action"]]
+    $events << [:gate_reason, JSON.parse(data)["reason"]]
   end
 end
 class << FileUtils
@@ -165,13 +170,16 @@ Targets[:Environment]
 Targets[:Graphics].add_dependency(:Task, Tasks::UDev.instance)
 Targets[:SwitchRoot].add_dependency(:Task, Tasks::UDev.instance)
 Tasks::SwitchRoot.instance
-if %w[recover no-resize backing-mount failed-poweroff].include?(mode)
+if %w[recover no-resize backing-mount failed-poweroff external-power].include?(mode)
   Tasks::Mount.registry["/mnt"].refresh_lvm
 end
 Tasks.go
 
-if %w[recover no-resize backing-mount failed-poweroff].include?(mode)
-  raise "Expected held then admitted boot" unless $clock == 30 && $events.include?([:gate_status, "boot"])
+if %w[recover no-resize backing-mount failed-poweroff external-power].include?(mode)
+  expected_clock = mode == "external-power" ? 10 : 30
+  expected_reason = mode == "external-power" ? "external_power" : "battery_reserve"
+  raise "Admission reason missing" unless $events.include?([:gate_reason, expected_reason])
+  raise "Expected held then admitted boot" unless $clock == expected_clock && $events.include?([:gate_status, "boot"])
   admitted = $events.index([:gate_status, "boot"])
   resumed = $events.each_index.find { |i| i > admitted && $events[i] == [:battery_hold, nil] }
   raise "Splash did not resume at admission" unless resumed && resumed > admitted
