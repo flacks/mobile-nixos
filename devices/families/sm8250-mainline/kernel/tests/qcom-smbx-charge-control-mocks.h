@@ -276,7 +276,7 @@ struct smb_chip {
   unsigned int taper_voltage_uv;
   bool taper_bulk_ready, taper_latched, taper_terminated;
   unsigned int taper_prime_count;
-  u64 taper_prime_last_ms;
+  u64 taper_prime_last_ms, taper_prime_started_ms;
   bool higher_temperature_ready, higher_icl_invalid;
   unsigned long higher_awake_after;
   u64 higher_ready_after_ms;

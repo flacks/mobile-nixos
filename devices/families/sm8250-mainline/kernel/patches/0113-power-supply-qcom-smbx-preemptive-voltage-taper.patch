@@ -25,7 +25,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +	unsigned int taper_voltage_uv;
 +	bool taper_bulk_ready, taper_latched, taper_terminated;
 +	unsigned int taper_prime_count;
-+	u64 taper_prime_last_ms;
++	u64 taper_prime_last_ms, taper_prime_started_ms;
  	bool higher_temperature_ready, higher_icl_invalid;
  	unsigned long higher_awake_after;
  	u64 higher_ready_after_ms;
@@ -62,7 +62,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  		chip->safety_fault_latch = 0;
  		chip->safety_feed_valid = false;
  	}
-@@ -2141,6 +2150,142 @@
+@@ -2141,6 +2150,147 @@
  	return smb_safety_watchdog_check(chip);
  }
  
@@ -72,6 +72,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +	chip->taper_bulk_ready = false;
 +	chip->taper_prime_count = 0;
 +	chip->taper_prime_last_ms = 0;
++	chip->taper_prime_started_ms = 0;
 +}
 +
 +/* Only a successfully observed physical USB absence calls this reset. */
@@ -179,12 +180,16 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +		smb_taper_invalidate_prime(chip);
 +		return -EAGAIN;
 +	}
-+	/* Separation belongs to acquisitions, not to delayed I/O completion. */
-+	now = audit_started_ms;
-+	if (!chip->taper_prime_count || now > chip->taper_prime_last_ms + 15000) {
++	/* Bracket the loaded acquisitions conservatively: a delayed first
++	 * snapshot cannot shorten the minimum gap, nor extend the maximum gap.
++	 */
++	if (!chip->taper_prime_count ||
++	    audit_started_ms < chip->taper_prime_last_ms ||
++	    now > chip->taper_prime_started_ms + 15000) {
 +		chip->taper_prime_count = 1;
++		chip->taper_prime_started_ms = audit_started_ms;
 +		chip->taper_prime_last_ms = now;
-+	} else if (now >= chip->taper_prime_last_ms + 5000) {
++	} else if (audit_started_ms >= chip->taper_prime_last_ms + 5000) {
 +		chip->taper_prime_count = 2;
 +		chip->taper_bulk_ready = true;
 +	}
@@ -193,7 +198,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +
 +/* The opt-in starts conservatively until bulk admission is earned. */
 +static void smb_taper_cap(struct smb_chip *chip, unsigned int *fcc,
-+                          unsigned int *input)
++			  unsigned int *input)
 +{
 +	if (!chip->taper_voltage_uv ||
 +	    (chip->taper_bulk_ready && !chip->taper_latched && !chip->taper_terminated))
@@ -205,7 +210,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  /* Fresh conversions only; invalid skin data deny this rate, not lower charging. */
  static void smb_higher_rate_select(struct smb_chip *chip, unsigned int source_limit,
  				  bool active, int cell_temp, unsigned int *fcc,
-@@ -2180,6 +2325,7 @@
+@@ -2180,6 +2330,7 @@
  	if (higher_input >= 1800000)
  		*fcc = chip->higher_fcc_ua;
  	*input = higher_input;
@@ -213,7 +218,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  }
  
  /* One phase snapshot and one transaction own both selectors. Caller holds lock. */
-@@ -2204,8 +2350,9 @@
+@@ -2204,8 +2355,9 @@
  	enabled |= chip->fcc_resume_active && !chip->charge_control_inhibited;
  	action = smb_charge_control_decide(capacity, chip->charge_control_start,
  		chip->charge_control_end, chip->charge_control_inhibited, enabled);
@@ -225,7 +230,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	smb_higher_rate_select(chip, source_limit, active, cell_temp, &fcc, &input);
  	if (!step || !fcc || fcc % step || !input)
  		return -EINVAL;
-@@ -2250,11 +2397,64 @@
+@@ -2250,11 +2402,64 @@
  	return 0;
  }
  
@@ -234,7 +239,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 + * Return one when a conservative transaction must settle behind cutoffs.
 + */
 +static int smb_taper_final_admit(struct smb_chip *chip, unsigned int source_limit,
-+			       int capacity, int cell_temp, u64 *deadline_ms)
++				 int capacity, int cell_temp, u64 *deadline_ms)
 +{
 +	unsigned int fcc = chip->safety_fcc_sel * chip->match_data->fcc_step_ua;
 +	unsigned int input = chip->input_programmed_ua;
@@ -290,7 +295,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	const char *stage = "battery audit";
  	bool allow_hold, fcc_ready, active_charging = false, input_present = false;
  	int rc, stop_rc, cell_temp, cell_current, capacity;
-@@ -2314,6 +2514,11 @@
+@@ -2314,6 +2519,11 @@
  		if (!source_limit)
  			goto healthy;
  	}
@@ -302,7 +307,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	stage = "FCC preparation";
  	rc = chip->higher_input_ua ?
  		smb_higher_rate_prepare(chip, source_limit, capacity, cell_temp,
-@@ -2405,15 +2610,30 @@
+@@ -2405,15 +2615,30 @@
  			rc = -EAGAIN;
  		if (!rc)
  			rc = smb_safety_watchdog_check(chip);
@@ -334,7 +339,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  		if (rc)
  			goto unsafe;
  		chip->safety_input_held = false;
-@@ -2421,6 +2641,8 @@
+@@ -2421,6 +2646,8 @@
  	}
  	stage = "final watchdog deadline";
  	rc = smb_safety_watchdog_check(chip);
@@ -343,7 +348,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	if (rc)
  		goto unsafe;
  	if (chip->higher_input_ua && active_charging &&
-@@ -2900,12 +3122,20 @@
+@@ -2900,12 +3127,20 @@
  static irqreturn_t smb_handle_usb_plugin(int irq, void *data)
  {
  	struct smb_chip *chip = data;
@@ -364,7 +369,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  
  	if (chip->battery_psy) {
  		/* A source transition ends the previous charging cycle, even if
-@@ -3039,7 +3269,8 @@
+@@ -3039,7 +3274,8 @@
  	}
  
  	if (program_float_voltage) {
@@ -374,7 +379,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  		    float_voltage_uv > match_data->fv_max_uv) {
  			rc = dev_err_probe(chip->dev, -EINVAL,
  					   "float voltage %d uV outside %u-%u uV\n",
-@@ -3052,6 +3283,14 @@
+@@ -3052,6 +3288,14 @@
  		float_voltage_sel =
  			(float_voltage_uv - match_data->fv_min_uv) /
  			match_data->fv_step_uv;
@@ -383,13 +388,13 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +			float_voltage_sel * match_data->fv_step_uv ||
 +		     chip->taper_voltage_uv >= chip->safety_voltage_max)) {
 +			rc = dev_err_probe(chip->dev, -EINVAL,
-+				"taper requires 150 mV margin below effective float and a valid battery ceiling\n");
++					   "taper requires 150 mV margin below effective float and a valid battery ceiling\n");
 +			goto out_put_batt_info;
 +		}
  		chip->safety_fv_sel = float_voltage_sel;
  		rc = regmap_update_bits(chip->regmap,
  					chip->base + FLOAT_VOLTAGE_CFG,
-@@ -3520,6 +3759,7 @@
+@@ -3520,6 +3764,7 @@
  	     device_property_present(chip->dev, "qcom,active-charge-current-microamp") ||
  	     device_property_present(chip->dev, "qcom,higher-input-current-microamp") ||
  	     device_property_present(chip->dev, "qcom,higher-charge-current-microamp") ||
@@ -397,7 +402,7 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  	     device_property_present(chip->dev, "qcom,boot-input-current-microamp"))) {
  		rc = smb_safety_stop(chip);
  		if (rc)
-@@ -3615,6 +3855,25 @@
+@@ -3615,6 +3860,25 @@
  		if (IS_ERR(chip->charging_skin_chan))
  			return dev_err_probe(chip->dev, PTR_ERR(chip->charging_skin_chan),
  					     "missing charging skin sensor\n");

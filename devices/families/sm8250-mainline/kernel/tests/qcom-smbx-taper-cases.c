@@ -286,4 +286,79 @@ static void taper_interruption_cases(void)
         chip.safety_fcc_sel == 40 && chip.input_requested_ua == 1800000);
 }
 
+static void taper_acquisition_window_cases(void)
+{
+  const struct { int first_delay, second_delay, start_gap;bool bulk; } cases[] = {
+    {999,0,5000,false}, {999,0,5998,false}, {999,0,5999,true},
+    {0,999,4001,false}, {0,999,5000,true}, {0,0,15000,true},
+    {0,999,15000,false}, {999,0,15999,false}, {0,999,14001,true},
+  };
+  for (unsigned int n = 0; n < ARRAY_SIZE(cases); n++) {
+    taper_lower_running(4000000);jiffies += 5000;
+    unsigned long first_start = jiffies;
+    delay_prop = POWER_SUPPLY_PROP_PRESENT;io_delay = cases[n].first_delay;
+    if (smb_charge_control_apply(&chip)) abort();
+    jiffies = first_start + cases[n].start_gap;
+    delay_prop = POWER_SUPPLY_PROP_PRESENT;io_delay = cases[n].second_delay;
+    check("loaded acquisition windows obey both5second and15second boundaries",
+          !smb_charge_control_apply(&chip) && chip.taper_bulk_ready == cases[n].bulk);
+    delay_prop = -1;io_delay = 0;
+  }
+}
+
+static int taper_fail_kind;
+static void taper_tail_fail(int prop, int read_count)
+{
+  if (prop != POWER_SUPPLY_PROP_VOLTAGE_NOW || read_count != 4) return;
+  switch (taper_fail_kind) {
+  case 0: io.prop_error = prop;break;
+  case 1: io.write_error = CHARGING_ENABLE_CMD;break;
+  case 2: io.read_error = CHARGING_ENABLE_CMD;break;
+  case 3: io.write_error = USBIN_CMD_IL;break;
+  case 4: io.read_error = USBIN_CMD_IL;break;
+  }
+}
+/* Retain the independent reviewer's supplemental actual-C coverage. */
+static void taper_review_cases(void)
+{
+  for (int kind = 0; kind < 5; kind++) {
+    taper_bulk_running();chip.safety_input_held = chip.fcc_resume_active = true;
+    io.regs[USBIN_CMD_IL] |= USBIN_SUSPEND_BIT;
+    io.regs[CHARGING_ENABLE_CMD] &= ~CHARGING_ENABLE_CMD_BIT;
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+    io.prop_reads[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 0;
+    taper_fail_kind = kind;gauge_hook = taper_tail_fail;
+    int rc = smb_charge_control_apply(&chip);gauge_hook = NULL;
+    check("late voltage/getter/enable/input failure keeps both cutoffs",
+          rc < 0 && stopped() && !chip.taper_bulk_ready);
+    io.prop_error = io.write_error = io.read_error = -1;
+  }
+  taper_bulk_running();io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4250000;
+  if (smb_charge_control_apply(&chip)) abort();
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;jiffies += 5000;
+  if (smb_charge_control_apply(&chip)) abort();
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
+  check("software80percent stop remains distinct from hardware termination",
+        !smb_charge_control_apply(&chip) && stopped() && chip.taper_latched && !chip.taper_terminated);
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;io.regs[BATTERY_CHARGER_STATUS_1] = 7;
+  for (int n = 0; n < 4; n++) {
+    jiffies += 5000;if (smb_charge_control_apply(&chip)) abort();
+  }
+  check("same-source75percent resume retains exact tapered pair and original request",
+        !stopped() && chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000 &&
+        chip.input_requested_ua == 3000000);
+  taper_lower_running(4000000);jiffies += 5000;
+  if (smb_charge_control_apply(&chip)) abort();
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;jiffies += 5000;
+  check("source change discards incomplete prime",
+        !smb_charge_control_apply(&chip) && !chip.taper_bulk_ready && !chip.taper_prime_count);
+  taper_bulk_running();io.regs[BATTERY_CHARGER_STATUS_1] = 5;
+  if (smb_charge_control_apply(&chip)) abort();
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;io.regs[BATTERY_CHARGER_STATUS_1] = 7;
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;jiffies += 1000;
+  check("source change preserves unexpected termination hold",
+        !smb_charge_control_apply(&chip) && chip.taper_terminated &&
+        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
+}
+
 #undef abort
