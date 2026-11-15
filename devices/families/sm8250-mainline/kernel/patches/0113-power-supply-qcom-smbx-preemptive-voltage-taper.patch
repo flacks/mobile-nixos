@@ -1,0 +1,366 @@
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 15 Nov 2026 12:00:00 -0500
+Subject: [PATCH] power: supply: qcom-smbx: prime bulk and latch voltage taper
+
+Start unknown source sessions at the conservative pair. Earn bulk from
+distinct loaded samples, then latch a preemptive taper until verified USB
+removal. Contain unexpected early hardware termination separately.
+
+Acquire final voltage after blocking admission I/O and carry the original
+deadline through both physical release readbacks. Keep all independent
+safety and current-accounting protections in control.
+
+The OnePlus 8 voltage points are experimental, not calibrated compensation
+or qualification of the PMIC termination comparator.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -527,6 +527,10 @@
+ 	unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
+ 	bool active_fcc_temperature_ready;
+ 	unsigned int higher_input_ua, higher_fcc_ua;
++	unsigned int taper_voltage_uv;
++	bool taper_bulk_ready, taper_latched, taper_terminated;
++	unsigned int taper_prime_count;
++	u64 taper_prime_last_ms;
+ 	bool higher_temperature_ready, higher_icl_invalid;
+ 	unsigned long higher_awake_after;
+ 	u64 higher_ready_after_ms;
+@@ -837,6 +841,8 @@
+ 	return rc;
+ }
+ 
++static void smb_taper_invalidate_prime(struct smb_chip *chip);
++static void smb_taper_reset_source(struct smb_chip *chip);
+ static int smb5_set_current_limit(struct smb_chip *chip, unsigned int val);
+ 
+ static int smb_set_current_limit(struct smb_chip *chip, unsigned int val)
+@@ -1214,6 +1220,7 @@
+ /* Lifecycle faults end the cycle; physical rate changes use cutoff alone. */
+ static int smb_safety_stop(struct smb_chip *chip)
+ {
++	smb_taper_invalidate_prime(chip);
+ 	chip->fcc_resume_active = false;
+ 	chip->active_fcc_temperature_ready = false;
+ 	chip->higher_temperature_ready = false;
+@@ -1296,6 +1303,7 @@
+ /* Caller holds charge_control_lock. Preserve the original cutoff lifecycle. */
+ static int smb_hold_pause_input(struct smb_chip *chip)
+ {
++	smb_taper_invalidate_prime(chip);
+ 	chip->fcc_resume_active = false;
+ 	chip->active_fcc_temperature_ready = false;
+ 	chip->higher_temperature_ready = false;
+@@ -1678,6 +1686,7 @@
+ 		return rc;
+ 	*input_present = !!(reg & USBIN_PLUGIN_RT_STS_BIT);
+ 	if (!*input_present) {
++		smb_taper_reset_source(chip);
+ 		chip->safety_fault_latch = 0;
+ 		chip->safety_feed_valid = false;
+ 	}
+@@ -2141,6 +2150,142 @@
+ 	return smb_safety_watchdog_check(chip);
+ }
+ 
++/* Caller owns charge_control_lock; session latches have separate lifetime. */
++static void smb_taper_invalidate_prime(struct smb_chip *chip)
++{
++	chip->taper_bulk_ready = false;
++	chip->taper_prime_count = 0;
++	chip->taper_prime_last_ms = 0;
++}
++
++/* Only a successfully observed physical USB absence calls this reset. */
++static void smb_taper_reset_source(struct smb_chip *chip)
++{
++	smb_taper_invalidate_prime(chip);
++	chip->taper_latched = false;
++	chip->taper_terminated = false;
++}
++
++static int smb_taper_read_voltage(struct smb_chip *chip, int *uv, u64 *started_ms)
++{
++	union power_supply_propval value;
++	int rc;
++
++	*started_ms = ktime_to_ms(ktime_get_boottime());
++	rc = power_supply_get_property(chip->battery_psy,
++				       POWER_SUPPLY_PROP_VOLTAGE_NOW, &value);
++	if (rc)
++		return rc;
++	if (value.intval <= 0)
++		return -ERANGE;
++	if (value.intval >= chip->safety_voltage_max) {
++		chip->safety_fault_latch = -EOVERFLOW;
++		return -EOVERFLOW;
++	}
++	if (ktime_to_ms(ktime_get_boottime()) >= *started_ms + 1000)
++		return -EAGAIN;
++	*uv = value.intval;
++	return 0;
++}
++
++static int smb_taper_observe(struct smb_chip *chip, bool active,
++			     int capacity, int current_ua, u64 audit_started_ms)
++{
++	unsigned int state;
++	u64 sampled_ms, now;
++	bool enabled;
++	int rc, voltage;
++
++	if (!chip->taper_voltage_uv)
++		return 0;
++	/* Remember hardware termination before a software target independently
++	 * of voltage priming. Never turn its recharge loop into policy permission.
++	 */
++	if (capacity < chip->charge_control_end) {
++		rc = regmap_read(chip->regmap, chip->base + BATTERY_CHARGER_STATUS_1,
++				 &state);
++		if (rc)
++			return rc;
++		if ((state & BATTERY_CHARGER_STATUS_MASK) == SMB5_TERMINATE_CHARGE) {
++			rc = smb_get_charging_enabled(chip, &enabled);
++			if (rc)
++				return rc;
++			if (enabled && !chip->taper_terminated) {
++				chip->taper_terminated = true;
++				smb_taper_invalidate_prime(chip);
++				dev_warn(chip->dev,
++					 "hardware termination at %d%% before charge target; holding until USB removal\n",
++					 capacity);
++			}
++		}
++	}
++
++	rc = smb_taper_read_voltage(chip, &voltage, &sampled_ms);
++	if (rc) {
++		smb_taper_invalidate_prime(chip);
++		return rc;
++	}
++	if (voltage >= chip->taper_voltage_uv) {
++		chip->taper_latched = true;
++		smb_taper_invalidate_prime(chip);
++	}
++	if (chip->sleep_prepared)
++		smb_taper_invalidate_prime(chip);
++	if (chip->taper_terminated || chip->taper_latched || chip->taper_bulk_ready)
++		return 0;
++	if (!active || capacity >= chip->charge_control_end ||
++	    chip->sleep_prepared || chip->fcc_transition ||
++	    chip->input_programmed_ua != 1500000 ||
++	    chip->safety_fcc_sel * chip->match_data->fcc_step_ua != 1000000 ||
++	    current_ua < 800000 || current_ua > 1000000 ||
++	    voltage > chip->taper_voltage_uv - 100000) {
++		smb_taper_invalidate_prime(chip);
++		return 0;
++	}
++	rc = smb_get_charging_enabled(chip, &enabled);
++	if (!rc)
++		rc = regmap_read(chip->regmap, chip->base + BATTERY_CHARGER_STATUS_1,
++				 &state);
++	if (!rc)
++		rc = smb5_verify_current_limit_locked(chip);
++	if (rc) {
++		smb_taper_invalidate_prime(chip);
++		return rc;
++	}
++	if (!enabled || ((state & BATTERY_CHARGER_STATUS_MASK) != 3 &&
++			 (state & BATTERY_CHARGER_STATUS_MASK) != 4)) {
++		smb_taper_invalidate_prime(chip);
++		return 0;
++	}
++	now = ktime_to_ms(ktime_get_boottime());
++	if (now < audit_started_ms || now >= audit_started_ms + 1000 ||
++	    now >= sampled_ms + 1000) {
++		smb_taper_invalidate_prime(chip);
++		return -EAGAIN;
++	}
++	/* Separation belongs to acquisitions, not to delayed I/O completion. */
++	now = audit_started_ms;
++	if (!chip->taper_prime_count || now > chip->taper_prime_last_ms + 15000) {
++		chip->taper_prime_count = 1;
++		chip->taper_prime_last_ms = now;
++	} else if (now >= chip->taper_prime_last_ms + 5000) {
++		chip->taper_prime_count = 2;
++		chip->taper_bulk_ready = true;
++	}
++	return 0;
++}
++
++/* The opt-in starts conservatively until bulk admission is earned. */
++static void smb_taper_cap(struct smb_chip *chip, unsigned int *fcc,
++                          unsigned int *input)
++{
++	if (!chip->taper_voltage_uv ||
++	    (chip->taper_bulk_ready && !chip->taper_latched && !chip->taper_terminated))
++		return;
++	*fcc = min(*fcc, 1000000U);
++	*input = min(*input, 1500000U);
++}
++
+ /* Fresh conversions only; invalid skin data deny this rate, not lower charging. */
+ static void smb_higher_rate_select(struct smb_chip *chip, unsigned int source_limit,
+ 				  bool active, int cell_temp, unsigned int *fcc,
+@@ -2180,6 +2325,7 @@
+ 	if (higher_input >= 1800000)
+ 		*fcc = chip->higher_fcc_ua;
+ 	*input = higher_input;
++	smb_taper_cap(chip, fcc, input);
+ }
+ 
+ /* One phase snapshot and one transaction own both selectors. Caller holds lock. */
+@@ -2204,8 +2350,9 @@
+ 	enabled |= chip->fcc_resume_active && !chip->charge_control_inhibited;
+ 	action = smb_charge_control_decide(capacity, chip->charge_control_start,
+ 		chip->charge_control_end, chip->charge_control_inhibited, enabled);
+-	active = action == SMB_CHARGE_CONTROL_ENABLE ||
+-		(action == SMB_CHARGE_CONTROL_KEEP && enabled);
++	active = !chip->taper_terminated &&
++		(action == SMB_CHARGE_CONTROL_ENABLE ||
++		 (action == SMB_CHARGE_CONTROL_KEEP && enabled));
+ 	smb_higher_rate_select(chip, source_limit, active, cell_temp, &fcc, &input);
+ 	if (!step || !fcc || fcc % step || !input)
+ 		return -EINVAL;
+@@ -2250,11 +2397,64 @@
+ 	return 0;
+ }
+ 
++/* Voltage is acquired after the blocking rate/source/mode checks. A late
++ * sample can only demote, never earn a higher-rate interval after cutoff.
++ * Return one when a conservative transaction must settle behind cutoffs.
++ */
++static int smb_taper_final_admit(struct smb_chip *chip, unsigned int source_limit,
++			       int capacity, int cell_temp, u64 *deadline_ms)
++{
++	unsigned int fcc = chip->safety_fcc_sel * chip->match_data->fcc_step_ua;
++	unsigned int input = chip->input_programmed_ua;
++	u64 started_ms;
++	bool ready;
++	int rc, voltage;
++
++	if (!chip->taper_voltage_uv)
++		return 0;
++	rc = smb_taper_read_voltage(chip, &voltage, &started_ms);
++	if (rc && rc != -EAGAIN)
++		return rc;
++	if (rc) {
++		smb_taper_invalidate_prime(chip);
++	} else {
++		*deadline_ms = started_ms + 1000;
++		if (voltage >= chip->taper_voltage_uv) {
++			chip->taper_latched = true;
++			smb_taper_invalidate_prime(chip);
++		}
++	}
++	smb_taper_cap(chip, &fcc, &input);
++	if (rc || fcc / chip->match_data->fcc_step_ua != chip->safety_fcc_sel ||
++	    input != chip->input_programmed_ua) {
++		rc = smb_hold_cutoff(chip);
++		if (rc)
++			return rc;
++		/* A zero audit timestamp cannot finish an existing drain. */
++		rc = smb_higher_rate_prepare(chip, source_limit, capacity, cell_temp,
++					     0, 0, &ready);
++		return rc ? rc : 1;
++	}
++	return 0;
++}
++
++static int smb_taper_deadline(struct smb_chip *chip, u64 deadline_ms)
++{
++	if (!chip->taper_voltage_uv)
++		return 0;
++	if (!deadline_ms || ktime_to_ms(ktime_get_boottime()) >= deadline_ms) {
++		smb_taper_invalidate_prime(chip);
++		return -EAGAIN;
++	}
++	return 0;
++}
++
+ static int smb_charge_control_apply_locked(struct smb_chip *chip)
+ {
+ 	unsigned int source_limit = 0, current_limit;
+ 	unsigned long audit_started = jiffies;
+ 	u64 audit_started_ms = ktime_to_ms(ktime_get_boottime());
++	u64 taper_deadline_ms = 0;
+ 	const char *stage = "battery audit";
+ 	bool allow_hold, fcc_ready, active_charging = false, input_present = false;
+ 	int rc, stop_rc, cell_temp, cell_current, capacity;
+@@ -2314,6 +2514,11 @@
+ 		if (!source_limit)
+ 			goto healthy;
+ 	}
++	stage = "taper admission";
++	rc = smb_taper_observe(chip, !chip->charge_control_inhibited,
++			       capacity, cell_current, audit_started_ms);
++	if (rc)
++		goto unsafe;
+ 	stage = "FCC preparation";
+ 	rc = chip->higher_input_ua ?
+ 		smb_higher_rate_prepare(chip, source_limit, capacity, cell_temp,
+@@ -2405,15 +2610,30 @@
+ 			rc = -EAGAIN;
+ 		if (!rc)
+ 			rc = smb_safety_watchdog_check(chip);
++		if (!rc) {
++			stage = "final taper voltage";
++			rc = smb_taper_final_admit(chip, source_limit, capacity,
++						   cell_temp, &taper_deadline_ms);
++			if (rc > 0)
++				goto healthy;
++		}
++		if (!rc)
++			rc = smb_taper_deadline(chip, taper_deadline_ms);
+ 		if (!rc)
+ 			rc = smb_set_charging_enabled(chip, active_charging, NULL);
++		if (!rc)
++			rc = smb_taper_deadline(chip, taper_deadline_ms);
+ 		if (rc)
+ 			goto unsafe;
+ 		chip->fcc_resume_active = false;
+ 	}
+ 	if (chip->safety_input_held) {
+ 		stage = "USB input release";
+-		rc = smb_safety_update_bits(chip, USBIN_CMD_IL, USBIN_SUSPEND_BIT, 0);
++		rc = smb_taper_deadline(chip, taper_deadline_ms);
++		if (!rc)
++			rc = smb_safety_update_bits(chip, USBIN_CMD_IL, USBIN_SUSPEND_BIT, 0);
++		if (!rc)
++			rc = smb_taper_deadline(chip, taper_deadline_ms);
+ 		if (rc)
+ 			goto unsafe;
+ 		chip->safety_input_held = false;
+@@ -2421,6 +2641,8 @@
+ 	}
+ 	stage = "final watchdog deadline";
+ 	rc = smb_safety_watchdog_check(chip);
++	if (!rc)
++		rc = smb_taper_deadline(chip, taper_deadline_ms);
+ 	if (rc)
+ 		goto unsafe;
+ 	if (chip->higher_input_ua && active_charging &&
+@@ -2900,12 +3122,20 @@
+ static irqreturn_t smb_handle_usb_plugin(int irq, void *data)
+ {
+ 	struct smb_chip *chip = data;
++	unsigned int present;
+ 	int rc;
+ 
+ 	guard(mutex)(&chip->charge_control_lock);
+ 
+ 	if (smb_sleep_defer_locked(chip, true))
+ 		return IRQ_HANDLED;
++
++	if (chip->taper_voltage_uv) {
++		smb_taper_invalidate_prime(chip);
++		rc = regmap_read(chip->regmap, chip->base + INT_RT_STS, &present);
++		if (!rc && !(present & USBIN_PLUGIN_RT_STS_BIT))
++			smb_taper_reset_source(chip);
++	}
+ 
+ 	if (chip->battery_psy) {
+ 		/* A source transition ends the previous charging cycle, even if

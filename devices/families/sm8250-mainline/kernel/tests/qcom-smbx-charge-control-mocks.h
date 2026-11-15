@@ -99,6 +99,7 @@ static int unsafe_disarms, unprotected_releases, afp_sets, afp_clears;
 static int apsd_change_after, apsd_reads, apsd_new_value;
 static unsigned long jiffies, io_delay;
 static int delay_read_addr = -1, delay_write_addr = -1, delay_prop = -1;
+static void (*gauge_hook)(int prop, int read_count);
 #define time_after_eq(a, b) ((long)((a) - (b)) >= 0)
 struct fake_io {
   unsigned int regs[0x1000];
@@ -270,6 +271,10 @@ struct smb_chip {
   unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
   bool active_fcc_temperature_ready;
   unsigned int higher_input_ua, higher_fcc_ua;
+  unsigned int taper_voltage_uv;
+  bool taper_bulk_ready, taper_latched, taper_terminated;
+  unsigned int taper_prime_count;
+  u64 taper_prime_last_ms;
   bool higher_temperature_ready, higher_icl_invalid;
   unsigned long higher_awake_after;
   u64 higher_ready_after_ms;
@@ -457,6 +462,7 @@ static int power_supply_get_property(void *object, int prop,
   }
   struct fake_io *io = object;
   io->prop_reads[prop]++;
+  if (gauge_hook) gauge_hook(prop, io->prop_reads[prop]);
   if (prop == delay_prop) {
     jiffies += io_delay;
     delay_prop = -1;

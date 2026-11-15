@@ -13,6 +13,7 @@ import tempfile
 
 
 FUNCTIONS = """
+smb_taper_invalidate_prime smb_taper_reset_source
 smb_sleep_alarm smb_sleep_defer_locked smb_sleep_defer smb_sleep_defer_notification smb_cleanup_sleep
 smb_charge_control_decide smb_charge_control_next_inhibited
 smb_get_charging_enabled smb_set_charging_enabled smb_safety_update_bits
@@ -23,7 +24,8 @@ smb5_set_current_limit_locked smb5_set_current_limit smb_set_current_limit
 smb_source_round_limit smb_source_is_pd smb_usb_current_limit smb_source_default_limit
 smb_source_get_limit smb_source_apply_limit smb_sleep_apply_source_event smb_safety_watchdog_init
 smb_safety_check smb_charge_control_capacity smb_charge_control_apply_policy smb_hold_balance_sample
-smb_higher_rate_select smb_higher_rate_prepare
+smb_taper_read_voltage smb_taper_observe smb_taper_cap smb_higher_rate_select smb_higher_rate_prepare
+smb_taper_final_admit smb_taper_deadline
 smb_usb_hold_check smb_active_fcc_repair smb_active_fcc_prepare smb_charge_control_apply_locked smb_charge_control_apply
 smb_force_suspend smb_resume smb_sleep_source_wakes smb_sleep_independent_source
 smb_sleep_prepare smb_sleep_complete smb_suspend smb_freeze smb_shutdown
@@ -80,6 +82,10 @@ def harness(source):
     if prelude.count("/* @hold_balance_types@ */") != 1:
         raise ValueError("Missing fixture type insertion point")
     prelude = prelude.replace("/* @hold_balance_types@ */", types.group())
+    status = re.search(r"(?ms)^enum smb5_charger_status \{.*?^\};", source)
+    if not status:
+        raise ValueError("Missing actual SMB5 status enum")
+    prelude += "\n" + status.group() + "\n"
     actual = []
     for name in FUNCTIONS:
         matches = re.findall(
@@ -96,7 +102,9 @@ def harness(source):
     extra_cases = (HERE / "qcom-smbx-sleep-cases.c").read_text()
     assert cases.count("int main(void)") == 1
     higher_cases = (HERE / "qcom-smbx-higher-current-cases.c").read_text()
-    cases = cases.replace("int main(void)", extra_cases + "\n" + higher_cases + "\nint main(void)")
+    taper_cases = (HERE / "qcom-smbx-taper-cases.c").read_text()
+    cases = cases.replace("int main(void)", extra_cases + "\n" + higher_cases + "\n" + taper_cases + "\nint main(void)")
+    cases = cases.replace("  higher_rate_cases();", "  higher_rate_cases();\n  taper_initial_cases();\n  taper_priming_cases();\n  taper_latch_cases();\n  taper_termination_cases();\n  taper_final_cases();\n  taper_interruption_cases();")
     cases = cases.replace("  boottime_deadline_cases();", "  boottime_deadline_cases();\n  sleep_monitor_cases();")
     # Run the actual configuration portion of probe against inherited charging.
     # Later registration/IIO setup is outside this fixture; the boundary must

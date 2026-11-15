@@ -1,0 +1,289 @@
+/* Fatal fixture diagnostics include the real driver's last admission state. */
+static void taper_fixture_abort(const char *where, int line)
+{
+  fprintf(stderr, "taper fixture abort %s:%d error=%d fault=%d capacity=%d current=%d fcc=%u input=%u inhibited=%d terminated=%d\n",
+          where, line, chip.safety_error, chip.safety_fault_latch,
+          io.props[POWER_SUPPLY_PROP_CAPACITY], io.props[POWER_SUPPLY_PROP_CURRENT_NOW],
+          chip.safety_fcc_sel, chip.input_programmed_ua, chip.charge_control_inhibited,
+          chip.taper_terminated);
+  exit(2);
+}
+#define abort() taper_fixture_abort(__func__, __LINE__)
+/* Actual serialized driver behavior; no model of the proposed algorithm. */
+static void taper_initial_cases(void)
+{
+  higher_setup();
+  chip.higher_input_ua = chip.input_requested_ua = 3000000;
+  chip.taper_voltage_uv = 4250000;
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4000000;
+  check("unknown source starts at exact conservative pair",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000 &&
+        chip.input_requested_ua == 3000000);
+}
+
+static void taper_lower_running(int voltage)
+{
+  higher_setup();
+  chip.higher_input_ua = chip.input_requested_ua = 3000000;
+  chip.taper_voltage_uv = 4250000;
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = voltage;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += SMB_SAFETY_POLL_MS;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  if (smb_charge_control_apply(&chip) || stopped() ||
+      chip.safety_fcc_sel != 20 || chip.input_programmed_ua != 1500000) abort();
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 991000;
+  io.regs[BATTERY_CHARGER_STATUS_1] = 3;
+}
+static void taper_priming_cases(void)
+{
+  taper_lower_running(4150000);
+  jiffies += 5000;
+  check("one steady lower sample cannot earn bulk",
+        !smb_charge_control_apply(&chip) && chip.safety_fcc_sel == 20);
+  for (int n = 0; n < 5; n++)
+    if (smb_charge_control_apply(&chip)) abort();
+  check("rapid duplicates cannot earn bulk", chip.safety_fcc_sel == 20);
+  jiffies += 5000;
+  check("two distinct loaded samples at entry boundary earn bulk transaction",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.safety_fcc_sel == 40 && chip.input_programmed_ua == 3000000);
+  jiffies += 5000;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  check("earned bulk releases only after the existing drain",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        chip.safety_fcc_sel == 40 && chip.input_requested_ua == 3000000);
+
+  taper_lower_running(4150001);
+  for (int n = 0; n < 3; n++) {
+    jiffies += 5000;
+    if (smb_charge_control_apply(&chip)) abort();
+  }
+  check("one uV above entry stays conservative", chip.safety_fcc_sel == 20);
+
+  taper_lower_running(4000000);
+  jiffies += 5000; if (smb_charge_control_apply(&chip)) abort();
+  jiffies += 15001;
+  check("an expired priming gap starts a new interval",
+        !smb_charge_control_apply(&chip) && chip.safety_fcc_sel == 20);
+  jiffies += 5000;
+  check("a new complete interval after expiry can earn bulk",
+        !smb_charge_control_apply(&chip) && chip.safety_fcc_sel == 40);
+}
+
+static void taper_bulk_running(void)
+{
+  taper_lower_running(4000000);
+  for (int n = 0; n < 3; n++) {
+    jiffies += 5000;
+    if (n == 2) io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+    if (smb_charge_control_apply(&chip)) abort();
+  }
+  if (chip.safety_fcc_sel != 40 || stopped()) abort();
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 1500000;
+}
+static void taper_latch_cases(void)
+{
+  taper_bulk_running();
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4249999;
+  check("one uV below taper retains earned bulk",
+        !smb_charge_control_apply(&chip) && chip.safety_fcc_sel == 40);
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 76;
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4250000;
+  check("taper boundary selects exact lower pair behind cutoffs",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000 &&
+        !chip.charge_control_inhibited && chip.input_requested_ua == 3000000);
+  jiffies += 5000;io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  check("taper preserves an owned76percent cycle through drain",
+        !smb_charge_control_apply(&chip) && !stopped() && chip.safety_fcc_sel == 20);
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4000000;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 991000;
+  for (int n = 0; n < 4; n++) {
+    jiffies += 5000;if (smb_charge_control_apply(&chip)) abort();
+  }
+  check("relaxed voltage cannot promote a tapered session",
+        chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
+  union power_supply_propval stop={.intval=0},start={.intval=1};
+  if (smb_set_property(&psy,POWER_SUPPLY_PROP_STATUS,&stop)) abort();
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
+  if (smb_set_property(&psy,POWER_SUPPLY_PROP_STATUS,&start)) abort();
+  jiffies += 5000;if (smb_charge_control_apply(&chip)) abort();
+  check("manual stop does not clear tapered session",chip.safety_fcc_sel == 20);
+
+  taper_bulk_running();
+  if (smb_set_property(&psy,POWER_SUPPLY_PROP_STATUS,&stop)) abort();
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  check("an interrupted untapered session must re-prime",
+        !smb_set_property(&psy,POWER_SUPPLY_PROP_STATUS,&start) &&
+        chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
+
+  taper_bulk_running();
+  io.regs[INT_RT_STS] = 0;smb_handle_usb_plugin(0,&chip);
+  io.regs[INT_RT_STS] = USBIN_PLUGIN_RT_STS_BIT;smb_handle_usb_plugin(0,&chip);
+  jiffies += 5000;io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  check("verified removal discards old bulk eligibility",
+        !smb_charge_control_apply(&chip) && chip.safety_fcc_sel == 20 &&
+        chip.input_requested_ua == 3000000);
+}
+
+static void taper_termination_cases(void)
+{
+  taper_bulk_running();
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4000000;
+  io.regs[BATTERY_CHARGER_STATUS_1] = 5;
+  check("unexpected early hardware termination contains main charging",
+        !smb_charge_control_apply(&chip) &&
+        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
+        chip.charge_control_inhibited);
+  io.regs[BATTERY_CHARGER_STATUS_1] = 7;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  /* The existing held-current account needs its actual one-second cadence. */
+  for (int n = 0; n < 15; n++) {
+    jiffies += SMB_HOLD_SAMPLE_MS;
+    if (smb_charge_control_apply(&chip)) abort();
+    check("a terminated session never periodically restarts",
+          !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
+  }
+  chip.charge_control_start = 95;chip.charge_control_end = 100;
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 70;
+  check("SOC and settings cannot clear termination hold",
+        !smb_charge_control_apply(&chip) &&
+        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
+  union power_supply_propval stop={.intval=0},start={.intval=1};
+  if (smb_set_property(&psy,POWER_SUPPLY_PROP_STATUS,&stop)) abort();
+  if (smb_set_property(&psy,POWER_SUPPLY_PROP_STATUS,&start)) abort();
+  jiffies += 5000;
+  check("manual start cannot clear termination hold",
+        !smb_charge_control_apply(&chip) &&
+        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
+  io.regs[INT_RT_STS] = 0;smb_handle_usb_plugin(0,&chip);
+  io.regs[INT_RT_STS] = USBIN_PLUGIN_RT_STS_BIT;smb_handle_usb_plugin(0,&chip);
+  jiffies += 5000;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += 5000;
+  check("verified removal allows a new conservative session",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
+  taper_bulk_running();
+  io.regs[BATTERY_CHARGER_STATUS_1] = 5;
+  if (smb_charge_control_apply(&chip)) abort();
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = chip.safety_voltage_max;
+  check("termination hold does not mask overvoltage protection",
+        smb_charge_control_apply(&chip) == -EOVERFLOW && stopped());
+}
+
+static void taper_cross_after_skin(void)
+{
+  if (skin_reads == 2)
+    io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4250000;
+}
+static int taper_tail_kind, taper_late_reads;
+static void taper_tail_io(int prop, int read_count)
+{
+  if (prop != POWER_SUPPLY_PROP_VOLTAGE_NOW || read_count != 4) return;
+  taper_late_reads++;
+  if (taper_tail_kind == 0) delay_prop = prop;
+  if (taper_tail_kind == 1) delay_write_addr = CHARGING_ENABLE_CMD;
+  if (taper_tail_kind == 2) delay_read_addr = CHARGING_ENABLE_CMD;
+  if (taper_tail_kind == 3) delay_write_addr = USBIN_CMD_IL;
+  if (taper_tail_kind == 4) delay_read_addr = USBIN_CMD_IL;
+}
+static void taper_final_cases(void)
+{
+  taper_bulk_running();
+  skin_reads = 0;skin_hook = taper_cross_after_skin;
+  check("voltage crossing during final skin I/O cannot release bulk",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.taper_latched && chip.safety_fcc_sel == 20 &&
+        chip.input_programmed_ua == 1500000);
+  skin_hook = NULL;
+  for (int kind = 0; kind < 5; kind++) {
+    for (int delay = 999; delay <= 1000; delay++) {
+      taper_bulk_running();
+      /* A retained logical cycle is about to release physically held input. */
+      chip.safety_input_held = chip.fcc_resume_active = true;
+      io.regs[USBIN_CMD_IL] |= USBIN_SUSPEND_BIT;
+      io.regs[CHARGING_ENABLE_CMD] &= ~CHARGING_ENABLE_CMD_BIT;
+      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+      io.prop_reads[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 0;
+      taper_tail_kind = kind;taper_late_reads = 0;io_delay = delay;
+      gauge_hook = taper_tail_io;
+      int rc = smb_charge_control_apply(&chip);
+      gauge_hook = NULL;
+      check(delay == 999 ? "999ms late acquisition/tail still admits" :
+                          "1000ms getter/write/readback tail retains cutoffs",
+            taper_late_reads == 1 && (delay == 999 ? !rc && !stopped() :
+              stopped() && !chip.taper_bulk_ready));
+      delay_prop = delay_read_addr = delay_write_addr = -1;io_delay = 0;
+    }
+  }
+}
+
+static void taper_interruption_cases(void)
+{
+  taper_lower_running(4000000);
+  jiffies += 5000;
+  delay_prop = POWER_SUPPLY_PROP_CURRENT_NOW;io_delay = 1000;
+  check("a stale current snapshot cannot prime bulk",
+        smb_charge_control_apply(&chip) < 0 && stopped() && !chip.taper_prime_count);
+  delay_prop = -1;io_delay = 0;
+  taper_lower_running(4000000);jiffies += 5000;
+  if (smb_charge_control_apply(&chip)) abort();
+  jiffies += 4001;delay_prop = POWER_SUPPLY_PROP_VOLTAGE_NOW;io_delay = 999;
+  check("getter latency cannot turn a short sample interval into five seconds",
+        !smb_charge_control_apply(&chip) && !chip.taper_bulk_ready);
+  delay_prop = -1;io_delay = 0;
+  for (int current_ua = 799999; current_ua <= 1000001; current_ua += 200002) {
+    taper_lower_running(4000000);
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = current_ua;jiffies += 5000;
+    int rc = smb_charge_control_apply(&chip);
+    check("current outside the loaded entry interval cannot prime",
+          !chip.taper_prime_count && (current_ua <= 1000000 ? !rc : rc < 0 && stopped()));
+  }
+  taper_lower_running(4000000);io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 800000;
+  jiffies += 5000;if (smb_charge_control_apply(&chip)) abort();
+  jiffies += 15000;io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 1000000;
+  check("inclusive current and15second interval boundaries admit bulk",
+        !smb_charge_control_apply(&chip) && chip.taper_bulk_ready);
+
+  taper_lower_running(4000000);
+  jiffies += 5000;if (smb_charge_control_apply(&chip)) abort();
+  chip.sleep_prepared = true;
+  check("PM prepare discards incomplete priming",
+        !smb_charge_control_apply_locked(&chip) && !chip.taper_prime_count);
+  chip.sleep_prepared = false;
+  taper_bulk_running();chip.sleep_prepared = true;
+  check("PM prepare discards earned bulk eligibility",
+        !smb_charge_control_apply_locked(&chip) && !chip.taper_bulk_ready);
+  chip.sleep_prepared = false;
+
+  taper_bulk_running();io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4250000;
+  if (smb_charge_control_apply(&chip)) abort();
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  chip.sleep_prepared = true;
+  if (smb_charge_control_apply_locked(&chip)) abort();
+  chip.sleep_prepared = false;
+  smb_external_power_changed(&psy);
+  check("sleep and supplier notifications preserve tapered session",chip.taper_latched);
+  io.read_error = INT_RT_STS;smb_handle_usb_plugin(0,&chip);
+  check("failed physical presence read cannot clear taper",chip.taper_latched);
+  io.read_error = -1;
+
+  /* Same software path used before root unlock; no root service dependency. */
+  taper_lower_running(3600000);io.props[POWER_SUPPLY_PROP_CAPACITY] = 3;
+  chip.input_requested_ua = 1800000;
+  for (int n = 0; n < 3; n++) {
+    jiffies += 5000;
+    if (n == 2) io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+    if (smb_charge_control_apply(&chip)) abort();
+  }
+  check("low-SOC priming reaches unchanged1.8A boot power requirement",
+        !stopped() && chip.input_programmed_ua >= 1800000 &&
+        chip.safety_fcc_sel == 40 && chip.input_requested_ua == 1800000);
+}
+
+#undef abort
