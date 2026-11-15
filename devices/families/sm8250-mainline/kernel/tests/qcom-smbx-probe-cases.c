@@ -37,6 +37,93 @@ static void probe_setup(void)
   probe_properties.boot_input = 1800000;
   probe_properties.boot_error = 0;
   boot_input_cells = 1;
+  probe_properties.taper_present = false;
+  probe_properties.taper_uv = 4250000;
+  probe_properties.taper_error = 0;taper_cells = 1;battery_info_error = 0;
+}
+
+static void taper_probe_setup(void)
+{
+  probe_setup();probe_properties.taper_present = probe_properties.active = true;
+  probe_properties.higher_input_present = probe_properties.higher_fcc_present = true;
+}
+static void taper_config_cases(void)
+{
+  taper_probe_setup();
+  check("taper parses only behind inherited charging cutoffs",
+        !actual_probe_config(&probe_chip, &probe_match) && probe_cut_off() &&
+        probe_chip.taper_voltage_uv == 4250000);
+  for (int three = 0; three < 2; three++) {
+    for (int boot = 0; boot < 2; boot++) {
+      taper_probe_setup();probe_properties.higher_input = three ? 3000000 : 1800000;
+      probe_properties.boot_present = boot;sleep_monitor = true;
+      check("taper supports both hardware ceilings with unchanged optional boot intent",
+            !actual_probe_config(&probe_chip,&probe_match) && probe_cut_off() &&
+            probe_chip.higher_input_ua == (three ? 3000000U : 1800000U) &&
+            probe_chip.input_requested_ua == (boot ? 1800000U : 900000U));
+    }
+  }
+  for (int fault = 0; fault < 15; fault++) {
+    taper_probe_setup();
+    if (fault == 0) probe_properties.safety = false;
+    if (fault == 1) probe_properties.gauge = false;
+    if (fault == 2) probe_properties.supplier = false;
+    if (fault == 3) probe_properties.hold = false;
+    if (fault == 4) probe_properties.active = false;
+    if (fault == 5) probe_properties.higher_input_present = false;
+    if (fault == 6) probe_properties.higher_fcc_present = false;
+    if (fault == 7) watchdog_afp = false;
+    if (fault == 8) hold_balance = false;
+    if (fault == 9) probe_properties.taper_uv = 0;
+    if (fault == 10) probe_properties.taper_uv = 4249999;
+    if (fault == 11) probe_properties.taper_error = -EIO;
+    if (fault == 12) taper_cells = 2;
+    if (fault == 13) taper_cells = -EIO;
+    if (fault == 14) probe_properties.ceiling = false;
+    check("partial malformed taper opt-in is rejected with both cutoffs",
+          actual_probe_config(&probe_chip, &probe_match) < 0 && probe_cut_off());
+  }
+  for (int control = 0; control < 2; control++) {
+    for (int fault = 0; fault < 4; fault++) {
+      probe_setup();probe_properties.taper_present = true;
+      watchdog_afp = hold_balance = false;
+      probe_properties.safety = probe_properties.gauge = probe_properties.supplier = false;
+      probe_properties.ceiling = probe_properties.hold = false;
+      int reg = control ? CHARGING_ENABLE_CMD : USBIN_CMD_IL;
+      if (fault == 1) probe_io.write_error = reg;
+      if (fault == 2) probe_io.read_error = reg;
+      if (fault == 3) probe_io.ignored_write = reg;
+      check("taper property alone still attempts both early cutoffs before rejecting",
+            actual_probe_config(&probe_chip,&probe_match) < 0 &&
+            probe_io.input_writes && probe_io.charge_writes && (fault || probe_cut_off()));
+    }
+  }
+  taper_probe_setup();probe_match.gen = SMB2;
+  check("taper refuses unsupported generation without SMB5 writes",
+        actual_probe_config(&probe_chip,&probe_match) < 0 &&
+        !probe_io.input_writes && !probe_io.charge_writes);
+
+  for (int fault = 0; fault < 7; fault++) {
+    taper_probe_setup();
+    if (actual_probe_config(&probe_chip,&probe_match)) abort();
+    /* Independently exercise real battery initialization while parser is RED. */
+    probe_chip.taper_voltage_uv = 4250000;
+    battery_info = (struct power_supply_battery_info) {
+      .temp_alert_min=5,.temp_alert_max=45,.voltage_max_design_uv=4435000,
+      .constant_charge_voltage_max_uv=4400000,.constant_charge_current_max_ua=2000000,
+    };
+    if (fault == 1) battery_info.constant_charge_voltage_max_uv = 4399999;
+    if (fault == 2) probe_match.fv_step_uv = 30000;
+    if (fault == 3) battery_info.constant_charge_voltage_max_uv = 0;
+    if (fault == 4) battery_info.constant_charge_current_max_ua = 1000000;
+    if (fault == 5) battery_info_error = -ENODEV;
+    if (fault == 6) probe_match.fv_step_uv = 0;
+    struct power_supply supply = {.drv_data=&probe_chip,.num_supplies=1};
+    int rc = smb_power_supply_init(&supply);
+    check("taper validates effective float and complete battery limits while off",
+          (fault ? rc < 0 : !rc) && probe_cut_off() && !battery_info_refs);
+  }
+  probe_setup();
 }
 
 static void boot_input_config_cases(void)

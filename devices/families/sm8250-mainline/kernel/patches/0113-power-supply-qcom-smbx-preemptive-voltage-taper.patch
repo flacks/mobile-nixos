@@ -364,3 +364,62 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
  
  	if (chip->battery_psy) {
  		/* A source transition ends the previous charging cycle, even if
+@@ -3039,7 +3269,8 @@
+ 	}
+ 
+ 	if (program_float_voltage) {
+-		if (float_voltage_uv < match_data->fv_min_uv ||
++		if ((chip->taper_voltage_uv && !match_data->fv_step_uv) ||
++		    float_voltage_uv < match_data->fv_min_uv ||
+ 		    float_voltage_uv > match_data->fv_max_uv) {
+ 			rc = dev_err_probe(chip->dev, -EINVAL,
+ 					   "float voltage %d uV outside %u-%u uV\n",
+@@ -3052,6 +3283,14 @@
+ 		float_voltage_sel =
+ 			(float_voltage_uv - match_data->fv_min_uv) /
+ 			match_data->fv_step_uv;
++		if (chip->taper_voltage_uv &&
++		    (chip->taper_voltage_uv + 150000 > match_data->fv_min_uv +
++			float_voltage_sel * match_data->fv_step_uv ||
++		     chip->taper_voltage_uv >= chip->safety_voltage_max)) {
++			rc = dev_err_probe(chip->dev, -EINVAL,
++				"taper requires 150 mV margin below effective float and a valid battery ceiling\n");
++			goto out_put_batt_info;
++		}
+ 		chip->safety_fv_sel = float_voltage_sel;
+ 		rc = regmap_update_bits(chip->regmap,
+ 					chip->base + FLOAT_VOLTAGE_CFG,
+@@ -3520,6 +3759,7 @@
+ 	     device_property_present(chip->dev, "qcom,active-charge-current-microamp") ||
+ 	     device_property_present(chip->dev, "qcom,higher-input-current-microamp") ||
+ 	     device_property_present(chip->dev, "qcom,higher-charge-current-microamp") ||
++	     device_property_present(chip->dev, "qcom,higher-current-taper-microvolt") ||
+ 	     device_property_present(chip->dev, "qcom,boot-input-current-microamp"))) {
+ 		rc = smb_safety_stop(chip);
+ 		if (rc)
+@@ -3615,6 +3855,25 @@
+ 		if (IS_ERR(chip->charging_skin_chan))
+ 			return dev_err_probe(chip->dev, PTR_ERR(chip->charging_skin_chan),
+ 					     "missing charging skin sensor\n");
++	}
++
++	if (device_property_present(chip->dev, "qcom,higher-current-taper-microvolt")) {
++		rc = device_property_count_u32(chip->dev, "qcom,higher-current-taper-microvolt");
++		if (rc != 1)
++			return dev_err_probe(chip->dev, rc < 0 ? rc : -EINVAL,
++					     "taper requires one readable voltage cell\n");
++		rc = device_property_read_u32(chip->dev, "qcom,higher-current-taper-microvolt",
++					      &chip->taper_voltage_uv);
++		if (rc)
++			return dev_err_probe(chip->dev, rc, "invalid taper voltage\n");
++		if (chip->taper_voltage_uv != 4250000 || chip->gen != SMB5 ||
++		    !chip->safety_enabled || !chip->source_control ||
++		    !chip->safety_afp_enabled || !chip->usb_hold_enabled || !hold_balance ||
++		    chip->input_max_ua != 900000 || chip->active_fcc_ua != 1000000 ||
++		    (chip->higher_input_ua != 1800000 && chip->higher_input_ua != 3000000) ||
++		    chip->higher_fcc_ua != 2000000)
++			return dev_err_probe(chip->dev, -EINVAL,
++				"taper requires the complete protected higher-current configuration\n");
+ 	}
+ 
+ 	if (chip->safety_enabled) {

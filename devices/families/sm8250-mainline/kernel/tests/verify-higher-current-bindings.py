@@ -21,6 +21,7 @@ props=b["properties"]
 assert props["qcom,higher-input-current-microamp"]["enum"]==[1800000,3000000]
 assert props["qcom,higher-charge-current-microamp"]["const"]==2000000
 assert props["qcom,boot-input-current-microamp"]["const"]==1800000
+assert props["qcom,higher-current-taper-microvolt"]["const"]==4250000
 # Exercise new local constraints while the Linux schema owns common properties.
 s={"type":"object","properties":copy.deepcopy(props),
    "allOf":[x for x in b["allOf"] if "$ref" not in x],
@@ -49,6 +50,17 @@ assert not list(v.iter_errors(base)), list(v.iter_errors(base))
 assert not list(v.iter_errors(high)), list(v.iter_errors(high))
 high3=high|{"qcom,higher-input-current-microamp":3000000}
 assert not list(v.iter_errors(high3)), list(v.iter_errors(high3))
+taper=high|{"qcom,higher-current-taper-microvolt":4250000}
+assert not list(v.iter_errors(taper)), list(v.iter_errors(taper))
+assert not list(v.iter_errors(taper|{"qcom,higher-input-current-microamp":3000000}))
+for key in ["qcom,software-charge-safety","qcom,fuel-gauge","monitored-battery",
+            "power-supplies","input-current-limit-microamp","qcom,usb-powered-charge-hold",
+            "qcom,active-charge-current-microamp","qcom,higher-input-current-microamp",
+            "qcom,higher-charge-current-microamp"]:
+    x=copy.deepcopy(taper);del x[key]
+    assert list(v.iter_errors(x)), x
+for voltage in [0,4150000,4249999,4250001,4400000]:
+    assert list(v.iter_errors(taper|{"qcom,higher-current-taper-microvolt":voltage}))
 boot=high|{"qcom,boot-input-current-microamp":1800000}
 assert not list(v.iter_errors(boot)), list(v.iter_errors(boot))
 assert not list(v.iter_errors(high3|{"qcom,boot-input-current-microamp":1800000}))
@@ -75,6 +87,7 @@ else:
     assert "qcom,boot-input-current-microamp" not in text, "ordinary startup intent must stay absent"
 assert re.search(r'&pm8150b_adc\s*\{\s*channel@4d\s*\{[^}]*reg = <ADC5_AMUX_THM1_100K_PU>;[^}]*qcom,pre-scaling = <1 1>;[^}]*qcom,ratiometric;[^}]*qcom,hw-settle-time = <200>;[^}]*label = "charging_skin_therm";',text,re.S)
 if a.higher_opt_in:
+    assert re.search(r'qcom,higher-current-taper-microvolt\s*=\s*<4250000>;',text)
     for name,value in (("input-current-limit-microamp",900000),
                        ("qcom,active-charge-current-microamp",1000000),
                        ("qcom,higher-input-current-microamp",a.input_ceiling),
@@ -84,5 +97,6 @@ if a.higher_opt_in:
     assert '"usbin_i", "usbin_v", "charging_skin"' in text
     print("PASS: focused schema cases, passive sensor and selected paired higher-current DTS; input ceiling",a.input_ceiling)
 else:
+    assert "qcom,higher-current-taper-microvolt" not in text, "ordinary DTS must not opt into taper"
     assert "qcom,higher-input-current-microamp" not in text, "ordinary DTS must not opt into higher charging"
     print("PASS: focused schema cases and passive PM8150B THM1 mapping; ordinary higher opt-in remains absent")

@@ -104,7 +104,7 @@ def harness(source):
     higher_cases = (HERE / "qcom-smbx-higher-current-cases.c").read_text()
     taper_cases = (HERE / "qcom-smbx-taper-cases.c").read_text()
     cases = cases.replace("int main(void)", extra_cases + "\n" + higher_cases + "\n" + taper_cases + "\nint main(void)")
-    cases = cases.replace("  higher_rate_cases();", "  higher_rate_cases();\n  taper_initial_cases();\n  taper_priming_cases();\n  taper_latch_cases();\n  taper_termination_cases();\n  taper_final_cases();\n  taper_interruption_cases();")
+    cases = cases.replace("  higher_rate_cases();", "  higher_rate_cases();\n  taper_initial_cases();\n  taper_priming_cases();\n  taper_latch_cases();\n  taper_termination_cases();\n  taper_final_cases();\n  taper_interruption_cases();\n  taper_config_cases();")
     cases = cases.replace("  boottime_deadline_cases();", "  boottime_deadline_cases();\n  sleep_monitor_cases();")
     # Run the actual configuration portion of probe against inherited charging.
     # Later registration/IIO setup is outside this fixture; the boundary must

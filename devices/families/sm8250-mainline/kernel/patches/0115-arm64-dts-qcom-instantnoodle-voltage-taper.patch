@@ -1,0 +1,21 @@
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 15 Nov 2026 12:00:00 -0500
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: select guarded voltage taper
+
+Use the experimental voltage boundary only with the complete protected
+higher-current policy. Keep ordinary configurations and boot arguments
+unchanged. This does not qualify the PMIC termination comparator.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -1455,6 +1455,7 @@
+ 			qcom,usb-powered-charge-hold;
+ 			qcom,charge-control-start-threshold = <75>;
+ 			qcom,charge-control-end-threshold = <80>;
++			qcom,higher-current-taper-microvolt = <4250000>;
+ 		};
+ 	};
+ };

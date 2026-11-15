@@ -184,10 +184,10 @@ struct power_supply_battery_info {
   int constant_charge_voltage_max_uv, constant_charge_current_max_ua;
 };
 static struct power_supply_battery_info battery_info;
-static int battery_info_refs;
+static int battery_info_refs, battery_info_error;
 static int power_supply_get_battery_info(struct power_supply *psy,
                                         struct power_supply_battery_info **info)
-{ *info = &battery_info; battery_info_refs++; return 0; }
+{ if (battery_info_error) return battery_info_error; *info = &battery_info; battery_info_refs++; return 0; }
 static void power_supply_put_battery_info(struct power_supply *psy,
                                          struct power_supply_battery_info *info)
 { if (info != &battery_info || battery_info_refs != 1) abort(); battery_info_refs--; }
@@ -227,10 +227,12 @@ static void pm_system_wakeup(void) { hard_wakes++; }
 static bool device_may_wakeup(struct device *dev)
 { return dev && dev->may_wake; }
 static int boot_input_cells = 1;
+static int taper_cells = 1;
 static int device_property_count_u32(void *dev, const char *name)
 {
   (void)dev;
   if (!strcmp(name, "qcom,boot-input-current-microamp")) return boot_input_cells;
+  if (!strcmp(name, "qcom,higher-current-taper-microvolt")) return taper_cells;
   if (strcmp(name, "power-supplies")) abort();
   return sleep_source_count;
 }
@@ -292,6 +294,9 @@ static struct {
   bool boot_present;
   unsigned int boot_input;
   int boot_error;
+  bool taper_present;
+  unsigned int taper_uv;
+  int taper_error;
 } probe_properties;
 static bool device_property_read_bool(void *dev, const char *name) {
   if (!strcmp(name, "qcom,software-charge-safety")) return probe_properties.safety;
@@ -299,6 +304,7 @@ static bool device_property_read_bool(void *dev, const char *name) {
   abort();
 }
 static bool device_property_present(void *dev, const char *name) {
+  if (!strcmp(name, "qcom,higher-current-taper-microvolt")) return probe_properties.taper_present;
   if (!strcmp(name, "qcom,boot-input-current-microamp")) return probe_properties.boot_present;
   if (!strcmp(name, "qcom,fuel-gauge")) return probe_properties.gauge;
   if (!strcmp(name, "power-supplies")) return probe_properties.supplier;
@@ -309,6 +315,10 @@ static bool device_property_present(void *dev, const char *name) {
   abort();
 }
 static int device_property_read_u32(void *dev, const char *name, unsigned int *value) {
+  if (!strcmp(name, "qcom,higher-current-taper-microvolt")) {
+    if (probe_properties.taper_error) return probe_properties.taper_error;
+    *value = probe_properties.taper_uv;return 0;
+  }
   if (!strcmp(name, "qcom,boot-input-current-microamp")) {
     if (probe_properties.boot_error) return probe_properties.boot_error;
     *value = probe_properties.boot_input;

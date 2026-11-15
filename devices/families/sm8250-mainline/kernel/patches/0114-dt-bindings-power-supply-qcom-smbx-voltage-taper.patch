@@ -1,0 +1,50 @@
+From: Jean Lucas <jean@4ray.co>
+Date: Sun, 15 Nov 2026 12:00:00 -0500
+Subject: [PATCH] dt-bindings: power: supply: describe guarded SMB5 voltage taper
+
+Use the experimental voltage boundary only with the complete protected
+higher-current policy. Keep ordinary configurations and boot arguments
+unchanged. This does not qualify the PMIC termination comparator.
+
+Signed-off-by: Jean Lucas <jean@4ray.co>
+---
+diff --git a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+--- a/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
++++ b/Documentation/devicetree/bindings/power/supply/qcom,pmi8998-charger.yaml
+@@ -82,6 +82,19 @@
+       watchdog AFP, held-current accounting and sleep monitoring enabled.
+       This does not program a higher rate directly or bypass qualification.
+ 
++  qcom,higher-current-taper-microvolt:
++    const: 4250000
++    description: |
++      Experimental SMB5 preemptive voltage taper using a direct fuel-gauge
++      acquisition. Unknown source sessions start at at most 1.5 A input and
++      1 A battery current. Two distinct loaded samples at or below 4.15 V
++      can earn bulk admission. A fresh sample at 4.25 V latches the lower
++      pair until physical USB removal. Runtime validation requires at least
++      150 mV below the effective quantized float, explicit battery limits,
++      watchdog AFP and held-current accounting. Early hardware termination
++      below the software target instead holds battery charging off until
++      physical removal. This is not a battery-full threshold or calibration.
++
+   qcom,higher-input-current-microamp:
+     enum: [1800000, 3000000]
+     description: |
+@@ -194,6 +207,16 @@
+ additionalProperties: false
+ 
+ dependentRequired:
++  qcom,higher-current-taper-microvolt:
++    - qcom,higher-input-current-microamp
++    - qcom,higher-charge-current-microamp
++    - qcom,software-charge-safety
++    - qcom,fuel-gauge
++    - monitored-battery
++    - power-supplies
++    - input-current-limit-microamp
++    - qcom,usb-powered-charge-hold
++    - qcom,active-charge-current-microamp
+   qcom,boot-input-current-microamp:
+     - qcom,higher-input-current-microamp
+     - qcom,higher-charge-current-microamp
