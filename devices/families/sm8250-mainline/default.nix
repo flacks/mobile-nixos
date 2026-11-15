@@ -34,6 +34,7 @@ let
           # Extended voice kernels may select hardware after capturing this
           # package. Their apply hook uses this owned, deduplicated DTS delta.
           qcomSmbxHigherCurrentDtbPatch = ./kernel/patches/0107-arm64-dts-qcom-instantnoodle-higher-current-opt-in.patch;
+          qcomSmbxTaperDtbPatch = ./kernel/patches/0115-arm64-dts-qcom-instantnoodle-voltage-taper.patch;
           qcomSmbxInput3ADtbPatch = ./kernel/patches/0112-arm64-dts-qcom-instantnoodle-3a-input-profile.patch;
           qcomSmbxInputCurrentCeiling = higherInputCurrent;
           qcomSmbxBootInputDtbPatch = ./kernel/patches/0109-arm64-dts-qcom-instantnoodle-boot-higher-request.patch;
@@ -44,6 +45,8 @@ let
             qcomSmbxHigherCurrent = true;
             qcomSmbxInput3A = true;
             qcomSmbxHigherCurrentDtb = higherCurrentCharging;
+            qcomSmbxVoltageTaper = true;
+            qcomSmbxVoltageTaperDtb = higherCurrentCharging;
             qcomSmbxBootInputRequest = true;
           };
         };
