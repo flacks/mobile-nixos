@@ -6,11 +6,47 @@
 }:
 
 let
+  stage1 = config.mobile.boot.stage-1;
+  inherit (stage1.luks) unlockProviders;
   inherit (config.boot.initrd) luks;
-  providers = config.mobile.boot.stage-1.luks.unlockProviders;
+  # Older Mobile configurations may still declare NixOS initrd devices.
+  # Read only the fields the Mobile init uses.
+  devices = lib.mapAttrs (_: device: {
+    inherit (device) device allowDiscards bypassWorkqueues;
+    fallbackToPassword = device.fallbackToPassword or false;
+  }) luks.devices // stage1.luks.devices;
+  enabled = devices != { } || luks.forceLuksSupportInInitrd;
 in
 
 {
+  options.mobile.boot.stage-1.luks.devices = lib.mkOption {
+    default = { };
+    type = lib.types.attrsOf (lib.types.submodule {
+      options = {
+        device = lib.mkOption {
+          type = lib.types.str;
+          description = "Path of the encrypted volume to open.";
+        };
+        allowDiscards = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Allow discards on the unlocked mapping.";
+        };
+        bypassWorkqueues = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Bypass dm-crypt's read and write workqueues.";
+        };
+        fallbackToPassword = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+          description = "Prompt for a recovery passphrase if the unlock provider fails.";
+        };
+      };
+    });
+    description = "LUKS volumes opened by Mobile NixOS stage 1, indexed by mapping name.";
+  };
+
   options.mobile.boot.stage-1.luks.unlockProviders = lib.mkOption {
     default = { };
     type = lib.types.attrsOf (
@@ -27,7 +63,7 @@ in
               must not print a key. It must create the mapping before returning
               success. No shell is used; include the executable in extraUtils.
               Failure prompts for a passphrase only when the corresponding
-              boot.initrd.luks.devices entry enables fallbackToPassword.
+              Mobile LUKS device enables fallbackToPassword.
             '';
           };
           mounts = lib.mkOption {
@@ -48,16 +84,19 @@ in
 
   config = lib.mkMerge [
     {
-      assertions = lib.mapAttrsToList (name: _: {
-        assertion = builtins.hasAttr name luks.devices;
-        message = "LUKS unlock provider '${name}' has no boot.initrd.luks.devices entry.";
-      }) providers;
+      assertions = lib.optional stage1.enable {
+        assertion = stage1.gui.enable || !enabled;
+        message = "With the Mobile NixOS stage-1, the boot GUI needs to be enabled to use LUKS.";
+      } ++ lib.mapAttrsToList (name: _: {
+        assertion = builtins.hasAttr name devices;
+        message = "LUKS unlock provider '${name}' has no stage-1 LUKS device.";
+      }) unlockProviders;
     }
-    (lib.mkIf (luks.devices != { } || luks.forceLuksSupportInInitrd) {
+    (lib.mkIf enabled {
       mobile.boot.stage-1 = {
         bootConfig = {
-          luksDevices = luks.devices;
-          luksUnlockProviders = providers;
+          luksDevices = devices;
+          luksUnlockProviders = unlockProviders;
         };
         kernel = {
           modules = [ "dm_mod" ];

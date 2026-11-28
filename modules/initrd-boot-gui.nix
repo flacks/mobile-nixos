@@ -9,7 +9,6 @@ let
     types
   ;
   cfg = config.mobile.boot.stage-1.gui;
-  inherit (config.boot.initrd) luks;
   minimalX11Config = pkgs.runCommand "minimalX11Config" {
     allowedReferences = [ "out" ];
   } ''
@@ -72,17 +71,6 @@ in
   };
 
   config = mkIf (config.mobile.boot.stage-1.enable) (mkMerge [
-    {
-      assertions = [
-        {
-          # When the Mobile NixOS stage-1 is in use, valid configurations are either:
-          #   - GUI enabled (luks or not, don't care).
-          #   - No LUKS.
-          assertion = cfg.enable || (luks.devices == {} && !luks.forceLuksSupportInInitrd);
-          message = "With the Mobile NixOS stage-1, the boot GUI needs to be enabled to use LUKS.";
-        }
-      ];
-    }
     (mkIf cfg.enable {
       mobile.boot.stage-1.contents = [
         {

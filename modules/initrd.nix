@@ -328,9 +328,7 @@ in
 
     config = mkIf config.mobile.boot.stage-1.enable {
       boot.initrd.enable = false;
-      # Mobile supplies its own MRuby init. Upstream LUKS assertions must not
-      # apply systemd-stage-1 policy to this initrd's passphrase recovery.
-      boot.initrd.systemd.enable = false;
+      # Mobile supplies its own MRuby init.
 
       # This isn't even used in our initrd...
       boot.supportedFilesystems = lib.mkOverride 10 [ ];
