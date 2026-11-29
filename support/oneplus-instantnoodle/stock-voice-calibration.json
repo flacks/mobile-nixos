@@ -22,8 +22,8 @@
   },
   "headers": {
     "oneplus8-voice-stream-data.h": {
-      "bytes": 8611,
-      "sha256": "a4d9de46244117155d56ed736b008eba7df29a472912dbec79a76bfe5d51b7eb"
+      "bytes": 8604,
+      "sha256": "b6c951b83a525f82200498c622163e521658760f22c39ce134fd3e59e5e063d9"
     },
     "oneplus8-voice-device-data.h": {
       "bytes": 6510,
@@ -35,8 +35,8 @@
     }
   },
   "archive": {
-    "name": "oneplus8-voice-calibration-v1.tar.xz",
-    "bytes": 7880,
-    "sha256": "6a55ad2215c4518acd606ebccf73cf0b12611830d0eed8901aca5acf274a0e85"
+    "name": "oneplus8-voice-calibration-v2.tar.xz",
+    "bytes": 7856,
+    "sha256": "78bbc7b8c39e69ab466d8f8676b8cf386030d7c239470f7dad286c45fb3607e5"
   }
 }

@@ -8,7 +8,7 @@
 
 **Tech stack:** Kernel C, Nix patch ordering, DT YAML, actual-C injected-I/O fixtures, native aarch64 Nix builds.
 
-**Spec:** `../specs/2026-11-15-oneplus8-voltage-taper-design.md`, owner-approved SHA `ef1e93cbfb066d8f57c04aac4d8763bc2050ceb3989c8c21a69d711b9ac82dec`; fresh design review and implementation criteria are in the voltage-taper artifact directory.
+**Spec:** `../specs/2026-11-15-oneplus8-voltage-taper-design.md`, SHA-256 of the originally approved revision `ef1e93cbfb066d8f57c04aac4d8763bc2050ceb3989c8c21a69d711b9ac82dec`; fresh design review and implementation criteria are in the voltage-taper artifact directory.
 
 ## Global constraints
 
@@ -19,7 +19,7 @@
 - Fresh late voltage-to-final-enable/input-release budget is strictly less than 1,000 boottime ms, credited before acquisition and checked after trailing I/O. No timestamp extension.
 - Taper/termination reset requires successful direct physical USB-absence evidence. Unknown initialization starts conservatively. Suspend, cutoff, user settings or supplier notifications alone do not clear a latch.
 - Source scope: implementation, tests, local commits/integration and native builds. No push, phone connection/action, reset, reboot or current request is authorized by this plan.
-- ARM compilation only on Ideal/Pyrocene, persistent `/var/cache/ccache`, exact derivation gate and local jobs zero. Author/committer Jean Lucas <jean@4ray.co>.
+- Use a native AArch64 builder, persistent `/var/cache/ccache`, exact derivation checks and zero local build jobs.
 
 ## Review focus
 
@@ -81,7 +81,7 @@ Private state must independently distinguish unknown/priming, earned bulk, latch
 - [ ] Run final full relevant checks once; independently review the concrete branch and all seven fresh-design implementation criteria. Address reproduced findings with RED/GREEN before proceeding.
 - [ ] Commit with the required author, then integrate the exact reviewed source into the canonical Mobile checkout without reset/force/push. Preserve unrelated generated files. Verify clean tracked source and ancestry before native build.
 - [ ] Evaluate normal production configurations with an explicit local canonical Mobile source override, without writing locks or changing private profiles/pins. Record exact source SHA/NAR, kernel derivations, flags, assertions and the unchanged 5%/1.8 A boot gate and <=511-byte command line.
-- [ ] Before every kernel realization, derive the exact ccache wrapper and prove persistent cache/arch/local-jobs-zero. Reuse the verified normal-build gate structure, not a stale recorded approval. Build only native ARM with explicit Ideal/Pyrocene builders and retain outputs with owned GC roots.
+- [ ] Before every kernel realization, derive the exact ccache wrapper and prove persistent cache/arch/local-jobs-zero. Reuse the verified normal-build gate structure, not a stale recorded approval. Build only native ARM with explicitly configured native builders and retain outputs with owned GC roots.
 - [ ] Inspect final kernel/DT/module/build identities and rerun only checks affected by new changes or failures. Update task22 Doing, evidence, XWiki and notes. Prepare a concrete future hardware packet separately; do not stage or run it under source approval.
 
 ## Execution decision and self-review

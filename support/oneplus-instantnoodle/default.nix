@@ -11,7 +11,7 @@
 
 stdenvNoCC.mkDerivation {
   pname = "oneplus8-owner-tools";
-  version = "0.8";
+  version = "0.9";
 
   src = lib.fileset.toSource {
     root = ./.;

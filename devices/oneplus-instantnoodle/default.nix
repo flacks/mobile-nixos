@@ -12,7 +12,7 @@
     ./usb-data-role.nix
   ];
 
-  networking.hostName = "chimera";
+  networking.hostName = lib.mkDefault "instantnoodle";
 
   mobile.device = {
     name = "oneplus-instantnoodle";

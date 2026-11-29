@@ -13,7 +13,7 @@ can assist a limited source. Keep the current-sign guard, thermal/voltage
 cutoffs and AFP/deadline protections. Add the failing stage to cutoff logs.
 
 Host actual-source regression: 524 checks. Physical legacy-source charging
-and lower-budget holding on this candidate remain to qualify on Chimera.
+and lower-budget holding still need qualification on a OnePlus 8.
 
 diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 --- a/drivers/power/supply/qcom_smbx.c

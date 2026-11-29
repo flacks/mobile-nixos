@@ -189,7 +189,7 @@ static void make_entry32(unsigned char entry[TEST_EFS_ENTRY32_SIZE],
 {
 	assert(partition_index < EFS_PARTITION_COUNT);
 	memset(entry, 0, TEST_EFS_ENTRY32_SIZE);
-	/* Reproduce the save preference observed on Chimera's EFS endpoint. */
+	/* Reproduce the save preference observed on a OnePlus 8 EFS endpoint. */
 	test_store_le32(entry, 0u);
 	test_store_le32(entry + 4u, address);
 	test_store_le32(entry + 8u, (uint32_t)TEST_EFS_PARTITION_SIZE);

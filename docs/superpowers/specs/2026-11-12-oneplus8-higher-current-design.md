@@ -6,7 +6,7 @@ Status: proposed source design, awaiting owner approval. No implementation or ne
 
 ## Intent and decisions
 
-The owner prioritized higher charging current over boot-argument cleanup and selected the stock-referenced target: up to **1.8 A USB input and 2 A battery FCC at fixed 5 V**. Preserve the user's 75/80 thresholds, power mode, radios and suspend settings. Qualify on Chimera before Crystal.
+The owner prioritized higher charging current over boot-argument cleanup and selected the stock-referenced target: up to **1.8 A USB input and 2 A battery FCC at fixed 5 V**. Preserve the user's 75/80 thresholds, power mode, radios and suspend settings. Qualify on one development handset before testing a second unit.
 
 Improve on the qualified approximately 4.27 W input and 0.60–0.62 A net battery current. A 1.8 A input allowance gives a nominal 9 W input ceiling; actual battery power/current still depend on conversion, cable loss, battery voltage and phone load. Do not promise 9 W into the battery or measured 2 A charging.
 
@@ -93,7 +93,7 @@ Use existing source/safety/sleep/user-intent lifecycle, not another rate-owning 
 
 Develop in a descriptive worktree based on `a7c928ec`. Driver work is in reconstructed `qcom_smbx.c`; extend its maintained patches and actual-C fixtures, not a disconnected copy. Extend the existing `qcom,smb2` binding conditionally. Add the real passive sensor to OnePlus8 DTS; higher opt-in and 2 A battery ceiling belong to the canary first.
 
-Preserve each device's exact qualified configuration and USB/Wi-Fi/Waydroid flavor. No new command-line flag. Author patches as **Jean Lucas <jean@4ray.co>**. Review exact source and integrate into the canonical checkout before deployment builds. Compile ARM only on Ideal/Pyrocene with verified production persistent ccache and local jobs disabled. Focused Kbuild may precede the complete image; no live replacement of shared ADC/charger owners.
+Preserve each device's exact qualified configuration and USB/Wi-Fi/Waydroid flavor. No new command-line flag. Review exact source and integrate into the canonical checkout before deployment builds. Compile ARM on a native AArch64 builder with verified persistent ccache and local jobs disabled. Focused Kbuild may precede the complete image; no live replacement of shared ADC/charger owners.
 
 ## Verification and later canary
 
@@ -101,9 +101,9 @@ Use vertical actual-C regression cases, retaining inherited legacy/1 A cases. Co
 
 Validate bindings, exact source reconstruction and DT mapping; run focused native Kbuild/modpost; obtain independent source review; build/inspect a concrete system/image. Inspect the packed DTB/modules/loader/generation selector, source guards and retained fallback before any phone approval request.
 
-A **separate later hardware packet** will scope one Chimera install/reboot, initially at the qualified 900 mA request. With natural SOC ≤75%, unchanged thresholds, suitable wall source and USB recovery available, validate the new skin readings at the lower rate first. Only after attribution and sensor/source checks may that packet permit one 1.8 A request. Collect bounded input/net battery power, current and temperature data; verify lower-request restoration, fallback and owner preferences. Disclose whether higher current remains for this boot.
+A **separate later hardware packet** will scope installation and reboot on one development handset, initially at the qualified 900 mA request. With natural SOC ≤75%, unchanged thresholds, suitable wall source and USB recovery available, validate the new skin readings at the lower rate first. Only after attribution and sensor/source checks may that packet permit one 1.8 A request. Collect bounded input/net battery power, current and temperature data; verify lower-request restoration, fallback and owner preferences. Disclose whether higher current remains for this boot.
 
-No deliberate overheating, voltage injection, forced SOC/threshold changes or unrelated modem/sleep/call tests. Exercise fault/thermal boundaries in fixtures. Crystal needs a later scoped qualification; Chimera success does not imply its physical sensor calibration. Source-design approval grants no phone installation/reset/current change or publication.
+No deliberate overheating, voltage injection, forced SOC/threshold changes or unrelated modem/sleep/call tests. Exercise fault/thermal boundaries in fixtures. Qualify the second handset separately because its physical sensor calibration may differ. Source-design approval grants no phone installation/reset/current change or publication.
 
 ## Completion and builder choices
 

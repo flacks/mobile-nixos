@@ -1,9 +1,22 @@
 # OnePlus 8 owner tools
 
-These tools work independently of any personal NixOS configuration. They cover
-read-only boot-policy inspection and a bounded part of owner-supplied firmware
-acquisition. They do not flash, unlock, relock, repartition, enroll keys, or reboot.
-No proprietary firmware or device identifiers are included in this directory.
+Use these workstation tools to inspect OnePlus 8 boot policy and recover
+specific firmware, voice and sensor inputs from owner-supplied stock images.
+The exporters verify pinned inputs and write their results to a new directory.
+The [Android-independence inventory](ANDROID-INDEPENDENCE.md) maps each Linux
+component to its inputs and lists the remaining provisioning gaps.
+
+From the repository root, build the tools and run their host tests using the
+pinned Nixpkgs on Linux.
+
+```sh
+nix-build --no-out-link -E '(import ./pkgs.nix {}).callPackage ./support/oneplus-instantnoodle {}'
+```
+
+The output contains `bin/oneplus8-owner-tools`. To run the scripts directly,
+change to `support/oneplus-instantnoodle` and use Python 3.11 or newer.
+In the SSH examples, replace `phone` with the SSH alias of your handset.
+Keep the source images, extracted files and receipts in a private directory.
 
 ## Inspect a running phone
 
@@ -24,12 +37,6 @@ The probe requires the `oneplus,instantnoodle` and `qcom,sm8250` device-tree
 compatibles. It does not independently establish the retail SKU or detect every
 possible stock Android device-tree spelling. An already locked handset may not
 provide this access: the probe is not a method for obtaining it.
-
-Nix callers can package this optional tool with
-`pkgs.callPackage ./support/oneplus-instantnoodle { }`, using their pinned
-Nixpkgs. Its `oneplus8-owner-tools` command accepts the same subcommands. The
-package runs all tests, including real FAT and ext4 cases, during its build. Nothing
-here automatically adds the tool or its export dependencies to phone profiles.
 
 The JSON contains filtered public boot fields, full partition digests for both
 ABL/XBL/XBL_CONFIG slots, and only bit 0 of the final FRP byte. It does not export
@@ -204,7 +211,7 @@ oneplus8-owner-tools export-voice-calibration \
   --odm-image owner-firmware/android-images/odm.img \
   --output owner-firmware/voice-calibration
 nix-store --add-fixed sha256 \
-  owner-firmware/voice-calibration/oneplus8-voice-calibration-v1.tar.xz
+  owner-firmware/voice-calibration/oneplus8-voice-calibration-v2.tar.xz
 ```
 
 The command regenerates the three accepted stream/device/processor C headers
@@ -212,11 +219,24 @@ and their deterministic private archive. It preserves the current CVD 1.1
 serializer, TX 11 / RX 15 device configuration, 48 kHz processor lookup keys,
 fixed column definitions, formatting, USTAR metadata and XZ settings. Complete
 source files, generated headers and archive are independently digest-pinned.
-The resulting 7,880-byte archive has SHA-256
-`6a55ad2215c4518acd606ebccf73cf0b12611830d0eed8901aca5acf274a0e85`,
-matching the existing voice module's `requireFile` input exactly. The legacy
-header comments are retained only for this byte identity; their historical
-handset label is not a device-selection or private-calibration mechanism.
+The v2 archive is 7,856 bytes with SHA-256
+`78bbc7b8c39e69ab466d8f8676b8cf386030d7c239470f7dad286c45fb3607e5`.
+The stream header has a new provenance comment. The three headers contain
+the same calibration arrays as v1. For the companion configuration, select
+the new archive in your NixOS module.
+
+```nix
+mobile.oneplus8.voiceRuntime.calibrationArchiveVersion = 2;
+```
+
+The companion defaults to v1 for existing profiles. For v1, keep the original
+`oneplus8-voice-calibration-v1.tar.xz`. Verify and import that file from
+its directory.
+
+```sh
+echo '6a55ad2215c4518acd606ebccf73cf0b12611830d0eed8901aca5acf274a0e85  oneplus8-voice-calibration-v1.tar.xz' | sha256sum -c - &&
+  nix-store --add-fixed sha256 oneplus8-voice-calibration-v1.tar.xz
+```
 
 The output contains only three read-only headers, the archive and its completion
 receipt in a private directory. Raw ACDB files stay in a temporary private tree
@@ -514,24 +534,16 @@ An unsigned local patch of ABL is not a substitute for an OEM-signed candidate
 under an enforcing earlier boot stage. Keep currently working firmware until the
 replacement and recovery gates are supported by evidence.
 
-## Separate public configuration
+## Configuring a phone
 
-The intended public companion repository should contain a small reproducible
-flake using standard `nixosConfigurations`, reusable OnePlus 8 hardware modules,
-an optional Phosh/reference-app profile and owner-controlled options. It should
-be built from native ARM builders and contain no private fleet history.
+The [nixos-instantnoodle companion project](https://git.4ray.co/jean/nixos-instantnoodle)
+composes the device module with the phone's NixOS profiles. Use its configuration
+and provisioning instructions after preparing the inputs for the hardware
+features you intend to enable. Keep hostnames, SSH keys, filesystem UUIDs,
+credentials, subscriber state and handset-specific calibration in your own
+configuration or private storage.
 
-Move shared modules and their maintained source pins into that boundary before
-claiming parity with the current development systems. Keep host names, users,
-SSH keys, network/cache trust, filesystem UUIDs, credentials and device-local
-calibration in owner configuration. Provide owner-firmware provisioning with
-manifests rather than embedding privately acquired blobs or subscriber state.
-Kernel/boot support belongs in Mobile NixOS; the companion configuration should
-compose it, not duplicate it. First public installation should produce the same
-lean closure, generation menu, updater and recovery behavior for both handsets.
-
-Publication still needs clean-room installation qualification on an IN2017,
-license review and complete acquisition recipes. Retain Android B until the
-dependency and independent-recovery gates in the inventory pass. Bootloader
-replacement and relocking are separate projects; neither is required to retire
-Android on a currently unlocked handset.
+The [Android-independence inventory](ANDROID-INDEPENDENCE.md) lists which stock
+inputs and recovery paths still need verification before reclaiming Android
+storage. Installing Linux on an already unlocked handset and replacing its
+bootloader have separate requirements.

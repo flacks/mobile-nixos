@@ -19,8 +19,8 @@ still cuts input.
 The read-only hold_balance module parameter defaults off and requires
 both USB holding and watchdog AFP. It also selects the tested HC path at
 500 mA. No diagnostic time or SOC window is present; normal lifecycle
-qualification on Chimera remains required before enabling it in device
-configurations.
+qualification on a OnePlus 8 remains required before enabling it in
+device configurations.
 
 ---
 

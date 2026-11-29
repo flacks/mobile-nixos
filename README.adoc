@@ -19,6 +19,33 @@ ifdef::env-github[]
 ⚠️ **Note**: Mobile NixOS is only expected to build successfully against the **unstable** branch of Nixpkgs.
 endif::[]
 
+== OnePlus 8 development
+
+This fork adds mainline Linux support for the OnePlus 8 5G
+(`oneplus-instantnoodle`). The device module selects the SM8250 kernel,
+firmware and early boot configuration. The
+link:https://git.4ray.co/jean/nixos-instantnoodle[nixos-instantnoodle companion project]
+uses those pieces to build a configurable phone system.
+
+From the repository root, print the device hostname using the pinned Nixpkgs.
+
+[source,sh]
+----
+nix-instantiate --eval --strict --argstr device oneplus-instantnoodle -A config.networking.hostName
+----
+
+The default hostname is `instantnoodle`. Set `networking.hostName` in your
+NixOS configuration to give the handset another name.
+
+:port-tree: .
+ifdef::relative_prefix[]
+:port-tree: https://git.4ray.co/jean/mobile-nixos/src/branch/master
+endif::[]
+
+* The link:{port-tree}/devices/families/sm8250-mainline/kernel/README.md[kernel notes] describe the Linux baseline and patch ordering.
+* The link:{port-tree}/devices/families/sm8250-mainline/modem/README.md[modem loader guide] covers the SDX55 firmware protocol and its native test suite.
+* The link:{port-tree}/support/oneplus-instantnoodle/README.md[owner tools guide] explains how to reproduce the supported firmware inputs from stock images and run the extraction tests on a Linux workstation.
+
 == Documentation
 
  * link:https://mobile-nixos.github.io/[The Mobile NixOS website] hosts the rendered link:https://github.com/mobile-nixos/mobile-nixos/tree/development/doc[doc folder] for Mobile NixOS documentation.

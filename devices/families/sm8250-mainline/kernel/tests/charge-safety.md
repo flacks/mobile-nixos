@@ -57,9 +57,9 @@ net energy over repeated system suspend. Those require a target measurement.
 
 Host tests do not calibrate the gauge, prove battery charge accuracy, model
 kernel concurrency, or qualify physical charging sources. Exact-kernel
-compilation, bounded Chimera trials, normal boot/lifecycle checks and source
-qualification remain necessary before enabling this option or promoting it
-to Crystal.
+compilation, bounded trials on a development handset, normal boot and lifecycle
+checks, and source qualification remain necessary before enabling this option
+on another handset.
 
 The separate DWC3 provider tests run against its patched source:
 

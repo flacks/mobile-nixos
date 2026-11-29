@@ -593,7 +593,7 @@ static int parse_table(const unsigned char *table, size_t table_length,
 				break;
 			}
 		}
-		/* Chimera emits 0; retain compatibility with previously accepted 1.
+		/* A tested OnePlus 8 emits 0. Older tables may use 1.
 		 * Neither value relaxes the exact EFS identity/range checks below.
 		 */
 		if (!matched || seen[partition_index] || save_pref > 1u ||

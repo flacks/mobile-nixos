@@ -1,8 +1,4 @@
-"""Reproduce the accepted factory header/archive format from selected ACDB bytes.
-
-Legacy comments are retained for the existing archive's byte identity. They do
-not select a handset or substitute private calibration from another device.
-"""
+"""Generate the v2 factory voice headers and archive from selected stock ACDB bytes."""
 
 import io
 import lzma
@@ -41,7 +37,7 @@ def build(inputs):
         )
     headers = {
         "oneplus8-voice-stream-data.h": (
-            "/* Private diagnostic data from preserved Crystal base ACDB. */\n"
+            "/* Private factory voice calibration from stock ACDB. */\n"
             + "\n".join(
                 [
                     array("stream_data", stream, True),

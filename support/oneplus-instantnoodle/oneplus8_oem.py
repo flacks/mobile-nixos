@@ -525,7 +525,7 @@ def export_voice_calibration(image, destination, manifest_path):
         set(manifest.get("files", {})) != names
         or set(manifest.get("headers", {})) != headers
         or manifest.get("archive", {}).get("name")
-        != "oneplus8-voice-calibration-v1.tar.xz"
+        != "oneplus8-voice-calibration-v2.tar.xz"
     ):
         raise ProbeError("Unsupported voice calibration manifest")
     for name, entry in manifest["files"].items():

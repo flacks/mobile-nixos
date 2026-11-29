@@ -1,10 +1,11 @@
 # OnePlus 8 (instantnoodle) Linux 7.1 baseline
 
 This package pins the Linux stable `v7.1.9` commit
-`ffc82ed665314ccf141abc4710830f3f424d98ea` and applies seven numbered local
-patches from `patches/`. The numbered series is consolidated by subsystem:
-device tree, panel, audio codec, charger, optional dock mode, command-mode
-handoff, and linear-only scanout.
+`ffc82ed665314ccf141abc4710830f3f424d98ea` and applies the ordered patch series
+in [default.nix](default.nix). Patches 0001–0007 establish the device tree, display, audio codec,
+charger and optional dock mode. Later patches add embedded modem support,
+charging controls and optional voice features. Use the order and option
+conditions in the Nix expression when reconstructing a kernel.
 
 ## Patch derivation
 
@@ -23,8 +24,8 @@ configuration are deliberately excluded.
 
 ## Configuration normalization
 
-`config.aarch64` is the output of Mobile NixOS `normalizedConfig`, evaluated as
-`aarch64-linux` and built natively on `pyrocene`; it is not hand-edited.
+`config.aarch64` is the output of Mobile NixOS `normalizedConfig`, evaluated
+and built natively for `aarch64-linux`.
 Relative to the accepted 6.16.7 config, normalization records Linux 7.1 Kconfig
 surface churn and dependency-driven value changes. Notable changes are:
 
@@ -49,10 +50,9 @@ battery start/end threshold properties on the BQ27411 supply. Instantnoodle
 boots with 75% restart / 80% stop thresholds; userspace may temporarily select
 100% through the same ABI, and reboot restores the bounded board default.
 
-## Deferred stacks
+## Scope of the initial boot baseline
 
-These are intentionally outside the accepted boot baseline and must arrive as
-separate reviewable changes:
+The initial seven-patch baseline deferred work on these subsystems.
 
 - camera (IMX471/eeprom), NFC, and modem endpoint support;
 - additional sensors, haptics, and rear cameras;
@@ -84,5 +84,5 @@ Patch 0067 addresses destructive duplicate initialization when polling and the
 hardware EE event both queue Mission mode. Two retained failed OnePlus 8 boots
 show this duplication; five successful comparisons initialize once. The host
 regression demonstrates the software defect, but modem startup reliability and
-charging qualification still require testing the resulting kernel on Chimera.
+charging qualification still require testing the resulting kernel on a OnePlus 8.
 This patch does not establish a cause or fix for the separate resume timeout.

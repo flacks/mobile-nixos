@@ -12,7 +12,7 @@ retains its enumeration-dependent 100/500 mA behavior. No higher input
 voltage or proprietary fast-charge negotiation is enabled.
 
 Host actual-C regression: 546 checks. Physical non-PD qualification
-remains required on Chimera before stable promotion.
+on a OnePlus 8 remains required before stable promotion.
 
 diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 --- a/drivers/power/supply/qcom_smbx.c

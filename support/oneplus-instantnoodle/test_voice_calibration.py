@@ -111,7 +111,7 @@ def expected_outputs():
     )
     headers = {
         "oneplus8-voice-stream-data.h": (
-            "/* Private diagnostic data from preserved Crystal base ACDB. */\n"
+            "/* Private factory voice calibration from stock ACDB. */\n"
             + "\n".join(
                 [
                     array("stream_data", cvd_reference(KEYS), True),
@@ -190,7 +190,7 @@ class VoiceCalibration(unittest.TestCase):
             },
             "headers": {name: identity(data) for name, data in self.headers.items()},
             "archive": {
-                "name": "oneplus8-voice-calibration-v1.tar.xz",
+                "name": "oneplus8-voice-calibration-v2.tar.xz",
                 **identity(self.archive),
             },
         }
@@ -232,7 +232,7 @@ class VoiceCalibration(unittest.TestCase):
         for name, data in self.headers.items():
             self.assertEqual((self.output / name).read_bytes(), data)
         self.assertEqual(
-            (self.output / "oneplus8-voice-calibration-v1.tar.xz").read_bytes(),
+            (self.output / "oneplus8-voice-calibration-v2.tar.xz").read_bytes(),
             self.archive,
         )
         self.assertEqual(self.image.read_bytes(), before)
@@ -246,7 +246,7 @@ class VoiceCalibration(unittest.TestCase):
         self.assertEqual(
             {p.name for p in self.output.iterdir()},
             set(self.headers)
-            | {"oneplus8-voice-calibration-v1.tar.xz", "manifest.json"},
+            | {"oneplus8-voice-calibration-v2.tar.xz", "manifest.json"},
         )
 
     def assert_failed(self):

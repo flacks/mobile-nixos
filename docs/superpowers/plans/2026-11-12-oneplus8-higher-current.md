@@ -8,7 +8,7 @@
 
 **Tech Stack:** Linux C, actual-C injected-I/O fixtures, device tree/YAML, Nix native ARM builds with persistent ccache.
 
-**Spec:** ../specs/2026-11-12-oneplus8-higher-current-design.md (approved SHA ad1c6cf22a9261c9c776a85844d9fb711c01a62e40ecfbcc17c24e1d6bec9705).
+**Spec:** ../specs/2026-11-12-oneplus8-higher-current-design.md (SHA-256 of the originally approved revision ad1c6cf22a9261c9c776a85844d9fb711c01a62e40ecfbcc17c24e1d6bec9705).
 
 ## Global Constraints
 
@@ -16,7 +16,7 @@
 - Existing 1 A /900 mA and legacy/held 500 mA remain independent. Held accounting bounds, watchdog deadlines and five-second drain remain unchanged.
 - Higher entry: cell 18–<43°C /skin 0–<36°C; retention: cell 16–<45°C /skin 0–<38°C. Invalid skin denies higher mode.
 - Preserve 75/80 thresholds and owner settings; no phone deployment, current change or reboot authorized.
-- Author Jean Lucas <jean@4ray.co>; native ARM only Ideal/Pyrocene with production persistent ccache and local jobs disabled.
+- Use a native AArch64 builder with persistent ccache and local jobs disabled.
 
 ## Review Focus
 
@@ -59,5 +59,5 @@
 
 - [ ] Add failing binding/DTS reconstruction checks, then implement the passive channel and paired-property schema, retaining existing channel names and old configuration compatibility.
 - [ ] Run actual-C suite and available binding/DT checks; expected exact reconstruction, valid mapping, no new boot argument.
-- [ ] Compile focused Kbuild/modpost on Ideal/Pyrocene with verified production persistent ccache (`--max-jobs 0`); preserve each device's qualified configuration. Expected clean native build; save hashes/logs.
+- [ ] Compile focused Kbuild/modpost on a native AArch64 builder with verified persistent ccache (`--max-jobs 0`); preserve each device's qualified configuration. Expected clean native build; save hashes/logs.
 - [ ] Obtain one independent exact-source review, resolve important findings with failing regression tests followed by green suite, commit. Prepare concrete full-image build/inspection only from canonical reviewed source; any phone action remains a later approval.
