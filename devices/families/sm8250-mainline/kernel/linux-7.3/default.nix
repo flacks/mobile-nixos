@@ -8,7 +8,6 @@ let
   retired = [
     "0054-usb-dwc3-discover-power-supply-asynchronously.patch"
     "0079-arm64-dts-qcom-sm8250-audiopd-memory.patch"
-    "0116-drm-msm-dsi-preserve-active-opp.patch"
   ];
   patch =
     original:
