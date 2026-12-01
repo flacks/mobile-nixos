@@ -7,9 +7,10 @@
   expectedKernelDrv ? null,
 }:
 let
+  release = import ../../linux-7.3 { version = kernel.version; inherit lib buildPackages; };
   compilerFlags = builtins.filter (lib.hasPrefix "CC=") kernel.makeFlags;
   compiler = lib.removePrefix "CC=" (builtins.head compilerFlags);
-  tests = builtins.path {
+  tests = release.fixtures ../../linux-7.3/tests/operational-modem.patch (builtins.path {
     path = ./.;
     name = "operational-modem-tests";
     filter =
@@ -18,12 +19,12 @@ let
       || lib.hasSuffix ".c" path
       || lib.hasSuffix ".py" path
       || lib.hasSuffix ".json" path;
-  };
-  oldTests = builtins.path {
+  });
+  oldTests = release.fixtures ../../linux-7.3/tests/retained-controller.patch (builtins.path {
     path = ../../diagnostics/retained-controller;
     name = "retained-controller-compatibility-tests";
     filter = path: type: type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
-  };
+  });
 in
 assert import ../baseline.nix { inherit kernel lib expectedKernelDrv; };
 assert kernel.system == "aarch64-linux";
@@ -45,8 +46,8 @@ kernel.overrideAttrs (old: {
   ''
   + (old.preConfigure or "");
   postPatch = (old.postPatch or "") + ''
-    patch -p1 --fuzz=0 < ${./recovery.patch}
-    patch -p1 --fuzz=0 < ${./wwan-close.patch}
+    patch -p1 --fuzz=0 < ${release.patch ./recovery.patch}
+    patch -p1 --fuzz=0 < ${release.patch ./wwan-close.patch}
     export HOST_CC=${buildPackages.stdenv.cc}/bin/cc
     export MHI_COMPAT_TESTS=${oldTests}
     ${python3}/bin/python3 -B ${oldTests}/test.py "$PWD"

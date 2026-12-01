@@ -6,6 +6,8 @@
   higherInputCurrent ? 1800000,
   bootInputCurrent ? 900000,
   fetchFromGitHub,
+  fetchzip,
+  kernelVersion ? "7.1.9",
   kernelBuilder,
   lib,
   mhiResumeTracing ? false,
@@ -15,6 +17,10 @@
   ...
 }:
 
+let
+  release = import ./linux-7.3 { version = kernelVersion; inherit lib buildPackages; };
+  tests = release.fixtures ./linux-7.3/tests/driver-api.patch ./tests;
+in
 assert !voiceHostPCM || voiceAudio;
 assert builtins.elem higherInputCurrent [
   1800000
@@ -28,7 +34,7 @@ assert builtins.elem bootInputCurrent [
 assert bootInputCurrent == 900000 || higherCurrentCharging;
 kernelBuilder (
   {
-    version = "7.1.9";
+    version = kernelVersion;
     configfile =
       if voiceAudio then
         builtins.path {
@@ -43,14 +49,18 @@ kernelBuilder (
       else
         ./config.aarch64;
 
-    src = fetchFromGitHub {
+    src = if release.stable then fetchzip {
+      name = "source";
+      url = "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.7.tar.xz";
+      hash = "sha256-T+xJcFaoFPctbpDyShE0BMDYvJ+zsGgQU46mf0MoURU=";
+    } else fetchFromGitHub {
       owner = "gregkh";
       repo = "linux";
       rev = "ffc82ed665314ccf141abc4710830f3f424d98ea";
       hash = "sha256-iwctF1cRcwV7+WUTw96F7S9FjvrbeNi5OmIwre3km+0=";
     };
 
-    patches = [
+    patches = release.patches ([
       ./patches/0001-arm64-dts-qcom-add-OnePlus-8-support.patch
       ./patches/0097-arm64-dts-qcom-instantnoodle-reserve-secure-memory.patch
       ./patches/0098-power-sequencing-qca6390-bluetooth-asd.patch
@@ -192,18 +202,22 @@ kernelBuilder (
       ./patches/0094-ASoC-qdsp6-host-pcm-playback-completion.patch
       ./patches/0095-ASoC-codecs-lpass-tx-clocked-zero.patch
     ]
-    ++ lib.optional voiceAudio ./patches/0096-ASoC-qdsp6-inhibit-transmit-during-route-changes.patch;
+    ++ lib.optional voiceAudio ./patches/0096-ASoC-qdsp6-inhibit-transmit-during-route-changes.patch);
 
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];
     postPatch = ''
       python3 -B ${./tests}/q6dsp-clock-registration-test.py \
         --source "$PWD" --work-dir "$TMPDIR"
-      python3 -B ${./tests}/fastrpc-interrupted-invoke-test.py \
+      python3 -B ${tests}/fastrpc-interrupted-invoke-test.py \
         "$PWD"
+    ''
+    + lib.optionalString release.stable ''
+      python3 -B ${tests}/verify-charge-safety.py \
+        --source "$PWD/drivers/power/supply/qcom_smbx.c"
     '';
     postInstall = ''
-      ${buildPackages.kmod}/bin/depmod -b "$out" "7.1.9"
+      ${buildPackages.kmod}/bin/depmod -b "$out" "${kernelVersion}"
     '';
   }
   // lib.optionalAttrs voiceAudio {

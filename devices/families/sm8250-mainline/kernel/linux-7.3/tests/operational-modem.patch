@@ -1,0 +1,136 @@
+--- a/admin-guards.c
++++ b/admin-guards.c
+@@ -53,6 +53,8 @@
+ { REQUIRE(token == 0 && s->unused > 0); s->unused--; }
+ /* ACTUAL_OPERATION */
+ /* ACTUAL_REQUEST */
++#define __maybe_unused __attribute__((unused))
++static int mhi_read_reg(struct mhi_controller *c,void *base,u32 offset,u32 *value) { REQUIRE(c && base == c->regs && offset == MHI_SOC_RESET_REQ_OFFSET); *value = 0; return 0; }
+ static void mhi_write_reg(struct mhi_controller *c,void *base,u32 offset,u32 value)
+ { REQUIRE(c && base==c->regs && offset==MHI_SOC_RESET_REQ_OFFSET && value==MHI_SOC_RESET_REQ);resets++; }
+ static void edl_write(struct mhi_controller *c,void *addr,u32 value)
+--- a/controller-handoff.c
++++ b/controller-handoff.c
+@@ -47,6 +47,7 @@
+ struct iommu_group { unsigned int identity; };
+ struct task_struct { unsigned int identity; };
+ struct dw_pcie {
++	bool suspended;
+ 	bool link;
+ 	uint64_t dbi_phys_addr;
+ 	struct {
+@@ -61,6 +62,7 @@
+ #define list_first_entry(head, type, member) (&fixture_port)
+ struct qcom_pcie_retained_bhi { unsigned int identity; };
+ struct qcom_pcie {
++	int global_irq; void *parf;
+ 	struct dw_pcie *pci;
+ 	struct qcom_pcie_cfg *cfg;
+ 	bool suspended, fast_link_on_active;
+@@ -79,6 +81,20 @@
+ 	bool recovery_domain_user, recovery_owned;
+ };
+ 
++#define PARF_INT_ALL_LINK_DOWN 2
++#define PARF_INT_MSI_DEV_0_7 4
++#define PARF_INT_ALL_CLEAR 4
++#define PARF_INT_ALL_MASK 8
++static unsigned irq_depth, clear_status, irq_mask;
++static bool thread_running;
++static void disable_irq_nosync(unsigned irq) { assert(irq && !irq_depth); irq_depth++; }
++static bool synchronize_hardirq(unsigned irq) { assert(irq && irq_depth == 1); return !thread_running; }
++static void enable_irq(unsigned irq) { assert(irq && irq_depth == 1); irq_depth--; }
++static void writel_relaxed(unsigned v, void *reg) {
++    if ((uintptr_t)reg == 0x1000 + PARF_INT_ALL_CLEAR) clear_status=v;
++    else { assert((uintptr_t)reg == 0x1000 + PARF_INT_ALL_MASK); irq_mask=v; }
++}
++static unsigned readl(void *reg) { assert((uintptr_t)reg == 0x1000 + PARF_INT_ALL_MASK); return irq_mask; }
+ static struct device_driver driver = { "qcom-pcie" };
+ static struct device host = { .driver = &driver, .registered = true };
+ static void *map_bus(struct pci_bus *bus, unsigned int devfn, int offset);
+@@ -294,6 +310,9 @@
+ 	assert(argc == 2);
+ 	testcase = argv[1];
+ 	host.data = &pcie;
++	pcie.global_irq = 17;
++	pcie.parf = (void *)(uintptr_t)0x1000;
++	thread_running = is("irq-thread-active");
+ 	trial_attempt = &attempted;
+ 	if (is("legacy")) {
+ 		assert(qcom_pcie_retained_diagnostic(&endpoint, &attempted) == 0);
+@@ -310,11 +329,16 @@
+ 		is("missing-apply") ? NULL : apply_effect,
+ 		is("offline-success") || is("offline-failure") ? offline_effect : NULL,
+ 		&effect_consumptions, &attempted);
++	if (is("irq-thread-active")) {
++		assert(result == -EBUSY && !irq_depth && !attempted && !cycles && !effect_consumptions);
++		assert(!pcie.recovery_owned && !pcie.retained_owned && !config_returns);
++		return 0;
++	}
+ 	if (is("group-failure") || is("domain-use-failure") ||
+ 	    is("foreign-domain") || is("domain-after-hold") ||
+ 	    is("no-effect") || is("irq-begin") || is("board") ||
+ 	    is("consume-refusal") || is("missing-consumer") || is("missing-apply")) {
+-		assert(result < 0 && !attempted && !cycles);
++		assert(result < 0 && !attempted && !cycles && !irq_depth);
+ 		assert(!pcie.recovery_owned && !pcie.retained_owned);
+ 		assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);
+ 		assert(!config_returns && !aborts && !effects_applied);
+@@ -373,6 +397,8 @@
+ 		return 0;
+ 	}
+ 	assert(result == 0 && config_returns == 2 && !aborts);
++	assert(!irq_depth && clear_status == PARF_INT_ALL_LINK_DOWN);
++	assert(irq_mask == (PARF_INT_ALL_LINK_DOWN | PARF_INT_MSI_DEV_0_7));
+ 	assert(!pcie.retained_owned && !pcie.recovery_owned);
+ 	assert(endpoint_bus.ops == &normal_ops && root_bus.ops == &normal_ops);
+ 	assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);
+--- a/owner-frame.c
++++ b/owner-frame.c
+@@ -39,8 +39,9 @@
+ /* ACTUAL_RUNTIME_HEADER */
+ struct mhi_controller { struct device *cntrl_dev; struct mhi_device *mhi_dev;
+ 	struct mhi_recovery_runtime *recovery; bool embedded_sbl, diagnostic_probe_hold,
+-	fbc_download; unsigned rddm_size; size_t seg_len; struct work_struct st_worker; };
++	fbc_download; unsigned rddm_size; size_t seg_len; struct work_struct st_worker; bool no_m3; };
+ struct mhi_pci_device {
++    bool no_m3;
+ 	struct mhi_controller mhi_cntrl;
+ 	void *info, *pci_state;
+ 	bool retained_owned, recovery_private;
+--- a/producers.c
++++ b/producers.c
+@@ -23,6 +23,7 @@
+ struct mhi_pci_dev_info { bool poll_events; };
+ struct pci_dev { struct device dev; bool is_virtfn; void *data; int current_state; };
+ struct mhi_pci_device {
++    bool no_m3;
+     struct mhi_controller mhi_cntrl;
+     const struct mhi_pci_dev_info *info;
+     struct delayed_work poll_work;
+--- a/test-controller.py
++++ b/test-controller.py
+@@ -59,7 +59,7 @@
+         "invalid-read", "master-on", "memory-off", "link-lost", "stale-handoff",
+         "board", "missing-consumer", "missing-apply", "consume-refusal", "legacy",
+         "sid-lost", "root-lost", "wrong-fence-domain", "check-generation",
+-        "offline-success", "offline-failure",
++        "offline-success", "offline-failure", "irq-thread-active",
+     ]
+     for case in cases:
+         subprocess.run(
+--- a/wwan-close-lifetime.c
++++ b/wwan-close-lifetime.c
+@@ -59,7 +59,12 @@
+ 	int (*tx)(struct wwan_port *, struct sk_buff *);
+ };
+ struct sk_buff_head { unsigned delivered; };
++enum { WWAN_PORT_EXCLUSIVE };
++#include <assert.h>
++#define CAP_SYS_ADMIN 21
++static bool capable(int cap) { assert(cap == CAP_SYS_ADMIN); return false; }
+ struct wwan_port {
++	unsigned long flags;
+ 	struct mutex ops_lock;
+ 	unsigned start_count;
+ 	const struct wwan_port_ops *ops;

@@ -7,13 +7,14 @@
   expectedKernelDrv ? null,
 }:
 let
+  release = import ../../linux-7.3 { version = kernel.version; inherit lib buildPackages; };
   compilerFlags = builtins.filter (lib.hasPrefix "CC=") kernel.makeFlags;
   compiler = lib.removePrefix "CC=" (builtins.head compilerFlags);
-  tests = builtins.path {
+  tests = release.fixtures ../../linux-7.3/tests/retained-controller.patch (builtins.path {
     path = ./.;
     name = "retained-controller-tests";
     filter = path: type: type == "directory" || lib.hasSuffix ".c" path || lib.hasSuffix ".py" path;
-  };
+  });
 in
 assert import ../../recovery/baseline.nix { inherit kernel lib expectedKernelDrv; };
 assert kernel.system == "aarch64-linux";
@@ -31,7 +32,7 @@ kernel.overrideAttrs (old: {
   ''
   + (old.preConfigure or "");
   postPatch = (old.postPatch or "") + ''
-    patch -p1 --fuzz=0 < ${./retained-controller.patch}
+    patch -p1 --fuzz=0 < ${release.patch ./retained-controller.patch}
     HOST_CC=${buildPackages.stdenv.cc}/bin/cc \
       ${python3}/bin/python3 -B ${tests}/test.py "$PWD"
     printf '%s\n' 'CFLAGS_probe.o += -Werror' >> drivers/pci/Makefile

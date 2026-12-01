@@ -22,6 +22,7 @@ let
       dockedDataHost = config.mobile.hardware.usb.dockedDataHost;
       usbCurrentBudget = config.mobile.hardware.usb.gadgetCurrentBudget;
       inherit higherCurrentCharging higherInputCurrent bootInputCurrent;
+      kernelVersion = config.mobile.development.sm8250KernelVersion;
       mhiResumeTracing = config.mobile.development.mhiResumeTracing;
       voiceAudio = config.mobile.development.voiceAudio;
       voiceHostPCM = config.mobile.development.voiceHostPCM;

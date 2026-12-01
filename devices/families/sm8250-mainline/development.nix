@@ -11,6 +11,15 @@
     '';
   };
 
+  options.mobile.development.sm8250KernelVersion = lib.mkOption {
+    type = lib.types.enum [
+      "7.1.9"
+      "7.3.7"
+    ];
+    default = "7.1.9";
+    description = "Linux release used for the SM8250 mainline kernel and its device patches.";
+  };
+
   options.mobile.development.voiceHostPCM = lib.mkOption {
     type = lib.types.bool;
     default = false;

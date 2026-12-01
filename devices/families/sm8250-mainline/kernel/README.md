@@ -1,11 +1,24 @@
-# OnePlus 8 (instantnoodle) Linux 7.1 baseline
+# OnePlus 8 (instantnoodle) kernel
 
-This package pins the Linux stable `v7.1.9` commit
+The default kernel uses Linux stable `v7.1.9` commit
 `ffc82ed665314ccf141abc4710830f3f424d98ea` and applies the ordered patch series
 in [default.nix](default.nix). Patches 0001–0007 establish the device tree, display, audio codec,
 charger and optional dock mode. Later patches add embedded modem support,
 charging controls and optional voice features. Use the order and option
 conditions in the Nix expression when reconstructing a kernel.
+
+To build Linux 7.3.7, set this option in the phone configuration.
+
+```nix
+mobile.development.sm8250KernelVersion = "7.3.7";
+```
+
+The 7.3.7 series uses the stable release tarball and applies the device patches
+in the same order, omitting changes already upstream. Version-specific patch and
+test updates live under `linux-7.3/`. Device configurations that import
+`nixos-instantnoodle` also need its corresponding kernel changes. Both
+operational configurations build on ARM64. Physical boot, suspend, charging and
+modem qualification are separate steps.
 
 ## Patch derivation
 

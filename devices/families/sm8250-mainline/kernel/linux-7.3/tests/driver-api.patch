@@ -1,0 +1,96 @@
+--- a/fastrpc-interrupted-invoke-test.py
++++ b/fastrpc-interrupted-invoke-test.py
+@@ -39,6 +39,13 @@
+ typedef uint64_t u64;
+ #define ERESTARTSYS 512
+ #define HZ 100
++#define FASTRPC_CTXID_MASK 0xff00ULL
++#define FASTRPC_CTXID_SEQ_MASK (~0xffffULL)
++#define FIELD_PREP(mask,val) (((u64)(val) << __builtin_ctzll(mask)) & (mask))
++#define FIELD_GET(mask,val) (((u64)(val)&(mask)) >> __builtin_ctzll(mask))
++#define atomic_inc_return(p) (++*(p))
++#define FASTRPC_MAX_STATIC_HANDLE 20
++#define USER_PD 1
+ #define FASTRPC_INIT_HANDLE 1
+ #define FASTRPC_CTX_MAX 256
+ #define GFP_KERNEL 0
+@@ -111,12 +118,13 @@
+     void *rpdev;
+     int lock, references;
+     struct list_head users, invoke_interrupted_mmaps;
++    int ctx_seq;
+     void *ctx_idr;
+ };
+ struct fastrpc_user {
+     struct fastrpc_session_ctx *sctx;
+     struct fastrpc_channel_ctx *cctx;
+-    int lock, client_id, references;
++    int lock, client_id, references, pd, poll_mode;
+     struct list_head pending, mmaps, user;
+ };
+ struct inode { int unused; };
+@@ -300,6 +308,10 @@
+         task.pid = 100; task.thread = &pid_a;
+         assert(invoke(&u, 3, sc, &a) == 0);
+         assert(sends == 2 && frees == 2);
++    } else if (!strcmp(name, "poll-retry") || !strcmp(name,"poll-success")) {
++        u.pd=USER_PD; u.poll_mode=1; poll_ok=!strcmp(name,"poll-success");
++        if (!poll_ok) { interrupt_remaining=1; assert(invoke(&u, 21, sc, &a)==-ERESTARTSYS); }
++        assert(invoke(&u,21,sc,&a)==0); assert(sends==1 && poll_calls==1 && frees==1);
+     } else if (!strcmp(name, "args-error")) {
+         args_error = -EFAULT;
+         assert(invoke(&u, 3, sc, &a) == -EFAULT);
+@@ -340,7 +352,7 @@
+                           "send-interrupted", "arguments-copy", "close-pending",
+                           "close-completed", "different-handle", "different-sc",
+                           "different-thread", "reused-tid", "args-error",
+-                          "copy-allocation-failure", "kernel-call", "zero-args"]
++                          "copy-allocation-failure", "kernel-call", "zero-args", "poll-success", "poll-retry"]
+     chunks = [PREFIX, declaration(source, "struct fastrpc_invoke_ctx {" ) + ";",
+               DEPENDENCIES]
+     for marker in ["static void fastrpc_context_free(", "static void fastrpc_context_get(",
+@@ -351,6 +363,9 @@
+         chunks.append(declaration(source, "static struct fastrpc_invoke_ctx *fastrpc_context_restore_interrupted("))
+     chunks.append(declaration(source, "static struct fastrpc_invoke_ctx *fastrpc_context_alloc("))
+     chunks.append(BOUNDARIES)
++    chunks.append("static int poll_calls; static bool poll_ok; static int poll_for_remote_response(struct fastrpc_invoke_ctx *ctx) { ++poll_calls; if(poll_ok) { respond(ctx); return 0; } return -EIO; }")
++    chunks.append(declaration(source, "static inline int fastrpc_wait_for_response("))
++    chunks.append(declaration(source, "static int fastrpc_wait_for_completion("))
+     chunks.append(declaration(source, "static int fastrpc_internal_invoke("))
+     chunks.append(declaration(source, "static int fastrpc_device_release("))
+     chunks.append(FIXTURE)
+--- a/qcom-smbx-charge-control-mocks.h
++++ b/qcom-smbx-charge-control-mocks.h
+@@ -211,8 +211,15 @@
+ static bool sleep_source_present;
+ static unsigned int hard_wakes, alarm_cancels;
+ #define ms_to_ktime(ms) (ms)
+-static void alarm_start(struct alarm *alarm, ktime_t deadline)
+-{ alarm->deadline = deadline; alarm->armed = true; }
++static bool expire_on_arm;
++static bool alarm_start_timer(struct alarm *alarm, ktime_t deadline, bool relative)
++{
++  if (relative) abort();
++  if (expire_on_arm) return false;
++  alarm->deadline = deadline;
++  alarm->armed = true;
++  return true;
++}
+ static int alarm_cancel(struct alarm *alarm)
+ { int prior = alarm->armed; alarm->armed = false; alarm_cancels++; return prior; }
+ static void *alarmtimer_get_rtcdev(void)
+--- a/qcom-smbx-sleep-cases.c
++++ b/qcom-smbx-sleep-cases.c
+@@ -38,6 +38,12 @@
+ 
+ static void active_fcc_sleep_cases(void)
+ {
++  sleep_setup(); expire_on_arm = true;
++  check("expired absolute alarm aborts suspend", smb_sleep_prepare(&sleep_device) == -ETIMEDOUT);
++  check("failed arm clears temporary suspend flags", !chip.sleep_prepared && !chip.sleep_alarm.armed && !chip.sleep_usb_independent);
++  check("failed arm immediately resumes safety work", work_pending && work_delay == 0);
++  expire_on_arm = false;
++
+   int before = checks;
+   for (int source_edge = 0; source_edge < 2; source_edge++) {
+     test_clock_offset = 0;

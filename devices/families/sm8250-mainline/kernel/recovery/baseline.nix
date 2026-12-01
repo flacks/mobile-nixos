@@ -21,6 +21,10 @@ if expectedKernelDrv != null then
   kernel.drvPath == expectedKernelDrv
 else
   kernel.system == "aarch64-linux"
-  && kernel.version == "7.1.9"
-  && toString kernel.src == "/nix/store/61n56xm0f99hn5rzpl9nhj77malkcmzq-source"
+  &&
+    toString kernel.src == {
+      "7.1.9" = "/nix/store/61n56xm0f99hn5rzpl9nhj77malkcmzq-source";
+      "7.3.7" = "/nix/store/0vhcr475jcpl06s05nbxwbim3j9aajyi-source";
+    }
+    .${kernel.version} or null
   && lib.all (feature: kernel.features.${feature} or false) features
