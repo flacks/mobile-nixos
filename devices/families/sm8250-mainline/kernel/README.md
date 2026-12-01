@@ -16,9 +16,15 @@ mobile.development.sm8250KernelVersion = "7.3.7";
 The 7.3.7 series uses the stable release tarball and applies the device patches
 in the same order, omitting changes already upstream. Version-specific patch and
 test updates live under `linux-7.3/`. Device configurations that import
-`nixos-instantnoodle` also need its corresponding kernel changes. Both
-operational configurations build on ARM64. Physical boot, suspend, charging and
-modem qualification are separate steps.
+`nixos-instantnoodle` also need its corresponding kernel changes. Both tested
+configurations cross-compile to an ARM64 kernel image, modules and a device
+tree. Suspend, charging and modem operation still need physical qualification.
+
+Check that the panel lights during cold boot and after waking the screen on a
+temporary boot before installing 7.3.7. A 7.1.9 test boot with the upstream
+DSI operating-point change `06b7ba206561` had a black panel while the
+compositor reported an active display. Linux 7.3.7 includes that change.
+The cause of the black panel is still under investigation.
 
 ## Patch derivation
 
