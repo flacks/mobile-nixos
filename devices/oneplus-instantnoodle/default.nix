@@ -28,6 +28,15 @@
     config.mobile.device.firmware
   ];
 
+  # Since Linux 7.2, building Iris removes SM8250 support from Venus.
+  # The OnePlus 8 camera stack uses the Venus H.264 encoder and decoder.
+  mobile.kernel.structuredConfig = [
+    (helpers: {
+      VIDEO_QCOM_IRIS = helpers.whenAtLeast "7.2" helpers.no;
+      VIDEO_QCOM_VENUS = helpers.whenAtLeast "7.2" helpers.module;
+    })
+  ];
+
   mobile.hardware = {
     ram = 1024 * 8;
     screen = {
