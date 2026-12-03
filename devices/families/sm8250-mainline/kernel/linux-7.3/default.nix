@@ -22,6 +22,7 @@ in
     originals:
     if stable then
       map patch (builtins.filter (p: !(builtins.elem (baseNameOf p) retired)) originals)
+      ++ [ ./patches/sm8250-adsp-no-map.patch ]
     else
       originals;
   fixtures =
