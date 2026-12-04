@@ -48,20 +48,113 @@
  static struct device_driver driver = { "qcom-pcie" };
  static struct device host = { .driver = &driver, .registered = true };
  static void *map_bus(struct pci_bus *bus, unsigned int devfn, int offset);
-@@ -294,6 +310,9 @@
+@@ -119,14 +135,77 @@
+ static bool of_machine_is_compatible(const char *name) { return !is("board"); }
+ static bool of_device_is_compatible(void *node, const char *name) { return true; }
+ static int pci_domain_nr(struct pci_bus *bus) { return 2; }
+-static int of_property_count_u32_elems(void *node, const char *name) { return 8; }
++/* The modem bridge has one RID for the root and one for the endpoint. */
++static u32 iommu_map[10] = { 0, 0x31, 0x1d00, 0, 1, 0x100, 0x31, 0x1d01, 0, 1 };
++static unsigned int map_count = 10;
++static struct device_node { u32 cells; } smmu = { .cells = 2 };
++static unsigned int node_refs;
++
++static struct device_node *of_find_node_by_phandle(u32 phandle)
++{
++	if (phandle != 0x31)
++		return NULL;
++	node_refs++;
++	return &smmu;
++}
++
++static int of_property_read_u32(struct device_node *node, const char *name, u32 *value)
++{
++	assert(node == &smmu && node_refs && !strcmp(name, "#iommu-cells"));
++	*value = node->cells;
++	return 0;
++}
++
++static void of_node_put(struct device_node *node)
++{
++	assert(node == &smmu && node_refs);
++	node_refs--;
++}
++
++static int of_property_count_u32_elems(void *node, const char *name)
++{
++	assert(!strcmp(name, "iommu-map"));
++	return map_count;
++}
++
+ static int of_property_read_u32_array(void *node, const char *name, u32 *map, unsigned int n)
+ {
+-	static const u32 expected[8] = {0, 7, 0x1d00, 1, 0x100, 7, 0x1d01, 1};
+-	assert(n == 8);
+-	memcpy(map, expected, sizeof(expected));
+-	return 0;
+-}
++	assert(!strcmp(name, "iommu-map") && n == map_count && n <= 10);
++	memcpy(map, iommu_map, n * sizeof(*map));
++	return 0;
++}
++
++static void configure_iommu_map(void)
++{
++	if (is("one-cell") || is("legacy-map")) {
++		const u32 legacy[] = { 0, 0x31, 0x1d00, 1, 0x100, 0x31, 0x1d01, 1 };
++
++		map_count = 8;
++		memcpy(iommu_map, legacy, sizeof(legacy));
++		if (is("one-cell"))
++			smmu.cells = 1;
++	} else if (is("bad-map-size")) {
++		map_count--;
++	} else if (is("bad-map-provider-size")) {
++		smmu.cells = 1;
++	} else if (is("bad-map-mixed-providers")) {
++		iommu_map[6]++;
++	} else if (is("bad-map-unknown-provider")) {
++		iommu_map[1] = iommu_map[6] = 0;
++	} else if (is("bad-map-root-mask")) {
++		iommu_map[3] = 1;
++	} else if (is("bad-map-endpoint-mask")) {
++		iommu_map[8] = 1;
++	} else if (is("bad-map-length")) {
++		iommu_map[9] = 2;
++	} else if (is("bad-map-sid")) {
++		iommu_map[2] = 0x1d01;
++		iommu_map[7] = 0x1d00;
++	} else if (is("bad-map-rid")) {
++		iommu_map[5] = 0x101;
++	}
++}
++
+ static struct pci_host_bridge *pci_find_host_bridge(struct pci_bus *b)
+ { assert(b == &endpoint_bus); return &bridge; }
+ static struct pci_dev *pci_upstream_bridge(struct pci_dev *p)
+@@ -294,6 +373,10 @@
  	assert(argc == 2);
  	testcase = argv[1];
  	host.data = &pcie;
 +	pcie.global_irq = 17;
 +	pcie.parf = (void *)(uintptr_t)0x1000;
 +	thread_running = is("irq-thread-active");
++	configure_iommu_map();
  	trial_attempt = &attempted;
  	if (is("legacy")) {
  		assert(qcom_pcie_retained_diagnostic(&endpoint, &attempted) == 0);
-@@ -310,11 +329,16 @@
+@@ -310,11 +393,24 @@
  		is("missing-apply") ? NULL : apply_effect,
  		is("offline-success") || is("offline-failure") ? offline_effect : NULL,
  		&effect_consumptions, &attempted);
++	assert(!node_refs);
++	if (!strncmp(testcase, "bad-map-", 8)) {
++		assert(result == -EINVAL && !attempted && !cycles && !effect_consumptions);
++		assert(!pcie.recovery_owned && !pcie.retained_owned && !irq_depth);
++		assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);
++		assert(!config_returns && !aborts && !effects_applied);
++		return 0;
++	}
 +	if (is("irq-thread-active")) {
 +		assert(result == -EBUSY && !irq_depth && !attempted && !cycles && !effect_consumptions);
 +		assert(!pcie.recovery_owned && !pcie.retained_owned && !config_returns);
@@ -76,7 +169,7 @@
  		assert(!pcie.recovery_owned && !pcie.retained_owned);
  		assert(domain_users == 1 && !group_refs && !device_refs && !task_refs);
  		assert(!config_returns && !aborts && !effects_applied);
-@@ -373,6 +397,8 @@
+@@ -373,6 +469,8 @@
  		return 0;
  	}
  	assert(result == 0 && config_returns == 2 && !aborts);
@@ -110,12 +203,25 @@
      struct delayed_work poll_work;
 --- a/test-controller.py
 +++ b/test-controller.py
-@@ -59,7 +59,7 @@
+@@ -20,7 +20,8 @@
+     code = (args.source / "drivers/pci/controller/dwc/pcie-qcom.c").read_text()
+     names = [
+         "qcom_pcie_retained_cfg_read", "qcom_pcie_retained_cfg_write",
+-        "qcom_pcie_retained_gate_config", "__qcom_pcie_retained_diagnostic",
++        "qcom_pcie_retained_gate_config", "qcom_pcie_retained_iommu_map",
++        "__qcom_pcie_retained_diagnostic",
+         "qcom_pcie_retained_diagnostic",
+         "qcom_pcie_retained_bhi_owner", "qcom_pcie_recovery_release",
+         "qcom_pcie_recovery_owner", "qcom_pcie_recovery_begin",
+@@ -59,7 +60,10 @@
          "invalid-read", "master-on", "memory-off", "link-lost", "stale-handoff",
          "board", "missing-consumer", "missing-apply", "consume-refusal", "legacy",
          "sid-lost", "root-lost", "wrong-fence-domain", "check-generation",
 -        "offline-success", "offline-failure",
 +        "offline-success", "offline-failure", "irq-thread-active",
++        "one-cell", "legacy-map", "bad-map-size", "bad-map-provider-size",
++        "bad-map-mixed-providers", "bad-map-unknown-provider", "bad-map-root-mask",
++        "bad-map-endpoint-mask", "bad-map-length", "bad-map-sid", "bad-map-rid",
      ]
      for case in cases:
          subprocess.run(

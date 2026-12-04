@@ -2188,7 +2188,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  
  static void qcom_pcie_init_debugfs(struct qcom_pcie *pcie)
  {
-@@ -2409,6 +2476,481 @@
+@@ -2409,6 +2476,507 @@
  	return ret;
  }
  
@@ -2426,6 +2426,35 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +}
 +
 +
++static bool qcom_pcie_retained_iommu_map(struct device_node *np)
++{
++	struct device_node *smmu;
++	u32 map[10], cells;
++	int count, stride, ret;
++
++	/* Two one-RID ranges, with an optional zero stream-match mask. */
++	count = of_property_count_u32_elems(np, "iommu-map");
++	if ((count != 8 && count != 10) ||
++	    of_property_read_u32_array(np, "iommu-map", map, count))
++		return false;
++	stride = count / 2;
++	if (map[0] != 0 || map[stride] != 0x100 ||
++	    map[1] != map[stride + 1] ||
++	    map[2] != 0x1d00 || map[stride + 2] != 0x1d01 ||
++	    map[stride - 1] != 1 || map[count - 1] != 1 ||
++	    (stride == 5 && (map[3] || map[stride + 3])))
++		return false;
++
++	smmu = of_find_node_by_phandle(map[1]);
++	if (!smmu)
++		return false;
++	ret = of_property_read_u32(smmu, "#iommu-cells", &cells);
++	of_node_put(smmu);
++	/* The SID programmer also supports old 1-cell entries on a 2-cell SMMU. */
++	return !ret && (cells == 2 || (cells == 1 && stride == 4));
++}
++
++
 +int qcom_pcie_retained_diagnostic(struct pci_dev *endpoint, bool *attempted)
 +{
 +	struct pci_host_bridge *bridge = pci_find_host_bridge(endpoint->bus);
@@ -2434,7 +2463,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +	struct iommu_domain *domain;
 +	struct qcom_pcie_port *port;
 +	struct qcom_pcie *pcie;
-+	u32 map[8], value;
++	u32 value;
 +	int ret;
 +
 +	*attempted = false;
@@ -2465,10 +2494,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
 +	port = list_first_entry(&pcie->ports, struct qcom_pcie_port, list);
 +	if (!list_is_singular(&port->perst))
 +		return -EINVAL;
-+	if (of_property_count_u32_elems(host->of_node, "iommu-map") != 8 ||
-+	    of_property_read_u32_array(host->of_node, "iommu-map", map, 8) ||
-+	    map[0] != 0 || map[2] != 0x1d00 || map[3] != 1 ||
-+	    map[4] != 0x100 || map[5] != map[1] || map[6] != 0x1d01 || map[7] != 1)
++	if (!qcom_pcie_retained_iommu_map(host->of_node))
 +		return -EINVAL;
 +	domain = iommu_get_domain_for_dev(&endpoint->dev);
 +	if (!domain || domain->type != IOMMU_DOMAIN_DMA)
@@ -2670,7 +2696,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  static bool qcom_pcie_fast_link_on(struct qcom_pcie *pcie)
  {
  	struct device *dev = pcie->pci->dev;
-@@ -2461,6 +3003,9 @@
+@@ -2461,6 +3029,9 @@
  	pcie = dev_get_drvdata(dev);
  	if (pcie->cfg->firmware_managed)
  		return 0;
@@ -2680,7 +2706,7 @@ diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc
  
  	/* Paired with host-only MHI sleep; ADSP never owns this controller. */
  	if (qcom_pcie_fast_link_on(pcie)) {
-@@ -2532,6 +3077,9 @@
+@@ -2532,6 +3103,9 @@
  	pcie = dev_get_drvdata(dev);
  	if (pcie->cfg->firmware_managed)
  		return 0;
