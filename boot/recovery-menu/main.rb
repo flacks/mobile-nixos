@@ -114,7 +114,7 @@ module BootGUI
       introduction = LVGL::LVContainer.new(@container)
       introduction.set_style(LVGL::CONT_STYLE::MAIN, LVGL::LVStyle::STYLE_TRANSP.dup.tap do |style|
         style.body_padding_top = 0
-        style.body_padding_bottom = 0
+        style.body_padding_bottom = LVGUI.row_padding
         style.body_padding_left = 0
         style.body_padding_right = 0
         # Give the SSH section its own top padding in addition to the gap.
