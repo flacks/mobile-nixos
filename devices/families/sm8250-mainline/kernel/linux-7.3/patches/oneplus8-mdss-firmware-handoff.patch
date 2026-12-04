@@ -1,0 +1,151 @@
+Subject: drm/msm: keep inherited OnePlus 8 scanout powered through the first DSI frame
+
+During early display child probes the SM8250 MDSS can drop its clocks and
+interconnect votes while firmware still scans out the boot framebuffer. Hold
+one passive runtime PM reference until the native command-mode encoder
+acknowledges a started transfer. Bound the hold if no native display binds.
+
+--- a/drivers/gpu/drm/msm/msm_mdss.c
++++ b/drivers/gpu/drm/msm/msm_mdss.c
+@@ -15,6 +15,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/reset.h>
++#include <linux/workqueue.h>
+ 
+ #include <linux/soc/qcom/ubwc.h>
+ 
+@@ -30,6 +31,7 @@
+ 
+ struct msm_mdss {
+ 	struct device *dev;
++	struct delayed_work handoff_timeout;
+ 
+ 	void __iomem *mmio;
+ 	struct clk_bulk_data *clocks;
+@@ -293,11 +295,49 @@
+ 	return 0;
+ }
+ 
++static void msm_mdss_handoff_timeout(struct work_struct *work)
++{
++	struct msm_mdss *mdss = container_of(to_delayed_work(work),
++					     struct msm_mdss, handoff_timeout);
++
++	pm_runtime_put(mdss->dev);
++	dev_info(mdss->dev, "handoff: released MDSS on timeout\n");
++}
++
++static void msm_mdss_start_handoff_vote(struct msm_mdss *mdss)
++{
++	struct device *dev = mdss->dev;
++	struct platform_device *fbdev = NULL;
++	struct device_node *fb;
++
++	INIT_DELAYED_WORK(&mdss->handoff_timeout, msm_mdss_handoff_timeout);
++	if (!msm_handoff_preserve || !of_machine_is_compatible("oneplus,instantnoodle") ||
++	    !of_device_is_compatible(dev->of_node, "qcom,sm8250-mdss"))
++		return;
++
++	/* The DT node outlives the firmware framebuffer platform device. */
++	fb = of_get_compatible_child(of_chosen, "simple-framebuffer");
++	if (of_device_is_available(fb))
++		fbdev = of_find_device_by_node(fb);
++	of_node_put(fb);
++	if (!fbdev)
++		return;
++	put_device(&fbdev->dev);
++
++	/* Preserve the first normal child resume through subsequent probe puts. */
++	pm_runtime_get_noresume(dev);
++	schedule_delayed_work(&mdss->handoff_timeout, msecs_to_jiffies(60000));
++	dev_info(dev, "handoff: holding MDSS until first DSI frame\n");
++}
++
+ static void msm_mdss_destroy(struct msm_mdss *msm_mdss)
+ {
+ 	struct platform_device *pdev = to_platform_device(msm_mdss->dev);
+ 	int irq;
+ 
++	/* Children and their frame IRQs are gone before parent removal. */
++	if (cancel_delayed_work_sync(&msm_mdss->handoff_timeout))
++		pm_runtime_put_noidle(msm_mdss->dev);
+ 	pm_runtime_suspend(msm_mdss->dev);
+ 	pm_runtime_disable(msm_mdss->dev);
+ 	irq_domain_remove(msm_mdss->irq_controller.domain);
+@@ -488,6 +528,7 @@
+ 		return PTR_ERR(mdss);
+ 
+ 	platform_set_drvdata(pdev, mdss);
++	msm_mdss_start_handoff_vote(mdss);
+ 
+ 	/*
+ 	 * MDP5/DPU based devices don't have a flat hierarchy. There is a top
+@@ -580,6 +621,22 @@
+ 	},
+ };
+ 
++/* The timeout owns the reference unless the frame IRQ cancels it first. */
++void msm_mdss_dsi_frame_done(struct device *dev)
++{
++	struct msm_mdss *mdss;
++
++	if (!dev || dev->driver != &mdss_platform_driver.driver)
++		return;
++	mdss = dev_get_drvdata(dev);
++	if (delayed_work_pending(&mdss->handoff_timeout) &&
++	    cancel_delayed_work(&mdss->handoff_timeout)) {
++		/* pm_runtime_put() queues idle processing and is safe in hard IRQ. */
++		pm_runtime_put(dev);
++		dev_info(dev, "handoff: released MDSS on first DSI frame\n");
++	}
++}
++
+ void __init msm_mdss_register(void)
+ {
+ 	platform_driver_register(&mdss_platform_driver);
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -418,6 +418,7 @@
+ #endif
+ 
+ #ifdef CONFIG_DRM_MSM_MDSS
++void msm_mdss_dsi_frame_done(struct device *dev);
+ void msm_mdss_register(void);
+ void msm_mdss_unregister(void);
+ #else
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder_phys_cmd.c
+@@ -89,11 +89,20 @@
+ 	struct dpu_encoder_phys *phys_enc = arg;
+ 	unsigned long lock_flags;
+ 	int new_cnt;
++	bool started;
+ 	u32 event = DPU_ENCODER_FRAME_EVENT_DONE;
+ 
+ 	if (!phys_enc->hw_pp)
+ 		return;
+ 
++	/*
++	 * Firmware autorefresh can also raise PP_DONE. Sample before taking
++	 * the kickoff lock: only accept a native flush whose CTL_START IRQ
++	 * had already been serviced when this TX completion was observed.
++	 * The kickoff increment publishes the preceding CTL_START increment.
++	 */
++	started = atomic_read_acquire(&phys_enc->pending_kickoff_cnt) &&
++		  !atomic_read(&phys_enc->pending_ctlstart_cnt);
+ 	DPU_ATRACE_BEGIN("pp_done_irq");
+ 	/* notify all synchronous clients first, then asynchronous clients */
+ 	dpu_encoder_frame_done_callback(phys_enc->parent, phys_enc, event);
+@@ -101,6 +110,11 @@
+ 	spin_lock_irqsave(phys_enc->enc_spinlock, lock_flags);
+ 	new_cnt = atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
+ 	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
++
++	if (started && new_cnt && phys_enc->irq[INTR_IDX_CTL_START] &&
++	    phys_enc->split_role == ENC_ROLE_SOLO &&
++	    phys_enc->hw_intf->cap->type == INTF_DSI)
++		msm_mdss_dsi_frame_done(phys_enc->dpu_kms->pdev->dev.parent);
+ 
+ 	trace_dpu_enc_phys_cmd_pp_tx_done(DRMID(phys_enc->parent),
+ 					  phys_enc->hw_pp->idx - PINGPONG_0,

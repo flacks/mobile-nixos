@@ -1,3 +1,4 @@
+devices/families/sm8250-mainline/kernel/linux-7.3/patches/*.patch whitespace=-blank-at-eol,-space-before-tab
 devices/families/sm8250-mainline/kernel/patches/*.patch whitespace=-blank-at-eol,-space-before-tab
 devices/families/sm8250-mainline/kernel/diagnostics/retained-controller/*.patch whitespace=-blank-at-eol,-space-before-tab
 devices/families/sm8250-mainline/kernel/recovery/retained-modem/*.patch whitespace=-blank-at-eol,-space-before-tab

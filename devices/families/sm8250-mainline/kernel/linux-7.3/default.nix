@@ -22,7 +22,10 @@ in
     originals:
     if stable then
       map patch (builtins.filter (p: !(builtins.elem (baseNameOf p) retired)) originals)
-      ++ [ ./patches/sm8250-adsp-no-map.patch ]
+      ++ [
+        ./patches/sm8250-adsp-no-map.patch
+        ./patches/oneplus8-mdss-firmware-handoff.patch
+      ]
     else
       originals;
   fixtures =

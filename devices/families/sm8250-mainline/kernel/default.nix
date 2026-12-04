@@ -213,6 +213,8 @@ kernelBuilder (
         "$PWD"
     ''
     + lib.optionalString release.stable ''
+      HOST_CC=${buildPackages.stdenv.cc}/bin/cc \
+        python3 -B ${./linux-7.3/tests/mdss-handoff}/test.py "$PWD"
       python3 -B ${tests}/verify-charge-safety.py \
         --source "$PWD/drivers/power/supply/qcom_smbx.c"
     '';
