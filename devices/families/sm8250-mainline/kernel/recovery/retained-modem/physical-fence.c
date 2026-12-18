@@ -202,6 +202,11 @@ int main(int argc, char **argv)
 	if (is("bhie-overflow")) registers[BHIEOFF / 4] = U32_MAX;
 	if (is("old-sbl")) registers[(0x1000 + BHI_EXECENV) / 4] = MHI_EE_SBL;
 	if (is("reset-busy")) registers[MHICTRL / 4] = MHICTRL_RESET_MASK;
+	/* Captured after successful link training. PBL and idle MHICTRL alone
+	 * are insufficient, and either component of SYS_ERR must block DMA. */
+	if (is("pbl-syserr")) registers[MHISTATUS / 4] = 0xff04;
+	if (is("pbl-error-state")) registers[MHISTATUS / 4] = 0xff00;
+	if (is("pbl-error-flag")) registers[MHISTATUS / 4] = MHISTATUS_SYSERR_MASK;
 	if (is("old-ready")) registers[MHISTATUS / 4] = MHISTATUS_READY_MASK;
 	if (is("bhi-busy")) registers[(0x1000 + BHI_STATUS) / 4] = 1;
 	if (is("old-doorbell")) registers[(0x1000 + BHI_IMGTXDB) / 4] = 1;
@@ -221,6 +226,11 @@ int main(int argc, char **argv)
 	} else {
 		REQUIRE(ret < 0 && publications == 0 && !r.epoch.dma_fenced);
 		REQUIRE(!mhi_recovery_can_return_buffer(&r.epoch, 1));
+	}
+	if (is("pbl-syserr") || is("pbl-error-state") || is("pbl-error-flag")) {
+		REQUIRE(ret == -EPROTO && checks == 1 && restores == 1 && writes == 0);
+		REQUIRE(endpoint_command == PCI_COMMAND_MEMORY && !endpoint.is_busmaster);
+		REQUIRE(!mhi_recovery_can_retire(&r.epoch, 1));
 	}
 	if (is("reset-master-on") || is("reset-command-invalid"))
 		REQUIRE(restores == 0 && writes == 0 && checks == 1);

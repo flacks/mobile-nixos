@@ -52,6 +52,7 @@ def main():
     cases = ['success', 'present-bhie', 'dirty-bhie', 'absent-required-bhie',
         'all-ones-length', 'bad-length', 'bad-bhi-offset', 'bhi-alias',
         'bhie-alias', 'bhie-overflow', 'old-sbl', 'reset-busy', 'old-ready',
+        'pbl-syserr', 'pbl-error-state', 'pbl-error-flag',
         'bhi-busy', 'old-doorbell', 'not-owned', 'irqs-active',
         'controller-unqualified', 'config-restore-failed', 'clear-unacked',
         'late-ee-change', 'late-controller-loss', 'reset-decode-cleared',
