@@ -129,8 +129,58 @@ static void taper_latch_cases(void)
         chip.input_requested_ua == 3000000);
 }
 
+static void taper_maximum_charge_cases(void)
+{
+  /* External gauge samples from a 0/100 session on the lower PD pair.
+   * The PMIC state is injected independently of the reported percentage. */
+  static const struct {
+    int percent, voltage_uv, current_ua, temp_dc;
+  } running[] = {
+    { 79, 4300000, 991000, 291 },
+    { 80, 4301000, 991000, 290 },
+    { 84, 4346000, 974000, 289 },
+  };
+  taper_lower_running(running[0].voltage_uv);
+  chip.charge_control_start = 0;
+  chip.charge_control_end = 100;
+  for (size_t n = 0; n < ARRAY_SIZE(running); n++) {
+    jiffies += SMB_SAFETY_POLL_MS;
+    io.props[POWER_SUPPLY_PROP_CAPACITY] = running[n].percent;
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = running[n].current_ua;
+    io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = running[n].voltage_uv;
+    io.props[POWER_SUPPLY_PROP_TEMP] = running[n].temp_dc;
+    io.regs[BATTERY_CHARGER_STATUS_1] = 0x03;
+    check("maximum charge passes 80 percent without dropping the taper cap",
+          !smb_charge_control_apply(&chip) && !stopped() && chip.taper_latched &&
+          !chip.taper_terminated && chip.safety_fcc_sel == 20 &&
+          chip.input_programmed_ua == 1500000);
+  }
+
+  jiffies += SMB_SAFETY_POLL_MS;
+  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4279000;
+  /* Keep the upper status bit seen in the hardware trace. */
+  io.regs[BATTERY_CHARGER_STATUS_1] = 0x45;
+  check("maximum charge respects full status byte 0x45 at 84 percent",
+        !smb_charge_control_apply(&chip) && chip.taper_terminated &&
+        chip.charge_control_inhibited &&
+        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
+  io.regs[BATTERY_CHARGER_STATUS_1] = 0x47;
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4243000;
+  io.props[POWER_SUPPLY_PROP_TEMP] = 277;
+  for (int i = 0; i < 15; i++) {
+    jiffies += SMB_HOLD_SAMPLE_MS;
+    if (smb_charge_control_apply(&chip)) abort();
+    check("relaxation below taper voltage preserves the 84 percent stop",
+          chip.taper_terminated && chip.charge_control_end == 100 &&
+          !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
+  }
+}
+
 static void taper_termination_cases(void)
 {
+  taper_maximum_charge_cases();
+
   taper_bulk_running();
   io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
   io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4000000;
