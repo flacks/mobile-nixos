@@ -152,3 +152,27 @@ events. Check the kernel log for early hardware termination and verify the
 existing hold remains in effect. Check discharge on detach and the normal
 75/80 threshold mode separately. This change cannot extend a charge or
 recalibrate reported capacity.
+
+## Observing a Maximum Charge stop
+
+Run `python3 -IB test-observe-pm8150b-charge.py` from the adjacent `tools`
+directory to exercise the observer with fake files. The regression in
+`qcom-smbx-taper-cases.c` feeds a 0/100 cycle through the driver, including
+the upper bit of the raw termination status and the later voltage drop.
+
+For an already charging OnePlus 8, run `python3 -IBS observe-pm8150b-charge.py`
+as root with regmap debugfs available. This prints a configuration record,
+one sample and a completion record as JSON lines. Use `--samples 120` for
+about a minute at two samples per second. Save stdout on the controller.
+The observer opens the register file read-only and leaves charging settings
+and suspend behavior alone. Check the completion count, boot clock spacing
+and time spent reading each row. Samples can span a transition or a sleep.
+
+Compare the external battery values with the PMIC fuel gauge only when
+`fg` is present. A null value means a shadow mismatch. Treat rows marked
+`state_changed` as transitions. The last three bits of register 1006 give
+the charger state. A value of 5 with 1042 bit 0 still set indicates the
+hardware termination decision occurred before software disabled charging.
+Inspect earlier samples to distinguish this from a stop at the configured
+threshold. The internal fuel gauge and the termination comparator may use
+different current measurements. Keep the hardware cutoff in place.
