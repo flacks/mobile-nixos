@@ -207,6 +207,8 @@ kernelBuilder (
     isCompressed = "gz";
     nativeBuildInputs = [ buildPackages.python3 ];
     postPatch = ''
+      HOST_CC=${buildPackages.stdenv.cc}/bin/cc \
+        python3 -B ${./tests}/bq27411-status.py "$PWD/drivers/power/supply/bq27xxx_battery.c"
       python3 -B ${./tests}/q6dsp-clock-registration-test.py \
         --source "$PWD" --work-dir "$TMPDIR"
       python3 -B ${tests}/fastrpc-interrupted-invoke-test.py \

@@ -131,3 +131,24 @@ the higher hardware maximum does not reduce the accepted weaker-source FCC.
 Probe accepts only the two declared hardware ceilings. Higher-voltage and
 active programmable contracts remain rejected. This profile requires its
 own physical qualification; its declaration does not establish actual draw.
+
+## BQ27411 status and capacity level
+
+On an instrumented 5 V charge, the BQ27411 full flag appeared at 79%
+with +991 mA of battery current. The counter continued to rise beyond 80%
+with the hardware charger still active and thresholds at 0/100. Check the
+reported percentage together with the flag when displaying Full. Preserve
+signed current, the measured percentage and the low/critical indicators.
+
+Run `python3 tests/bq27411-status.py /path/to/patched/drivers/power/supply/bq27xxx_battery.c`
+from this kernel directory. The package also runs this test after patching.
+It compiles the real reporting functions with simulated current, flags and
+capacity, including a refresh with the previous percentage still cached.
+
+For hardware verification, compare the gauge status, capacity level, charge
+counter, signed current and thresholds with the PMIC status and UPower
+state across a charge. A gauge flag and a charger termination are separate
+events. Check the kernel log for early hardware termination and verify the
+existing hold remains in effect. Check discharge on detach and the normal
+75/80 threshold mode separately. This change cannot extend a charge or
+recalibrate reported capacity.
