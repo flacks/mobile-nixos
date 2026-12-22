@@ -42,14 +42,10 @@ diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.h b/drivers/usb/typec/t
 diff --git a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
 --- a/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
 +++ b/drivers/usb/typec/tcpm/qcom/qcom_pmic_typec.c
-@@ -11,6 +11,7 @@
- #include <linux/of.h>
- #include <linux/of_graph.h>
+@@ -13,2 +13,3 @@
  #include <linux/platform_device.h>
 +#include <linux/pm_wakeup.h>
  #include <linux/regmap.h>
- #include <linux/regulator/consumer.h>
- #include <linux/slab.h>
 @@ -27,6 +28,88 @@
  struct pmic_typec_resources {
  	const struct pmic_typec_pdphy_resources	*pdphy_res;
