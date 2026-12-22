@@ -330,7 +330,10 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +			fast_charge_current_ua = chip->legacy_fcc_ua;
 +			chip->fcc_audit_limit_ua = chip->legacy_fcc_ua;
 +		}
-@@ -3137,0 +3321,18 @@
+@@ -3135,6 +3318,24 @@
+ 	    (!chip->source_control || chip->input_max_ua != 900000))
+ 		return dev_err_probe(chip->dev, -EINVAL,
+ 				     "USB charge hold requires a supplier and the 900 mA board limit\n");
 +	if (device_property_present(chip->dev, "qcom,active-charge-current-microamp")) {
 +		rc = device_property_read_u32(chip->dev, "qcom,active-charge-current-microamp",
 +					      &chip->active_fcc_ua);
@@ -349,6 +352,9 @@ diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
 +				"active current requires protected 900 mA input and representable 1 A FCC\n");
 +		chip->legacy_fcc_ua = 500000;
 +	}
+ 
+ 	if (chip->safety_enabled) {
+ 		rc = smb_hold_pause_input(chip);
 @@ -3390 +3591,5 @@
 -			rc = smb_hold_pause_input(chip);
 +			if (chip->fcc_transition && chip->fcc_resume_active &&
