@@ -245,6 +245,10 @@ in
         QCOM_UBWC_CONFIG = lib.mkForce yes;
         SND_SOC_HDMI_CODEC = lib.mkForce yes;
         SND_SOC_TFA9872 = module;
+        # Hotplug USB DACs after the stage-1 module tree has gone away.
+        SND_USB_AUDIO = yes;
+        SND_USB_AUDIO_MIDI_V2 = no;
+        SND_SOC_USB = no;
         TOUCHSCREEN_S6SY761 = module;
         # Docked builder mode uses USB 3 SSD enclosures. Keep bulk-only
         # usb-storage as a fallback while enabling queued UAS transport.
