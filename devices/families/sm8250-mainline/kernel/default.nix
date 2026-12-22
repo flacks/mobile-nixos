@@ -220,6 +220,17 @@ kernelBuilder (
     '';
     postInstall = ''
       ${buildPackages.kmod}/bin/depmod -b "$out" "${kernelVersion}"
+    ''
+    + lib.optionalString release.stable ''
+      # A missing link silently gives TCPM a dummy regulator.
+      dtb="$out/dtbs/qcom/sm8250-oneplus-instantnoodle.dtb"
+      pmic=/soc@0/spmi@c440000/pmic@2
+      vbus="$pmic/usb-vbus-regulator@1100"
+      fdtget=${buildPackages.dtc}/bin/fdtget
+      supply=$("$fdtget" -t x "$dtb" "$pmic/typec@1500/connector" vbus-supply)
+      test -n "$supply"
+      test "$supply" = "$("$fdtget" -t x "$dtb" "$vbus" phandle)"
+      test "$("$fdtget" "$dtb" "$vbus" status)" = okay
     '';
   }
   // lib.optionalAttrs voiceAudio {

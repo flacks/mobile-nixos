@@ -1,0 +1,19 @@
+Subject: [PATCH] arm64: dts: qcom: instantnoodle: supply VBUS at the USB-C connector
+
+Linux 7.3 no longer sets vdd-vbus-supply in pm8150b.dtsi. Without
+a supply on this out-of-tree board, the Type-C driver falls back to a
+dummy regulator. The phone starts xHCI but times out waiting for 5 V.
+
+Connect the existing PM8150B boost regulator to the connector. TCPM
+retains control of sourcing and sinking power.
+
+--- a/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
++++ b/arch/arm64/boot/dts/qcom/sm8250-oneplus-instantnoodle.dts
+@@ -1170,6 +1170,7 @@
+ 
+ 	connector {
+ 		compatible = "usb-c-connector";
++		vbus-supply = <&pm8150b_vbus>;
+ 
+ 		op-sink-microwatt = <10000000>;
+ 		power-role = "dual";
