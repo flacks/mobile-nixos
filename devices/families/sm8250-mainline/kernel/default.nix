@@ -155,6 +155,7 @@ kernelBuilder (
       ./patches/0111-power-supply-qcom-smbx-5v-input-profile.patch
       ./patches/0113-power-supply-qcom-smbx-preemptive-voltage-taper.patch
       ./patches/0114-dt-bindings-power-supply-qcom-smbx-voltage-taper.patch
+      ./patches/0116-power-supply-qcom-smbx-taper-thermal-retention.patch
     ]
     ++ lib.optionals higherCurrentCharging [
       ./patches/0107-arm64-dts-qcom-instantnoodle-higher-current-opt-in.patch

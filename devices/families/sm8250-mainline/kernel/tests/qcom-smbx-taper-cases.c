@@ -83,8 +83,77 @@ static void taper_bulk_running(void)
   if (chip.safety_fcc_sel != 40 || stopped()) abort();
   io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 1500000;
 }
+
+static void taper_thermal_cases(void)
+{
+  /* A 3 A PD contract can supply an already admitted 1.5 A step both
+   * before bulk qualification and after the voltage latch. */
+  const int voltages[] = { 4172000, 4250000 };
+  const int retained[] = { 36000, 36041, 37999 };
+  for (size_t i = 0; i < ARRAY_SIZE(voltages); i++) {
+    taper_lower_running(voltages[i]);
+    io.props[POWER_SUPPLY_PROP_CAPACITY] = 77;
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 433000;
+    io.props[POWER_SUPPLY_PROP_TEMP] = 326;
+    for (size_t j = 0; j < ARRAY_SIZE(retained); j++) {
+      skin_value = retained[j];
+      jiffies += SMB_SAFETY_POLL_MS;
+      check("unchanged taper step retains its own thermal admission",
+            !smb_charge_control_apply(&chip) && !stopped() &&
+            chip.input_programmed_ua == 1500000 && chip.safety_fcc_sel == 20 &&
+            chip.higher_temperature_ready && !chip.taper_bulk_ready &&
+            chip.taper_latched == (i == 1) && !uncut_rate_changes);
+    }
+    skin_value = 38000;
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("taper still derates at the retention boundary",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+    skin_value = 36000;
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("taper cannot reenter until below the entry threshold",
+          !smb_charge_control_apply(&chip) && !stopped() &&
+          chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+    skin_value = 35999;
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("cooled input must prepare the lower pair behind both cutoffs",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          chip.input_programmed_ua == 1500000 && !chip.higher_temperature_ready);
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("cooled input regains admission only after the drain",
+          !smb_charge_control_apply(&chip) && !stopped() &&
+          chip.input_programmed_ua == 1500000 && chip.safety_fcc_sel == 20 &&
+          chip.higher_temperature_ready && !uncut_rate_changes);
+    skin_error = -EIO;
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("failed skin conversion revokes tapered input",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+  }
+
+  taper_lower_running(4000000);
+  jiffies += SMB_SAFETY_POLL_MS;
+  if (smb_charge_control_apply(&chip) || chip.taper_prime_count != 1) abort();
+  skin_value = 37000;
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("newly earned bulk cannot borrow the lower step's thermal admission",
+        !smb_charge_control_apply(&chip) && stopped() && chip.taper_bulk_ready &&
+        chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+
+  taper_bulk_running();
+  skin_value = 37000;
+  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4250000;
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("new taper step cannot borrow bulk thermal admission",
+        !smb_charge_control_apply(&chip) && stopped() && chip.taper_latched &&
+        chip.input_programmed_ua == 900000 && !chip.higher_temperature_ready);
+}
+
 static void taper_latch_cases(void)
 {
+  taper_thermal_cases();
+
   taper_bulk_running();
   io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4249999;
   check("one uV below taper retains earned bulk",

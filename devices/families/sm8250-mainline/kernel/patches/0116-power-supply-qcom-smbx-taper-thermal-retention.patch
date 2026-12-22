@@ -1,0 +1,47 @@
+Subject: [PATCH] power: supply: qcom-smbx: compare the tapered step for thermal retention
+
+A 3 A supply can keep an admitted 1.5 A input at the same rate through
+priming and voltage taper. Comparing the uncapped budget with the current
+setting discards thermal retention on every audit. The same comparison
+can also carry bulk admission into a new taper step.
+
+Apply the voltage cap to the candidate pair before checking which step
+owns retention. Keep both fallback values separate until the temperature
+checks pass. Preserve the final voltage check and the cutoff transaction.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -2298,6 +2298,7 @@
+ {
+ 	unsigned long started = jiffies;
+ 	unsigned int higher_input = min(source_limit, chip->higher_input_ua);
++	unsigned int higher_fcc;
+ 	int skin, rc, lower, upper;
+ 
+ 	lower = chip->active_fcc_temperature_ready ? 160 : 180;
+@@ -2313,7 +2314,11 @@
+ 		chip->higher_temperature_ready = false;
+ 		return;
+ 	}
+-	/* Retained warmth belongs only to this physically admitted input step. */
++	/* Compare the effective step with the one that passed admission.
++	 * Taper can hold a larger source budget at 1.5 A.
++	 */
++	higher_fcc = higher_input >= 1800000 ? chip->higher_fcc_ua : *fcc;
++	smb_taper_cap(chip, &higher_fcc, &higher_input);
+ 	if (chip->input_programmed_ua != higher_input)
+ 		chip->higher_temperature_ready = false;
+ 	lower = chip->higher_temperature_ready ? 160 : 180;
+@@ -2327,10 +2332,8 @@
+ 		return;
+ 	}
+ 	/* Hysteresis becomes owned only after physical admission succeeds. */
+-	if (higher_input >= 1800000)
+-		*fcc = chip->higher_fcc_ua;
++	*fcc = higher_fcc;
+ 	*input = higher_input;
+-	smb_taper_cap(chip, fcc, input);
+ }
+ 
+ /* One phase snapshot and one transaction own both selectors. Caller holds lock. */
