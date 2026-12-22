@@ -209,3 +209,37 @@ load and battery charging. The higher-current path checks its own skin
 sensor and the cell temperature. A warm phone can draw less than the
 source allows. Record a cool baseline, the workload and cooldown on the
 same source. Leave charge and thermal controls unchanged.
+
+## OnePlus 8 thermal retention trial, 21 December 2026
+
+A temporary boot on Linux 7.3.7 used the charger driver from `3b59105c`
+in both initrd module trees. The installed policy correctly rejected the
+new module build ID. The trial used the same policy code with the expected
+build ID taken from the candidate module. Both the start and stop actions
+used that package. The running module, device tree, protection settings
+and active service were verified before the load test.
+
+With Maximum Charge selected and a fixed 5 V source advertising 3 A, the
+phone retained the 1.5 A input limit across 282 readings of the charging
+skin sensor from 36.041 to 37.968 °C (141 s at 2 Hz). The battery current
+limit stayed at 1 A. The first 38.020 °C reading preceded the 900 mA
+fallback by 2.0 s. Input paused for 5.0 s during the change. The input
+limit remained at 900 mA as the sensor cooled to 36.822 °C. This run did
+not reach the re-entry threshold.
+
+| Workload | Duration | Input limit | Mean net battery current |
+| --- | ---: | ---: | ---: |
+| Locked before test | 120 s | 1.5 A | +960 mA |
+| Maps and music before reaching 38 °C | 21 s | 1.5 A | +541 mA |
+| Maps and music after fallback settled | 64 s | 900 mA | +59 mA |
+| Locked after test | 120 s | 900 mA | +505 mA |
+
+Positive current means the battery gained charge. Ten of the 128 samples
+after fallback showed discharge. Load varied, and the earlier installed
+run used 75/80 limits at a different charge level. These samples establish
+the thermal transition on one handset. They cannot quantify a battery-life
+gain or show that sustained heavy use will always leave power for charging.
+
+A normal restart restored the installed driver and policy. The boot
+partition digest was unchanged. Maximum Charge persisted across both
+restarts and charging continued past 80%. Full charge remains unverified.
