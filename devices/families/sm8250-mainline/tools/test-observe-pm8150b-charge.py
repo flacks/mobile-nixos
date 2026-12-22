@@ -54,6 +54,58 @@ class ObserverTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "OnePlus 8"):
                 observe["verify_device"]()
 
+    def test_optional_input_context(self):
+        sample = observe["sample"]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            sensor = root / "iio:device7"
+            sensor.mkdir()
+            therm = sensor / "in_temp_charging_skin_therm_input"
+            therm.write_text("38906\n")
+            (sensor / "in_temp_skin_therm_input").write_text("28000\n")
+            port = root / "tcpm-source-psy-test"
+            port.mkdir()
+            fields = {"online": "1", "usb_type": "C [PD] PD_PPS",
+                      "voltage_now": "5000000", "current_max": "3000000"}
+            for field, value in fields.items():
+                (port / field).write_text(value + "\n")
+            read = observe["properties"]
+            with patch.dict(sample.__globals__, SUPPLIES=root, IIO=root,
+                            register=lambda *a: 3,
+                            properties=lambda p, keys: read(p, keys) if p == port else {}):
+                self.assertNotIn("input_context", sample(None))
+                context = sample(None, input_context=True)["input_context"]
+                self.assertEqual(context["charging_skin_mc"], 38906)
+                self.assertEqual(context["source"], fields)
+                self.assertFalse(context["source_changed"])
+                (port / "current_max").unlink()
+                context = sample(None, input_context=True)["input_context"]
+                self.assertIsNone(context["source"])
+                self.assertIsNone(context["source_changed"])
+                self.assertEqual(context["charging_skin_mc"], 38906)
+                (port / "current_max").write_text("3000000\n")
+                therm.write_text("invalid\n")
+                context = sample(None, input_context=True)["input_context"]
+                self.assertIsNone(context["charging_skin_mc"])
+                self.assertEqual(context["source"], fields)
+                therm.unlink()
+                (root / "tcpm-source-psy-other").mkdir()
+                context = sample(None, input_context=True)["input_context"]
+                self.assertIsNone(context["source"])
+                self.assertIsNone(context["charging_skin_mc"])
+
+    def test_source_transition(self):
+        sample = observe["sample"]
+        before = {"current_max": "3000000"}
+        for after in ({"current_max": "1500000"}, None):
+            with patch.dict(sample.__globals__, register=lambda *a: 3,
+                            properties=lambda *a: {}, charging_skin=lambda: None,
+                            source_contract=iter([before, after]).__next__):
+                row = sample(None, input_context=True)
+                self.assertFalse(row["state_changed"])
+                self.assertTrue(row["input_context"]["source_changed"])
+                self.assertIsNone(row["input_context"]["source"])
+
     def test_read_only(self):
         main = observe["main"]
         with tempfile.TemporaryDirectory() as name:

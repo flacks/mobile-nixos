@@ -176,3 +176,21 @@ hardware termination decision occurred before software disabled charging.
 Inspect earlier samples to distinguish this from a stop at the configured
 threshold. The internal fuel gauge and the termination comparator may use
 different current measurements. Keep the hardware cutoff in place.
+
+### Comparing input power with load
+
+Add `--input-context` to record the charging skin sensor in millidegrees
+Celsius alongside the battery temperature in tenths of a degree. The
+observer reads the TCPM source before and after each sample. It reports
+`input_context.source` only when both reads agree. A change or a lost
+reading sets `source_changed` to true. Two unavailable readings give null
+for both fields. A missing or ambiguous sensor gives null for
+`charging_skin_mc`. Discard transition rows when comparing steady loads.
+
+Compare the source's `current_max`, the charger's `input_current_limit` and
+measured `current_now`, and the battery's signed `current_now` separately.
+The source advertises available input. The charger supplies both system
+load and battery charging. The higher-current path checks its own skin
+sensor and the cell temperature. A warm phone can draw less than the
+source allows. Record a cool baseline, the workload and cooldown on the
+same source. Leave charge and thermal controls unchanged.
