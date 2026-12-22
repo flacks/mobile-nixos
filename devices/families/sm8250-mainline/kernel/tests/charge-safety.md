@@ -116,6 +116,21 @@ cycle, while a changed physical contract still ends it. Default-current USB
 and configurations without the paired higher opt-in keep their old ceilings.
 Threshold holding and sleep preparation return to the qualified lower rate.
 
+With voltage taper enabled, compare the input setting after applying the
+voltage cap. A 3 A source may already be delivering a qualified 1.5 A step
+before bulk charging or after taper. The driver can retain that step from
+36 °C up to, but excluding, 38 °C on the charging skin sensor. At 38 °C
+it falls back to 900 mA. A new step must pass the below-36 °C entry check,
+both cutoff checks and the current settling interval. The battery limit
+on the tapered step remains 1 A.
+
+The taper tests cover a 36.041 °C reading at 77% with a 32.6 °C cell,
+the exact entry and retention boundaries, cooling, a failed sensor read
+and transitions in both directions between the 1.5 A and bulk settings.
+For a hardware comparison, record the input limit, signed cell current
+and both temperatures on a single supply. Separate the brief input cutoff
+during a rate change from steady demand above the 900 mA fallback budget.
+
 The actual-C cases exercise advertised and requested budgets around both
 steps, thermal retention and re-entry, 76% transitions, 80% holding, missing
 or stale sensors, sleep preparation and uncertain selector/cutoff writes.
