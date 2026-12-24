@@ -1,0 +1,50 @@
+Subject: [PATCH] power: supply: bq27xxx: identify the failing memory read step
+
+The same error number can mean a failed selection, a short data read or
+a failed comparison. Report the stage of the existing transaction without
+logging battery data or introducing any new operations or retries.
+
+diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27xxx_battery.c
+--- a/drivers/power/supply/bq27xxx_battery.c
++++ b/drivers/power/supply/bq27xxx_battery.c
+@@ -1273,6 +1273,7 @@
+ static int bq27xxx_battery_read_dm_block(struct bq27xxx_device_info *di,
+ 					 struct bq27xxx_dm_buf *buf)
+ {
++	const char *stage = "class select";
+ 	int ret;
+ 
+ 	buf->has_data = false;
+@@ -1281,21 +1282,25 @@
+ 	if (ret < 0)
+ 		goto out;
+ 
++	stage = "block select";
+ 	ret = bq27xxx_write(di, BQ27XXX_DM_BLOCK, buf->block, true);
+ 	if (ret < 0)
+ 		goto out;
+ 
+ 	BQ27XXX_MSLEEP(1);
+ 
++	stage = "data read";
+ 	ret = bq27xxx_read_block(di, BQ27XXX_DM_DATA, buf->data, BQ27XXX_DM_SZ);
+ 	if (ret < 0)
+ 		goto out;
+ 
++	stage = "checksum read";
+ 	ret = bq27xxx_read(di, BQ27XXX_DM_CKSUM, true);
+ 	if (ret < 0)
+ 		goto out;
+ 
+ 	if ((u8)ret != bq27xxx_battery_checksum_dm_block(buf)) {
++		stage = "checksum mismatch";
+ 		ret = -EINVAL;
+ 		goto out;
+ 	}
+@@ -1307,5 +1312,5 @@
+ 
+ out:
+-	dev_err(di->dev, "bus error reading chip memory: %d\n", ret);
++	dev_err(di->dev, "chip memory read failed at %s: %d\n", stage, ret);
+ 	return ret;
+ }
