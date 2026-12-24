@@ -177,8 +177,44 @@ static void taper_maximum_charge_cases(void)
   }
 }
 
+static void taper_gauge_jump_cases(void)
+{
+  /* Skip the end threshold, then correct downward into the hysteresis
+   * band. The first low reading still needs a fresh guarded admission. */
+  static const int held[] = {100, 86, 80, 79, 76};
+
+  taper_lower_running(4210000);
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("charging below the target before a gauge jump",
+        !smb_charge_control_apply(&chip) &&
+        (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
+  for (size_t i = 0; i < ARRAY_SIZE(held); i++) {
+    if (i) {
+      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+      io.regs[BATTERY_CHARGER_STATUS_1] = 0x47;
+    }
+    io.props[POWER_SUPPLY_PROP_CAPACITY] = held[i];
+    jiffies += chip.hold_balance_monitoring ? SMB_HOLD_SAMPLE_MS : SMB_SAFETY_POLL_MS;
+    check("jump over 80 and correction within the band keep main charging off",
+          !smb_charge_control_apply(&chip) && chip.charge_control_inhibited &&
+          !chip.taper_terminated &&
+          !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
+  }
+  io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
+  jiffies += SMB_HOLD_SAMPLE_MS;
+  check("75 requests a new guarded charge cycle after a gauge jump",
+        !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition);
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("same source resumes at 75 after current settles",
+        !smb_charge_control_apply(&chip) && !chip.charge_control_inhibited &&
+        (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
+        chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
+}
+
 static void taper_termination_cases(void)
 {
+  taper_gauge_jump_cases();
   taper_maximum_charge_cases();
 
   taper_bulk_running();
