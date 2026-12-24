@@ -45,9 +45,58 @@ class ObserverTest(unittest.TestCase):
             self.assertEqual(row["state_changed"], before != 0x45)
             self.assertEqual(row["pmic"]["1006"], 0x45)
 
+    def test_charge_telemetry(self):
+        sample = observe["sample"]
+        with patch.dict(sample.__globals__, register=lambda *a: 0,
+                        properties=lambda dev, fields: dict.fromkeys(fields)):
+            keys = sample(None)["battery"].keys()
+        self.assertTrue({"capacity_level", "charge_full", "capacity", "charge_now"} <= keys)
+
+    def test_enable_transition(self):
+        sample = observe["sample"]
+        enable = iter([1, 0])
+        with patch.dict(sample.__globals__, register=lambda f, a: next(enable) if a == 0x1042 else 0x45,
+                        properties=lambda *a: {}):
+            row = sample(None)
+        self.assertFalse(row["state_changed"])
+        self.assertTrue(row["enable_changed"])
+        self.assertEqual(row["enable_before"], 1)
+        self.assertEqual(row["pmic"]["1042"], 0)
+
+    def test_window(self):
+        # Include an ordinary disabled interval before the first termination.
+        def capture(pairs, limit=8, tail=None):
+            def read(_fd, a):
+                return 0
+            rows = iter({"status_before": a, "pmic": {"1006": b}} for a, b in pairs)
+            output = io.StringIO()
+            args = ["observe", "--samples", str(limit)]
+            if tail is not None:
+                args += ["--post-termination", str(tail)]
+            with tempfile.TemporaryDirectory() as d:
+                regmap = Path(d)
+                (regmap / "registers").touch()
+                with patch.dict(observe["main"].__globals__, REGMAP=regmap, verify_device=lambda: None,
+                                register=read, sample=lambda *a, **kw: next(rows)), \
+                        patch("time.sleep"), patch.object(sys, "argv", args), contextlib.redirect_stdout(output):
+                    observe["main"]()
+            first, *samples, complete = map(json.loads, output.getvalue().splitlines())
+            self.assertEqual(first["event"], "start")
+            self.assertEqual(complete, {"event": "complete", "samples": len(samples)})
+            return len(samples)
+
+        for trigger in [(3, 0x45), (5, 0x47), (0x45, 0x45)]:
+            seq = [(0x47, 0x47), (3, 3), trigger, (5, 5)] + [(0x47, 0x47)] * 4
+            self.assertEqual(capture(seq, tail=2), 5)
+            self.assertEqual(capture(seq, tail=0), 3)
+            self.assertEqual(capture(seq, tail=8), 8)
+            self.assertEqual(capture(seq), 8)
+        self.assertEqual(capture([(3, 3)] * 8, tail=2), 8)
+
     def test_identity_and_bounds(self):
-        for count in ("0", "3601"):
-            with patch.object(sys, "argv", ["observe", "--samples", count]), \
+        for arg, count in (("--samples", "0"), ("--samples", "3601"),
+                           ("--post-termination", "-1"), ("--post-termination", "3601")):
+            with patch.object(sys, "argv", ["observe", arg, count]), \
                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 observe["main"]()
         with patch.object(Path, "read_bytes", return_value=b"oneplus,other\x00qcom,sm8250\x00"):

@@ -3,6 +3,11 @@
 
 Run as root on a boot with regmap debugfs. Output is JSON lines on stdout.
 A sample count bounds the observation. No sleep inhibitor is acquired.
+Use --samples 1200 --post-termination 60 to capture up to ten minutes,
+ending about 30 seconds after the first observed SMB5 termination.
+The completion record counts actual samples. A missed transition cannot
+be inferred from a later disabled state. Exclude state_changed and
+enable_changed rows from steady-state averages.
 """
 
 import argparse
@@ -79,9 +84,11 @@ def sample(fd, *, input_context=False):
     start = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
     if input_context:
         before = source_contract()
+    enable_before = register(fd, 0x1042)
     status_before = register(fd, 0x1006)
     battery = properties(GAUGE, ("capacity", "status", "voltage_now", "current_now", "temp",
-                                 "charge_now", "charge_control_start_threshold",
+                                 "capacity_level", "charge_now", "charge_full",
+                                 "charge_control_start_threshold",
                                  "charge_control_end_threshold"))
     raw = bytes(register(fd, addr) for addr in range(0x41a0, 0x41a4))
     copy = bytes(register(fd, addr) for addr in range(0x41a6, 0x41aa))
@@ -104,6 +111,7 @@ def sample(fd, *, input_context=False):
         "duration_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME) - start,
         "battery": battery, "charger": charger, "pmic": pmic,
         "status_before": status_before, "state_changed": status_before != pmic["1006"],
+        "enable_before": enable_before, "enable_changed": bool((enable_before ^ pmic["1042"]) & 1),
         "fg_raw": raw.hex(), "fg_shadow": copy.hex(), "fg": fuel_gauge(raw, copy),
         **context,
     }
@@ -114,7 +122,11 @@ def main():
     parser.add_argument("--samples", type=int, default=1, help="1 to 3600 samples at 2 Hz")
     parser.add_argument("--input-context", action="store_true",
                         help="also sample the charging skin sensor and USB source contract")
+    parser.add_argument("--post-termination", type=int, metavar="N",
+                        help="stop after N more samples once SMB5 reports termination, within --samples")
     args = parser.parse_args()
+    if args.post_termination is not None and not 0 <= args.post_termination <= 3600:
+        parser.error("--post-termination must be between 0 and 3600")
     if not 1 <= args.samples <= 3600:
         parser.error("--samples must be between 1 and 3600")
     verify_device()
@@ -123,12 +135,19 @@ def main():
         config = {f"{addr:04x}": register(fd, addr)
                   for addr in (0x1051, 0x1067, 0x1068, 0x1069, 0x106a, 0x106b, 0x106c, 0x10c0)}
         print(json.dumps({"event": "start", "configuration": config}), flush=True)
-        for i in range(args.samples):
+        limit = args.samples
+        for i in range(limit):
             start = time.monotonic()
-            print(json.dumps(sample(fd, input_context=args.input_context)), flush=True)
-            if i + 1 < args.samples:
-                time.sleep(max(0, start + 0.5 - time.monotonic()))
-        print(json.dumps({"event": "complete", "samples": args.samples}), flush=True)
+            row = sample(fd, input_context=args.input_context)
+            print(json.dumps(row), flush=True)
+            # Either edge can catch termination. Preserve transition rows for review.
+            if args.post_termination is not None and any(
+                    (s & 7) == 5 for s in (row["status_before"], row["pmic"]["1006"])):
+                limit = min(limit, i + 1 + args.post_termination)
+            if i + 1 == limit:
+                break
+            time.sleep(max(0, start + 0.5 - time.monotonic()))
+        print(json.dumps({"event": "complete", "samples": limit}), flush=True)
 
 
 if __name__ == "__main__":
