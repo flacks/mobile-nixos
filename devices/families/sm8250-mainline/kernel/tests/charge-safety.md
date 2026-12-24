@@ -194,3 +194,29 @@ load and battery charging. The higher-current path checks its own skin
 sensor and the cell temperature. A warm phone can draw less than the
 source allows. Record a cool baseline, the workload and cooldown on the
 same source. Leave charge and thermal controls unchanged.
+
+### Checking gauge corrections and threshold stops
+
+Run `python3 -IBS report-pm8150b-charge.py < capture.jsonl` on the controller
+and `python3 -IBS test-report-pm8150b-charge.py` for its regression cases.
+Feed it a single completed recording. The report separates intervals when
+the boot clock gap exceeds one second, a read takes more than half a second
+or the charge limits change. Check the time range of each segment before
+comparing it with logs. A gap can hide a correction or a hardware event.
+
+The report measures the largest rise and fall from an earlier extreme in
+each segment. Compare the duration and single-step size with the signed
+battery current integral and the change in nominal available charge.
+The integral is approximate. Repeated gauge samples, current averaging
+and the battery model limit its accuracy. These data cannot calibrate
+the cell or prove its usable capacity.
+
+Review all enable-to-disable edges. A port change can create an earlier
+edge than the one of interest. The PMIC can drop offline briefly while
+TCPM still sees the source. Use the source field where available and the
+kernel log to check what caused the stop. Transition rows are skipped for
+event detection. Times mark observations, so a short event can be missed.
+In a 75/80 trace compare the first reading at or above the target with
+subsequent edges and the hold. For 0/100 the software ceiling is disabled.
+Check for hardware termination with the enable bit still set. Do not use
+the report to change the charging limits or suppress low battery alerts.
