@@ -68,6 +68,12 @@ int main(void)
 {
     flags = BQ27XXX_FLAG_FC;
     check(BQ27411, 79, 991, POWER_SUPPLY_STATUS_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
+    /* FC remained set while the gauge rose from 83 to 84 percent. */
+    check(BQ27411, 83, 986, POWER_SUPPLY_STATUS_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
+    check(BQ27411, 84, 610, POWER_SUPPLY_STATUS_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
+    check(BQ27411, 84, 0, POWER_SUPPLY_STATUS_NOT_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
+    check(BQ27411, 99, 0, POWER_SUPPLY_STATUS_NOT_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
+    check(BQ27411, -1, 120, POWER_SUPPLY_STATUS_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
     check(BQ27411, 83, 0, POWER_SUPPLY_STATUS_NOT_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
     check(BQ27411, 83, -82, POWER_SUPPLY_STATUS_DISCHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
     check(BQ27411, 100, 0, POWER_SUPPLY_STATUS_FULL, POWER_SUPPLY_CAPACITY_LEVEL_FULL);
@@ -78,6 +84,16 @@ int main(void)
     check(BQ27411, 8, -200, POWER_SUPPLY_STATUS_DISCHARGING, POWER_SUPPLY_CAPACITY_LEVEL_LOW);
     flags |= BQ27XXX_FLAG_SOCF;
     check(BQ27411, 1, -90, POWER_SUPPLY_STATUS_DISCHARGING, POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL);
+    /* A failed direct read must not be reported as zero current or Full. */
+    struct bq27xxx_device_info di = { .chip = BQ27411, .cache.capacity = 100 };
+    union power_supply_propval st = { .intval = -1 };
+    sample = -5;
+    assert(bq27xxx_battery_current_and_status(&di, NULL, &st, NULL) == -5);
+    assert(st.intval == -1);
+    sample = 991;
+    flags = -5;
+    assert(bq27xxx_battery_current_and_status(&di, NULL, &st, NULL) == -5);
+    assert(st.intval == -1);
     flags = 0;
     check(BQ27411, 100, 50, POWER_SUPPLY_STATUS_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
     check(BQ27411, 80, 0, POWER_SUPPLY_STATUS_NOT_CHARGING, POWER_SUPPLY_CAPACITY_LEVEL_NORMAL);
