@@ -131,3 +131,66 @@ the higher hardware maximum does not reduce the accepted weaker-source FCC.
 Probe accepts only the two declared hardware ceilings. Higher-voltage and
 active programmable contracts remain rejected. This profile requires its
 own physical qualification; its declaration does not establish actual draw.
+
+## BQ27411 status and capacity level
+
+On an instrumented 5 V charge, the BQ27411 full flag appeared at 79%
+with +991 mA of battery current. The counter continued to rise beyond 80%
+with the hardware charger still active and thresholds at 0/100. Check the
+reported percentage together with the flag when displaying Full. Preserve
+signed current, the measured percentage and the low/critical indicators.
+
+Run `python3 tests/bq27411-status.py /path/to/patched/drivers/power/supply/bq27xxx_battery.c`
+from this kernel directory. The package also runs this test after patching.
+It compiles the real reporting functions with simulated current, flags and
+capacity, including a refresh with the previous percentage still cached.
+
+For hardware verification, compare the gauge status, capacity level, charge
+counter, signed current and thresholds with the PMIC status and UPower
+state across a charge. A gauge flag and a charger termination are separate
+events. Check the kernel log for early hardware termination and verify the
+existing hold remains in effect. Check discharge on detach and the normal
+75/80 threshold mode separately. This change cannot extend a charge or
+recalibrate reported capacity.
+
+## Observing a Maximum Charge stop
+
+Run `python3 -IB test-observe-pm8150b-charge.py` from the adjacent `tools`
+directory to exercise the observer with fake files. The regression in
+`qcom-smbx-taper-cases.c` feeds a 0/100 cycle through the driver, including
+the upper bit of the raw termination status and the later voltage drop.
+
+For an already charging OnePlus 8, run `python3 -IBS observe-pm8150b-charge.py`
+as root with regmap debugfs available. This prints a configuration record,
+one sample and a completion record as JSON lines. Use `--samples 120` for
+about a minute at two samples per second. Save stdout on the controller.
+The observer opens the register file read-only and leaves charging settings
+and suspend behavior alone. Check the completion count, boot clock spacing
+and time spent reading each row. Samples can span a transition or a sleep.
+
+Compare the external battery values with the PMIC fuel gauge only when
+`fg` is present. A null value means a shadow mismatch. Treat rows marked
+`state_changed` as transitions. The last three bits of register 1006 give
+the charger state. A value of 5 with 1042 bit 0 still set indicates the
+hardware termination decision occurred before software disabled charging.
+Inspect earlier samples to distinguish this from a stop at the configured
+threshold. The internal fuel gauge and the termination comparator may use
+different current measurements. Keep the hardware cutoff in place.
+
+### Comparing input power with load
+
+Add `--input-context` to record the charging skin sensor in millidegrees
+Celsius alongside the battery temperature in tenths of a degree. The
+observer reads the TCPM source before and after each sample. It reports
+`input_context.source` only when both reads agree. A change or a lost
+reading sets `source_changed` to true. Two unavailable readings give null
+for both fields. A missing or ambiguous sensor gives null for
+`charging_skin_mc`. Discard transition rows when comparing steady loads.
+
+Compare the source's `current_max`, the charger's `input_current_limit` and
+measured `current_now`, and the battery's signed `current_now` separately.
+The source advertises available input. The charger supplies both system
+load and battery charging. The higher-current path checks its own skin
+sensor and the cell temperature. A warm phone can draw less than the
+source allows. Record a cool baseline, the workload and cooldown on the
+same source. Leave charge and thermal controls unchanged.

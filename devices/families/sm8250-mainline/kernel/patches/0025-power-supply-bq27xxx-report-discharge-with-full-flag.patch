@@ -1,25 +1,45 @@
-Subject: [PATCH] power: supply: bq27xxx: report discharge while the full flag is set
+Subject: [PATCH] power: supply: bq27xxx: qualify BQ27411 full status with SOC
 
-BQ27411 can retain its full flag after external power is removed. Reporting
-Full in that state hides real battery discharge from UPower, whose OnBattery
-property remains false even with every external supply offline.
+The OnePlus 8 gauge asserted FC at 79% with +991 mA flowing into the
+battery. Charge continued to accumulate. It can also retain FC after USB
+removal. Require both 100% and FC to report Full on BQ27411, using the
+fresh SOC during cache refresh and the published one on direct reads.
+Below that, use signed current for status and retain the low/critical
+level indicators. Preserve the negative-current override for all chips.
 
-Give negative battery current precedence over the full flag. Retain the
-existing Full result for zero or positive current and keep capacity-level
-reporting independent of the direction of current.
+This changes reporting only. Leave capacity, flags, charger thresholds
+and termination handling alone.
 
 diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27xxx_battery.c
 --- a/drivers/power/supply/bq27xxx_battery.c
 +++ b/drivers/power/supply/bq27xxx_battery.c
-@@ -1899,12 +1899,13 @@
+@@ -1843,8 +1843,13 @@
+ 	return 0;
+ }
+ 
+-static bool bq27xxx_battery_is_full(struct bq27xxx_device_info *di, int flags)
+-{
++static bool bq27xxx_battery_is_full(struct bq27xxx_device_info *di, int flags,
++				    int capacity)
++{
++	/* BQ27411 can assert FC below 80% while still accepting charge. */
++	if (di->chip == BQ27411 && capacity != 100)
++		return false;
++
+ 	if (di->opts & BQ27XXX_O_ZERO)
+ 		return (flags & BQ27000_FLAG_FC);
+ 	else if (di->opts & BQ27Z561_O_BITS)
+@@ -1900,12 +1905,15 @@
  		val_curr->intval = curr;
  
  	if (val_status) {
 -		if (bq27xxx_battery_is_full(di, flags))
++		int capacity = cache ? cache->capacity : di->cache.capacity;
++
 +		/* The full flag can remain set after the battery starts discharging. */
 +		if (curr < 0)
 +			val_status->intval = POWER_SUPPLY_STATUS_DISCHARGING;
-+		else if (bq27xxx_battery_is_full(di, flags))
++		else if (bq27xxx_battery_is_full(di, flags, capacity))
  			val_status->intval = POWER_SUPPLY_STATUS_FULL;
  		else if (curr > 0)
  			val_status->intval = POWER_SUPPLY_STATUS_CHARGING;
@@ -28,3 +48,12 @@ diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27x
  		else
  			val_status->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
  	}
+@@ -2014,7 +2022,7 @@
+ 		else
+ 			level = POWER_SUPPLY_CAPACITY_LEVEL_NORMAL;
+ 	} else {
+-		if (di->cache.flags & BQ27XXX_FLAG_FC)
++		if (bq27xxx_battery_is_full(di, di->cache.flags, di->cache.capacity))
+ 			level = POWER_SUPPLY_CAPACITY_LEVEL_FULL;
+ 		else if (di->cache.flags & BQ27XXX_FLAG_SOCF)
+ 			level = POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
