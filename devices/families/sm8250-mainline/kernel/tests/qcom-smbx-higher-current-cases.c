@@ -492,6 +492,84 @@ static void pd_input_profile_cases(void)
         smb_charge_control_apply(&chip) < 0 && stopped() && !chip.higher_temperature_ready);
 }
 
+/* A single non-PD adapter has returned both results across reattachments.
+ * Neither the DCP label nor the higher requested ceiling identifies it.
+ */
+static void legacy_reclassification_cases(void)
+{
+  const struct { int result, limit; } port[] = {
+    {OCP_CHARGER_BIT, 500000}, {DCP_CHARGER_BIT, 900000},
+  };
+
+  for (unsigned int i = 0; i < ARRAY_SIZE(port); i++) {
+    unsigned int next = (i + 1) % ARRAY_SIZE(port);
+
+    higher_setup();
+    chip.higher_input_ua = chip.input_requested_ua = 3000000;
+    supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;
+    supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 0;
+    io.regs[APSD_RESULT_STATUS] = port[i].result;
+    check("default current prepares the detected legacy limit behind cutoffs",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          chip.input_programmed_ua == port[i].limit && !skin_reads);
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("legacy source remains limited on the 3 A input profile",
+          !smb_charge_control_apply(&chip) && !stopped() &&
+          chip.input_programmed_ua == port[i].limit && !chip.higher_temperature_ready);
+
+    apsd_reads = 0;
+    /* Two reads each at admission, after settling and before release. */
+    apsd_change_after = 6;
+    apsd_new_value = port[next].result;
+    check("legacy classification changes during final audit cut both paths",
+          smb_charge_control_apply(&chip) == -EAGAIN && stopped() &&
+          apsd_reads == 6 && !uncut_rate_changes);
+    apsd_change_after = 0;
+
+    io.regs[APSD_RESULT_STATUS] = port[next].result;
+    check("changed default-current limit must settle before recovery",
+          !smb_charge_control_apply(&chip) && stopped() &&
+          chip.input_programmed_ua == port[next].limit && !uncut_rate_changes);
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("recovery uses the new legacy ceiling without enabling higher current",
+          !smb_charge_control_apply(&chip) && !stopped() &&
+          chip.input_programmed_ua == port[next].limit && !chip.higher_temperature_ready);
+  }
+}
+
+/* A fixed 5 V PD source also returned raw OCP. Only a live explicit
+ * contract can supply its higher budget. Never carry it into a fallback.
+ */
+static void pd_legacy_fallback_cases(void)
+{
+  higher_setup();
+  chip.higher_input_ua = chip.input_requested_ua = 3000000;
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_PD_PPS;
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 3000000;
+  io.regs[APSD_RESULT_STATUS] = OCP_CHARGER_BIT;
+  io.read_error = APSD_RESULT_STATUS;
+  check("fixed PD contract prepares its own budget despite raw OCP",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.input_programmed_ua == 3000000);
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("fixed PD with raw OCP passes the existing guarded admission",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        chip.higher_temperature_ready);
+
+  supplier.values[POWER_SUPPLY_PROP_CURRENT_MAX] = 0;
+  check("zero PD offer stops charging without falling through to OCP",
+        smb_charge_control_apply(&chip) == -ERANGE && stopped());
+  io.read_error = -1;
+  supplier.values[POWER_SUPPLY_PROP_USB_TYPE] = POWER_SUPPLY_USB_TYPE_C;
+  check("default Type-C after a lost PD offer programs only the OCP budget",
+        !smb_charge_control_apply(&chip) && stopped() &&
+        chip.input_programmed_ua == 500000 && !uncut_rate_changes);
+  jiffies += SMB_SAFETY_POLL_MS;
+  check("settled OCP cannot reuse previous PD admission",
+        !smb_charge_control_apply(&chip) && !stopped() &&
+        chip.input_programmed_ua == 500000 && !chip.higher_temperature_ready);
+}
+
 static void higher_rate_cases(void)
 {
   int before = checks;
@@ -520,5 +598,7 @@ static void higher_rate_cases(void)
   adaptive_lifecycle_cases();
   adaptive_failure_cases();
   pd_input_profile_cases();
+  legacy_reclassification_cases();
+  pd_legacy_fallback_cases();
   printf("Higher current: %d checks, %d failures\n", checks-before, failures);
 }
