@@ -86,7 +86,34 @@ after cutoff while signed current integrated to −0.032 mAh. The displayed
 percentage moved by at most one point per sample. Check these quantities
 separately when evaluating gauge accuracy.
 
-The installed driver has also reached 80% on a previous cycle. Repeat
-from at or below the earlier 73% failure point and check natural restart
-at 75% without a cable change before considering a rollout. This run did
-not exercise Maximum Charge.
+## Repeat from 73%
+
+A second temporary boot used the same image, phone and supply. Compare
+both marked voltages and percentages before attributing an improvement
+to this change. Voltage readings at enable can still reflect the input
+pause. Times below start with the first enabled reading on the wall supply.
+
+| Run | External voltage at enable | First enabled reading at 4.340 V | Outcome |
+| --- | --- | --- | --- |
+| Installed driver from 73% | 4.145 V | 24 s at 73% | Hardware termination at 108 s at 73% |
+| First trial from 74% | 4.057 V | 131 s at 75% | Threshold stop at 904 s |
+| Repeat from 73% | 4.047 V | 395 s at 77% | Threshold stop at 947 s |
+
+The repeat passed 73% before the lower step engaged. At 77% the
+driver paused for 10.5 s with the supply attached. It resumed with a
+500 mA battery setting and the same 1.5 A input limit. Net current
+averaged +473 mA after settling. Integration gave +70.5 mAh during the
+lower step and +174.8 mAh from initial enable to cutoff. Peak reported
+cell temperature was 31.0 °C. The 4.400 V float setting stayed unchanged.
+
+The observer saw 80% for five seconds, then 79%. Charging stayed disabled
+for the remaining 813 s after cutoff. The largest nominal increase after
+cutoff was 28 mAh in 0.50 s with an integrated −0.046 mAh. The displayed
+percentage stayed at 80% across that interval.
+
+Both trials demonstrate a working lower step and threshold stop. The
+installed driver has also completed a cycle to 80%. A matching initial
+percentage alone does not reproduce the earlier voltage trajectory.
+Neither trial exercised Maximum Charge or a natural restart at 75% after
+an 80% hold on the same connection. Keep the diagnostic separate pending
+those checks.
