@@ -95,6 +95,46 @@ def supply_context(row):
     return source, tuple(before.get(key) for key in keys)
 
 
+def attachment(rows):
+    """Check the upstream supply even on reads straddling a local cutoff."""
+    previous = None
+    result = "continuous"
+    for row in rows:
+        context = row.get("input_context", {})
+        source = context.get("source") or {}
+        if not all(source.get(key) for key in ("usb_type", "current_max", "voltage_now",
+                                              "voltage_min", "voltage_max")):
+            result = "unknown"
+        for key in ("detection_before", "detection_after"):
+            detect = context.get(key) or {}
+            if detect.get("plugged") is False:
+                return "detached"
+            port = detect.get("port") or {}
+            if (detect.get("plugged") is not True or port.get("orientation") not in ("normal", "reverse")
+                    or "[sink]" not in port.get("power_role", "").split()):
+                result = "unknown"
+        supply = supply_context(row)
+        if not supply or not supply[0] or (previous and supply != previous):
+            result = "unknown"
+        previous = supply
+    return result
+
+
+def enable_edge(rows, prior, disabled, index, minimum):
+    """Include the prior enabled row to catch a cable change at cutoff."""
+    first, row = rows[disabled], rows[index]
+    edge = dict(disabled_since_s=seconds(first["boottime_ns"]),
+                disabled_percent=int(first["battery"]["capacity"]),
+                min_disabled_percent=minimum,
+                time_s=seconds(row["boottime_ns"]), percent=int(row["battery"]["capacity"]),
+                attachment=attachment(rows[prior or 0:index + 1]))
+    if prior is not None and "1061" in rows[prior]["pmic"]:
+        edge["prior_enabled_fcc_ua"] = selector(rows[prior]["pmic"], "1061") * 50_000
+    if "1061" in row["pmic"]:
+        edge["enabled_fcc_ua"] = selector(row["pmic"], "1061") * 50_000
+    return edge
+
+
 def preceding_termination(rows, start, end, target):
     """Link only adjacent steady observations, allowing one straddled disable."""
     if end - start > 2 or rows[start]["pmic"]["1006"] & 7 != 5:
@@ -132,11 +172,12 @@ def summarize(rows):
     low, high = policy(start)
     result = dict(samples=len(rows), start_s=seconds(start["boottime_ns"]),
                   end_s=seconds(end["boottime_ns"]), limits=[low, high],
-                  termination_enabled_s=None, disable_edges=[],
+                  termination_enabled_s=None, disable_edges=[], enable_edges=[],
                   at_or_above_limit_s=None, transition_rows=0,
                   max_single_step_points=0, largest_rise=None, largest_fall=None)
     previous = None
     last_enabled = None
+    disabled_since = None
     previous_disabled = None
     accumulated = 0
     extrema = {}
@@ -197,7 +238,7 @@ def summarize(rows):
         enabled = p["1042"] & 1
         # The PMIC input can temporarily go offline with the cable still
         # connected. Track the enable bit separately across this interval.
-        if last_enabled is not None and not enabled:
+        if last_enabled is not None and not enabled and disabled_since is None:
             edge = {
                 "time_s": seconds(t), "percent": soc, "charger_online": row["charger"]["online"],
                 "source_online": (source or {}).get("online"),
@@ -206,7 +247,17 @@ def summarize(rows):
             if event:
                 edge["termination_before_disable"] = event
             result["disable_edges"].append(edge)
-        last_enabled = index if enabled else None
+        if enabled:
+            if disabled_since is not None:
+                result["enable_edges"].append(enable_edge(
+                    rows, last_enabled, disabled_since, index, minimum_disabled))
+            disabled_since = None
+            last_enabled = index
+        elif disabled_since is None:
+            disabled_since = index
+            minimum_disabled = soc
+        else:
+            minimum_disabled = min(minimum_disabled, soc)
         if previous_disabled is not None and not enabled:
             record_disabled_rise(result, previous_disabled, row)
         previous_disabled = None if enabled else row

@@ -40,6 +40,113 @@ def port_row(t, raw, limit=500000, offered=0, source="[C] PD"):
 
 
 class ReportTests(unittest.TestCase):
+    @staticmethod
+    def hold_to_enable():
+        rows = [port_row(i / 2, 2, 900000, 3000000, "C [PD]") for i in range(6)]
+        for row, soc in zip(rows, (80, 80, 79, 75, 75, 75)):
+            row["battery"]["capacity"] = str(soc)
+        for row in rows[1:5]:
+            row["pmic"].update({"1042": 0, "1006": 0x47})
+            row.update(enable_before=0, status_before=0x47)
+            row["battery"]["current_now"] = "-10000"
+        # The driver suspends input before changing its own limit.
+        for row in rows[3:5]:
+            row["charger"]["online"] = "0"
+            for key in ("detection_before", "detection_after"):
+                row["input_context"][key]["input_suspended"] = True
+        rows[-1]["charger"]["input_current_limit"] = "1500000"
+        return rows
+
+    def test_enable_across_input_suspend(self):
+        rows = self.hold_to_enable()
+        rows[4]["pmic"].update({"1042": 1, "1006": 3})
+        part, = report(trace(*rows))["segments"]
+        edge, = part["enable_edges"]
+        self.assertEqual(edge, dict(disabled_since_s=0.5, disabled_percent=80,
+                                    min_disabled_percent=75, time_s=2.5, percent=75,
+                                    attachment="continuous"))
+        self.assertEqual(part["transition_rows"], 1)
+
+    def test_current_change_can_reenable_at_start_percent(self):
+        rows = self.hold_to_enable()
+        for i, row in enumerate(rows):
+            row["pmic"]["1061"] = 20 if i == 0 else 10
+            row["battery"]["capacity"] = "75"
+        edge, = report(trace(*rows))["segments"][0]["enable_edges"]
+        self.assertEqual((edge["disabled_percent"], edge["percent"]), (75, 75))
+        self.assertEqual(edge["prior_enabled_fcc_ua"], 1000000)
+        self.assertEqual(edge["enabled_fcc_ua"], 500000)
+
+    def test_start_during_hold_has_no_prior_enabled_setting(self):
+        rows = self.hold_to_enable()[1:]
+        for row in rows:
+            row["pmic"]["1061"] = 10
+        edge, = report(trace(*rows))["segments"][0]["enable_edges"]
+        self.assertEqual(edge["attachment"], "continuous")
+        self.assertNotIn("prior_enabled_fcc_ua", edge)
+        self.assertEqual(edge["enabled_fcc_ua"], 500000)
+
+    def test_older_records_do_not_identify_a_connection(self):
+        part, = report(trace(sample(0, 75, 0, 0x47, 0), sample(0.5, 75)))["segments"]
+        self.assertEqual(part["enable_edges"][0]["attachment"], "unknown")
+
+    def test_enable_after_brief_disconnect_with_identical_offer(self):
+        rows = self.hold_to_enable()
+        rows[2]["input_context"]["detection_after"]["plugged"] = False
+        rows[2]["input_context"]["detection_changed"] = True
+        rows[3]["input_context"]["source"] = None
+        edge, = report(trace(*rows))["segments"][0]["enable_edges"]
+        self.assertEqual(edge["attachment"], "detached")
+
+    def test_enable_with_incomplete_or_changed_attachment(self):
+        for change in ("offer", "missing", "changed", "no detection", "no port",
+                       "offline", "online only", "unknown orientation"):
+            with self.subTest(change=change):
+                rows = self.hold_to_enable()
+                context = rows[3]["input_context"]
+                if change == "offer":
+                    context["source"]["current_max"] = "1500000"
+                elif change == "missing":
+                    context["source"] = None
+                elif change == "changed":
+                    context["source_changed"] = True
+                elif change == "no detection":
+                    del context["detection_before"], context["detection_after"]
+                elif change == "no port":
+                    for key in ("detection_before", "detection_after"):
+                        context[key]["port"] = None
+                elif change == "online only":
+                    for row in rows:
+                        row["input_context"]["source"] = {"online": "1"}
+                elif change == "unknown orientation":
+                    for row in rows:
+                        for key in ("detection_before", "detection_after"):
+                            row["input_context"][key]["port"]["orientation"] = "unknown"
+                else:
+                    context["source"]["online"] = "0"
+                edge, = report(trace(*rows))["segments"][0]["enable_edges"]
+                self.assertEqual(edge["attachment"], "unknown")
+
+    def test_enable_edges_are_local_to_each_hold(self):
+        rows = self.hold_to_enable()
+        rows[1]["input_context"]["detection_before"]["plugged"] = False
+        rows.extend(self.hold_to_enable()[1:])
+        for row in rows[6:]:
+            row["boottime_ns"] += 2500000000
+        edges = report(trace(*rows))["segments"][0]["enable_edges"]
+        self.assertEqual([e["attachment"] for e in edges], ["detached", "continuous"])
+        self.assertEqual([e["disabled_since_s"] for e in edges], [1, 3])
+
+    def test_enable_after_gap_or_changed_limits_has_no_history(self):
+        for key in ("time", "policy"):
+            rows = self.hold_to_enable()
+            if key == "time":
+                rows[-1]["boottime_ns"] += 2000000000
+            else:
+                rows[-1]["battery"]["charge_control_start_threshold"] = "70"
+            for part in report(trace(*rows))["segments"]:
+                self.assertEqual(part["enable_edges"], [])
+
     def test_battery_step_with_same_usb_budget(self):
         rows = [port_row(i / 2, 2, 1500000, 3000000, "C [PD]") for i in range(5)]
         for row, fcc, net in zip(rows, (20, 20, 10, 10, 10), (970000, 950000, 460000, 480000, 0)):

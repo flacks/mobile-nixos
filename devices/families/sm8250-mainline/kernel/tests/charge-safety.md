@@ -268,6 +268,26 @@ the association. Older traces may lack supply data. The percentage on the
 edge can differ from the termination reading. The absence of this field
 does not establish why charging stopped.
 
+Review `enable_edges` for the first stable enabled sample after each
+disabled interval. Compare the first and lowest stable disabled percentages
+with the percentage at re-enable. When available, `prior_enabled_fcc_ua`
+and `enabled_fcc_ua` show the battery settings on each side. A recording
+that starts during a hold has no earlier enabled setting.
+
+The `attachment` field covers all samples from the previous stable enable
+through re-enable, including transition rows. If the recording starts
+disabled, coverage begins at the start of the segment. A physical unplug
+bit read as disconnected gives `detached`. Consistent plug, port and
+upstream supply readings give `continuous` even if the PMIC briefly
+suspends its own input. Missing or changing evidence gives `unknown`.
+A disconnect between samples can go undetected.
+
+For a 75/80 cycle, look for an 80% stop followed by a hold down to 75%
+on the same supply and sustained net charging after re-enable. The driver
+can also pause charging for a current change at 75%. One such pause
+lasted five seconds with a 1 A to 500 mA step and a steady 75% reading.
+That pause cannot establish a threshold restart.
+
 `largest_disabled_charge_rise` compares the largest positive step in
 nominal available charge with the current integral between two consecutive
 stable disabled readings. An increase during net discharge can reflect a
