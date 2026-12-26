@@ -36,6 +36,48 @@ static void taper_lower_running(int voltage)
   io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 991000;
   io.regs[BATTERY_CHARGER_STATUS_1] = 3;
 }
+
+/* Compare both targets on an active cycle. The gauge still showed
+ * positive current at the first observed PMIC termination at 73%.
+ */
+static void taper_target_cases(void)
+{
+  static const struct {
+    int percent, voltage_uv, current_ua, temp_dc, status;
+    bool terminated;
+    const char *name;
+  } samples[] = {
+    { 73, 4331000, 969000, 310, 0x03, false, "both targets allow charging at 73 percent" },
+    { 73, 4331000, 969000, 310, 0x45, true,  "changing only PMIC status stops both at 73 percent" },
+    { 73, 4358000, 580000, 312, 0x45, true,  "both respect the observed hardware stop at 73 percent" },
+    { 80, 4331000, 969000, 310, 0x03, false, "only the 80 percent target stops charging at 80 percent" },
+  };
+
+  for (int end = 80; end <= 100; end += 20) {
+    for (size_t i = 0; i < ARRAY_SIZE(samples); i++) {
+      bool stop = samples[i].terminated || samples[i].percent >= end;
+      bool enabled;
+      int rc;
+
+      taper_lower_running(4331000);
+      chip.charge_control_start = end == 80 ? 75 : 0;
+      chip.charge_control_end = end;
+      io.props[POWER_SUPPLY_PROP_CAPACITY] = samples[i].percent;
+      io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = samples[i].voltage_uv;
+      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = samples[i].current_ua;
+      io.props[POWER_SUPPLY_PROP_TEMP] = samples[i].temp_dc;
+      io.regs[BATTERY_CHARGER_STATUS_1] = samples[i].status;
+      jiffies += SMB_SAFETY_POLL_MS;
+      rc = smb_charge_control_apply(&chip);
+      enabled = io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT;
+      check(samples[i].name, !rc && enabled == !stop &&
+            chip.taper_terminated == samples[i].terminated &&
+            chip.charge_control_inhibited == stop &&
+            (stop || (chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000)));
+    }
+  }
+}
+
 static void taper_priming_cases(void)
 {
   taper_lower_running(4150000);
@@ -85,6 +127,7 @@ static void taper_bulk_running(void)
 }
 static void taper_latch_cases(void)
 {
+  taper_target_cases();
   taper_bulk_running();
   io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4249999;
   check("one uV below taper retains earned bulk",

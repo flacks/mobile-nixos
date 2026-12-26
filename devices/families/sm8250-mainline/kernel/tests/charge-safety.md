@@ -160,6 +160,21 @@ directory to exercise the observer with fake files. The regression in
 `qcom-smbx-taper-cases.c` feeds a 0/100 cycle through the driver, including
 the upper bit of the raw termination status and the later voltage drop.
 
+The paired test runs identical inputs under 75/80 and 0/100 on a cycle
+already in progress. At 73%, changing just the PMIC status from 0x03
+to 0x45 must stop both policies, even with a positive gauge current.
+At 80% with 0x03 only the 75/80 policy should stop. A separate row uses
+the actual 73% termination sample at 4.358 V and +580 mA. Gauge updates
+can lag the hardware decision.
+
+For physical comparisons, test the 75/80 stop, hold and restart on Linux.
+Compare a stock full charge only with Linux Maximum Charge on the same
+phone and supply. Record starting voltage, load and temperature alongside
+the percentage. Compare net battery current, counter changes, time of
+first displayed 100%, end of charging and behavior after unplugging.
+Keep unavailable PMIC readings unknown. A differing final percentage
+alone cannot identify the cause of termination.
+
 For an already charging OnePlus 8, run `python3 -IBS observe-pm8150b-charge.py`
 as root with regmap debugfs available. This prints a configuration record,
 one sample and a completion record as JSON lines. Use `--samples 120` for
