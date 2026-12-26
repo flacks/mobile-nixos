@@ -150,6 +150,87 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(part["disable_edges"][0]["time_s"], 0.5)
         self.assertIsNone(part["at_or_above_limit_s"])
 
+    def test_early_termination_then_nominal_rise_during_hold(self):
+        # The two indicated percentages can differ when the driver and
+        # userspace read opposite sides of a gauge update.
+        rows = [sample(0, 73, 964000, 4), sample(0.5, 73, 580000, 0x45),
+                sample(1, 73, 580000, 0x47, 0), sample(1.5, 74, -179000, 0x47, 0),
+                sample(2, 74, -179000, 0x47, 0)]
+        rows[2].update(status_before=0x45, enable_before=1)
+        for row in rows:
+            row["input_context"] = {"source": {"online": "1"}}
+            row["battery"]["charge_now"] = "2604000"
+        rows[-1]["battery"]["charge_now"] = "2644000"
+        part, = report(trace(*rows))["segments"]
+        edge, = part["disable_edges"]
+        self.assertEqual(edge["percent"], 74)
+        self.assertEqual(edge["termination_before_disable"],
+                         dict(time_s=0.5, percent=73, below_target=True))
+        self.assertIsNone(part["at_or_above_limit_s"])
+        rise = part["largest_disabled_charge_rise"]
+        self.assertEqual((rise["start_s"], rise["end_s"], rise["nominal_mAh"]), (1.5, 2, 40))
+        self.assertAlmostEqual(rise["integrated_mAh"], -0.024861, places=6)
+
+    def test_termination_evidence_is_local_to_the_disable(self):
+        for change in ("detach", "new charge", "source change", "slow read", "gap"):
+            with self.subTest(change=change):
+                start = sample(0, 79, state=0x45)
+                middle = sample(0.5, 79, state=0x45)
+                end = sample(1, 80, state=0x47, enabled=0)
+                if change == "detach":
+                    middle["input_context"] = {"source": {"online": "0"}}
+                elif change == "new charge":
+                    middle["pmic"]["1006"] = middle["status_before"] = 3
+                elif change == "source change":
+                    middle["input_context"] = {"source_changed": True}
+                elif change == "slow read":
+                    middle["duration_ns"] = 600000000
+                else:
+                    end["boottime_ns"] = 3000000000
+                for part in report(trace(start, middle, end))["segments"]:
+                    for edge in part["disable_edges"]:
+                        self.assertNotIn("termination_before_disable", edge)
+
+    def test_detection_change_or_detach_at_the_cutoff_breaks_the_link(self):
+        for change in ("detached", "reclassified", "other orientation", "other offer"):
+            with self.subTest(change=change):
+                start, change_row, end = (port_row(t, 2) for t in (0, 0.5, 1))
+                start["status_before"] = start["pmic"]["1006"] = 0x45
+                change_row.update(status_before=0x45, enable_before=1)
+                change_row["pmic"].update({"1006": 0x47, "1042": 0})
+                end["status_before"] = end["pmic"]["1006"] = 0x47
+                end["enable_before"] = end["pmic"]["1042"] = 0
+                after = change_row["input_context"]["detection_after"]
+                if change == "detached":
+                    after["plugged"] = False
+                elif change == "reclassified":
+                    after["result"] = 8
+                elif change == "other orientation":
+                    end["input_context"]["detection_after"]["port"]["orientation"] = "reverse"
+                else:
+                    end["input_context"]["source"]["current_max"] = "1500000"
+                part, = report(trace(start, change_row, end))["segments"]
+                self.assertNotIn("termination_before_disable", part["disable_edges"][0])
+
+    def test_disabled_rise_requires_consecutive_stable_disabled_samples(self):
+        for changed in ("enabled", "transition", "source change", "between reads", "gap"):
+            row = sample(0, 75, 0, 0x47, 0)
+            end = sample(0.5, 75, 0, 0x47, 0)
+            end["battery"]["charge_now"] = "2550000"
+            if changed == "enabled":
+                row["pmic"]["1042"] = row["enable_before"] = 1
+            elif changed == "transition":
+                row["enable_before"] = 1
+            elif changed == "source change":
+                end["input_context"] = {"source_changed": True}
+            elif changed == "between reads":
+                row["input_context"] = {"source": {"online": "1", "current_max": "500000"}}
+                end["input_context"] = {"source": {"online": "1", "current_max": "0"}}
+            else:
+                end["boottime_ns"] = 2000000000
+            for part in report(trace(row, end))["segments"]:
+                self.assertNotIn("largest_disabled_charge_rise", part)
+
     def test_initial_disabled_and_racing_enable_read(self):
         rows = [sample(0, 75, enabled=0), sample(0.5, 75), sample(1, 80, enabled=0),
                 sample(1.5, 80, enabled=0)]

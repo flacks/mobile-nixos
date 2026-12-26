@@ -251,5 +251,16 @@ kernel log to check what caused the stop. Transition rows are skipped for
 event detection. Times mark observations, so a short event can be missed.
 In a 75/80 trace compare the first reading at or above the target with
 subsequent edges and the hold. For 0/100 the software ceiling is disabled.
-Check for hardware termination with the enable bit still set. Do not use
-the report to change the charging limits or suppress low battery alerts.
+The optional `termination_before_disable` on an edge gives the last stable
+hardware termination reading with charging still enabled. It requires an
+adjacent disable or one intervening read that caught the switch from
+enabled termination to disabled. A change in the observed supply breaks
+the association. Older traces may lack supply data. The percentage on the
+edge can differ from the termination reading. The absence of this field
+does not establish why charging stopped.
+
+`largest_disabled_charge_rise` compares the largest positive step in
+nominal available charge with the current integral between two consecutive
+stable disabled readings. An increase during net discharge can reflect a
+gauge estimate update. Keep it separate from the displayed percentage.
+Do not use the report to change charging limits or suppress battery alerts.

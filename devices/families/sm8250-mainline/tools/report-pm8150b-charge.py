@@ -63,6 +63,56 @@ def input_state(row):
                 input_limit_ua=int(row["charger"]["input_current_limit"]))
 
 
+def supply_context(row):
+    # The driver can change its limit and suspend input at cutoff while
+    # the attached supply remains the same. Compare just the upstream data.
+    context = row.get("input_context", {})
+    source = context.get("source")
+    if context.get("source_changed") or (source and source.get("online") != "1"):
+        return None
+    before, after = (context.get(key) for key in ("detection_before", "detection_after"))
+    if before is None and after is None:
+        return (source,)  # Older captures lack raw detection.
+    if not before or not after or not before["plugged"] or not after["plugged"]:
+        return None
+    keys = ("port", "gadget", "status", "result")
+    if any(before.get(key) != after.get(key) for key in keys):
+        return None
+    return source, tuple(before.get(key) for key in keys)
+
+
+def preceding_termination(rows, start, end, target):
+    """Link only adjacent steady observations, allowing one straddled disable."""
+    if end - start > 2 or rows[start]["pmic"]["1006"] & 7 != 5:
+        return None
+    if end - start == 2:
+        middle = rows[start + 1]
+        if not (middle["enable_before"] & 1 and middle["status_before"] & 7 == 5
+                and not middle["pmic"]["1042"] & 1 and middle["pmic"]["1006"] & 7 == 7):
+            return None
+    supply = supply_context(rows[start])
+    if supply is None or any(supply_context(r) != supply for r in rows[start + 1:end + 1]):
+        return None
+    soc = int(rows[start]["battery"]["capacity"])
+    return dict(time_s=seconds(rows[start]["boottime_ns"]), percent=soc, below_target=soc < target)
+
+
+def record_disabled_rise(result, start, end):
+    """Compare adjacent disabled samples without treating charge_now as SOC."""
+    b0, b1 = start["battery"], end["battery"]
+    rise = (int(b1["charge_now"]) - int(b0["charge_now"])) / 1000
+    previous = result.get("largest_disabled_charge_rise")
+    if rise <= 0 or (previous and rise <= previous["nominal_mAh"]):
+        return
+    if supply_context(start) != supply_context(end):
+        return
+    t0, t1 = start["boottime_ns"], end["boottime_ns"]
+    current_sum = int(b0["current_now"]) + int(b1["current_now"])
+    result["largest_disabled_charge_rise"] = dict(
+        start_s=seconds(t0), end_s=seconds(t1), nominal_mAh=rise,
+        integrated_mAh=round((t1 - t0) * current_sum / 7.2e15, 6))
+
+
 def summarize(rows):
     start, end = rows[0], rows[-1]
     low, high = policy(start)
@@ -72,11 +122,12 @@ def summarize(rows):
                   at_or_above_limit_s=None, transition_rows=0,
                   max_single_step_points=0, largest_rise=None, largest_fall=None)
     previous = None
-    was_enabled = False
+    last_enabled = None
+    previous_disabled = None
     accumulated = 0
     extrema = {}
     previous_input = None
-    for row in rows:
+    for index, row in enumerate(rows):
         t = row["boottime_ns"]
         b, p = row["battery"], row["pmic"]
         soc = int(b["capacity"])
@@ -103,6 +154,7 @@ def summarize(rows):
 
         context = row.get("input_context", {})
         detect = context.get("detection_before")
+        source = context.get("source")
         if (row["duration_ns"] > 500_000_000 or row["status_before"] != p["1006"]
                 or (row["enable_before"] ^ p["1042"]) & 1
                 or context.get("source_changed") or context.get("detection_changed")
@@ -110,6 +162,7 @@ def summarize(rows):
                 or (detect and "limit_ua" in detect
                     and detect["limit_ua"] != int(row["charger"]["input_current_limit"]))):
             previous_input = None
+            previous_disabled = None
             result["transition_rows"] += 1
             continue
         if detect is not None:
@@ -130,13 +183,19 @@ def summarize(rows):
         enabled = p["1042"] & 1
         # The PMIC input can temporarily go offline with the cable still
         # connected. Track the enable bit separately across this interval.
-        if was_enabled and not enabled:
-            source = row.get("input_context", {}).get("source") or {}
-            result["disable_edges"].append({
+        if last_enabled is not None and not enabled:
+            edge = {
                 "time_s": seconds(t), "percent": soc, "charger_online": row["charger"]["online"],
-                "source_online": source.get("online"),
-            })
-        was_enabled = enabled
+                "source_online": (source or {}).get("online"),
+            }
+            event = preceding_termination(rows, last_enabled, index, high)
+            if event:
+                edge["termination_before_disable"] = event
+            result["disable_edges"].append(edge)
+        last_enabled = index if enabled else None
+        if previous_disabled is not None and not enabled:
+            record_disabled_rise(result, previous_disabled, row)
+        previous_disabled = None if enabled else row
         if enabled and p["1006"] & 7 == 5 and result["termination_enabled_s"] is None:
             result["termination_enabled_s"] = seconds(t)
         if high < 100 and soc >= high and result["at_or_above_limit_s"] is None:
