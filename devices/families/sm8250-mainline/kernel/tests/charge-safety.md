@@ -195,6 +195,39 @@ sensor and the cell temperature. A warm phone can draw less than the
 source allows. Record a cool baseline, the workload and cooldown on the
 same source. Leave charge and thermal controls unchanged.
 
+### Interpreting the USB source
+
+With `--input-context`, the observer also brackets each sample with the
+physical plug bit, detection status and result, input suspend and current
+limit registers, Type-C role and orientation,
+and the USB controller's current allowance and link state when available.
+It checks the controller against the charger's device tree reference.
+`identity_available` reports whether both partner vendor and product fields
+are nonzero. The observer omits the values. A missing field gives null.
+Neither the flag nor a charger class identifies a particular adapter.
+
+The report groups consecutive stable samples in `input_windows`. Compare
+`budget_from`, the input limit, the measured input and the net battery
+current. Each mean is an arithmetic mean in microamps. The observer can
+miss changes between reads. Old captures without detection data omit these
+windows.
+
+* An explicit fixed 5 V contract with positive current takes precedence over
+  charger detection. A PD capability such as `[PD_PPS]` can appear on a
+  fixed contract. A zero PD offer supplies no usable budget.
+* For default Type-C current with no explicit offer, use the completed
+  detection result. On a standard data port (SDP) the linked USB controller
+  provides the allowance. Its value on a wall charger is irrelevant.
+* Linux can display DCP for several raw results. The OnePlus 8 profile
+  limits an Other Charging Port (OCP, `0x02`) to 500 mA and a Dedicated
+  Charging Port (DCP, `0x08`) to 900 mA. Float and mixed results provide
+  no legacy budget. A reconnect can change detection on the same adapter.
+
+The injected driver tests change the legacy result at the last audit,
+check both cutoffs and repeat admission with the new limit. They also
+withdraw a 3 A PD offer before returning to a default-current OCP source.
+These checks leave the phone's charging policy unchanged.
+
 ### Checking gauge corrections and threshold stops
 
 Run `python3 -IBS report-pm8150b-charge.py < capture.jsonl` on the controller

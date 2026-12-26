@@ -115,12 +115,13 @@ class ObserverTest(unittest.TestCase):
             port = root / "tcpm-source-psy-test"
             port.mkdir()
             fields = {"online": "1", "usb_type": "C [PD] PD_PPS",
+                      "voltage_min": "5000000", "voltage_max": "5000000",
                       "voltage_now": "5000000", "current_max": "3000000"}
             for field, value in fields.items():
                 (port / field).write_text(value + "\n")
             read = observe["properties"]
-            with patch.dict(sample.__globals__, SUPPLIES=root, IIO=root,
-                            register=lambda *a: 3,
+            with patch.dict(sample.__globals__, SUPPLIES=root, IIO=root, port_context=lambda: None,
+                            gadget_context=lambda: None, register=lambda *a: 3,
                             properties=lambda p, keys: read(p, keys) if p == port else {}):
                 self.assertNotIn("input_context", sample(None))
                 context = sample(None, input_context=True)["input_context"]
@@ -149,27 +150,110 @@ class ObserverTest(unittest.TestCase):
         for after in ({"current_max": "1500000"}, None):
             with patch.dict(sample.__globals__, register=lambda *a: 3,
                             properties=lambda *a: {}, charging_skin=lambda: None,
+                            port_context=lambda: None, gadget_context=lambda: None,
                             source_contract=iter([before, after]).__next__):
                 row = sample(None, input_context=True)
                 self.assertFalse(row["state_changed"])
                 self.assertTrue(row["input_context"]["source_changed"])
                 self.assertIsNone(row["input_context"]["source"])
 
+    def test_port_identity_is_optional_and_redacted(self):
+        port = observe["port_context"]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            partner = root / "port0-partner"
+            (root / "port0").mkdir()
+            with patch.dict(port.__globals__, TYPEC=root):
+                self.assertIsNone(port())
+                for key, value in (("power_role", "source [sink]"), ("orientation", "reverse"),
+                                   ("power_operation_mode", "default")):
+                    (root / "port0" / key).write_text(value)
+                partner.mkdir()
+                (partner / "supports_usb_power_delivery").write_text("no")
+                self.assertEqual(port()["orientation"], "reverse")
+                self.assertIsNone(port()["identity_available"])
+                identity = partner / "identity"
+                identity.mkdir()
+                for key in ("id_header", "product"):
+                    (identity / key).write_text("0x00000000")
+                self.assertFalse(port()["identity_available"])
+                (identity / "id_header").write_text("0x12345678")
+                self.assertFalse(port()["identity_available"])
+                (identity / "product").write_text("0x98765432")
+                self.assertTrue(port()["identity_available"])
+                self.assertNotIn("12345678", json.dumps(port()))
+                self.assertNotIn("98765432", json.dumps(port()))
+                for invalid in ("unknown", "-1", "0x123456789"):
+                    (identity / "product").write_text(invalid)
+                    self.assertIsNone(port()["identity_available"])
+
+    def test_gadget_requires_matching_provider_and_controller(self):
+        gadget = observe["gadget_context"]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            current = root / "a600000.usb-usb-current"
+            controller = root / "udc" / "a600000.usb"
+            (current / "of_node").mkdir(parents=True)
+            (current / "device").mkdir()
+            controller.mkdir(parents=True)
+            (controller / "device").symlink_to(current / "device")
+            (controller / "state").write_text("configured")
+            (controller / "current_speed").write_text("high-speed")
+            (current / "current_max").write_text("500000")
+            (current / "of_node" / "phandle").write_bytes(bytes([0, 0, 0, 3]))
+            ref = root / "device/of_node/qcom,usb-current-provider"
+            ref.parent.mkdir(parents=True)
+            with patch.dict(gadget.__globals__, SUPPLIES=root, CHARGER=root, UDC=root / "udc"):
+                self.assertIsNone(gadget())
+                ref.write_bytes(bytes([0, 0, 0, 4]))
+                self.assertIsNone(gadget())
+                ref.write_bytes(bytes([0, 0, 0, 3]))
+                self.assertEqual(gadget(), dict(current_max_ua=500000, state="configured",
+                                                current_speed="high-speed"))
+                (current / "current_max").write_text("900001")
+                self.assertIsNone(gadget())
+                (current / "current_max").write_text("0")
+                self.assertEqual(gadget()["current_max_ua"], 0)
+                (controller / "device").unlink()
+                self.assertIsNone(gadget())
+
+    def test_detection_is_bracketed(self):
+        sample = observe["sample"]
+        for first, second in ((2, 2), (2, 8), (8, 8)):
+            results = iter((first, second))
+            def read(_fd, addr):
+                return next(results) if addr == 0x1308 else {0x1310: 16, 0x1307: 1}.get(addr, 0)
+            with patch.dict(sample.__globals__, register=read, properties=lambda *a: {},
+                            source_contract=lambda: {"online": "1"}, port_context=lambda: None,
+                            gadget_context=lambda: None):
+                self.assertNotIn("input_context", sample(None))
+                ctx = sample(None, input_context=True)["input_context"]
+                self.assertEqual(ctx["detection_before"]["result"], first)
+                self.assertEqual(ctx["detection_after"]["result"], second)
+                self.assertEqual(ctx["detection_changed"], first != second)
+                self.assertFalse(ctx["source_changed"])
+
     def test_read_only(self):
         main = observe["main"]
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             regs = root / "registers"
-            rows = b"".join(f"{i:04x}: 00\n".encode() for i in range(0x41aa))
+            values = {0x1307: 1, 0x1308: 2, 0x1310: 16, 0x1370: 10}
+            rows = b"".join(f"{i:04x}: {values.get(i, 0):02x}\n".encode() for i in range(0x41aa))
             regs.write_bytes(rows)
             output = io.StringIO()
             with patch.dict(main.__globals__, REGMAP=root, verify_device=lambda: None,
-                            properties=lambda *a: {}), patch.object(sys, "argv", ["observe"]), \
+                            SUPPLIES=root, IIO=root, CHARGER=root, port_context=lambda: None,
+                            properties=lambda *a: {}), patch.object(sys, "argv", ["observe", "--input-context"]), \
                  contextlib.redirect_stdout(output):
                 main()
             first, sample, last = map(json.loads, output.getvalue().splitlines())
             self.assertEqual(first["event"], "start")
             self.assertFalse(sample["state_changed"])
+            self.assertEqual(sample["input_context"]["detection_before"],
+                             dict(plugged=True, status=1, result=2, port=None, gadget=None,
+                                  input_suspended=False, limit_ua=500000))
+            self.assertFalse(sample["input_context"]["detection_changed"])
             self.assertEqual(last, {"event": "complete", "samples": 1})
             self.assertEqual(regs.read_bytes(), rows)
 

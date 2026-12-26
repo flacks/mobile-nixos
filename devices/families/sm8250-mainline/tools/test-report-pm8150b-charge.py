@@ -25,7 +25,112 @@ def trace(*rows):
                                  {"event": "complete", "samples": len(rows)}]))
 
 
+def port_row(t, raw, limit=500000, offered=0, source="[C] PD"):
+    row = sample(t, 70)
+    row["charger"].update(input_current_limit=str(limit), current_now="490000")
+    detection = {"plugged": True, "status": 1, "result": raw,
+                 "port": {"orientation": "normal", "power_role": "source [sink]",
+                          "identity_available": False}}
+    row["input_context"] = {
+        "detection_before": detection, "detection_after": detection.copy(),
+        "source": {"online": "1", "current_max": str(offered), "voltage_now": "5000000",
+                   "voltage_min": "5000000", "voltage_max": "5000000", "usb_type": source},
+    }
+    return row
+
+
 class ReportTests(unittest.TestCase):
+    def test_legacy_results_with_the_same_desktop_label(self):
+        rows = [port_row(0, 0x82), port_row(0.5, 2), port_row(1, 8, 900000),
+                port_row(1.5, 0x10), port_row(2, 0x28)]
+        part, = report(trace(*rows))["segments"]
+        sources = part["input_windows"]
+        self.assertEqual([w["apsd"] for w in sources], ["OCP", "DCP", "Float", "mixed/unknown"])
+        self.assertEqual([w["samples"] for w in sources], [2, 1, 1, 1])
+        self.assertEqual(sources[0]["input_limit_ua"], 500000)
+        self.assertEqual(sources[1]["input_limit_ua"], 900000)
+        self.assertIs(sources[0]["identity_available"], False)
+        self.assertEqual(sources[0]["budget_from"], "legacy detection")
+        self.assertEqual(sources[0]["mean_battery_ua"], 1000000)
+
+    def test_gadget_allowance_is_only_used_for_a_data_port(self):
+        rows = [port_row(0, 1), port_row(0.5, 1), port_row(1, 2),
+                port_row(1.5, 2, 1500000, 3000000, "C PD [PD_PPS]")]
+        for row in rows[1:]:
+            for key in ("detection_before", "detection_after"):
+                row["input_context"][key]["gadget"] = dict(current_max_ua=500000,
+                    current_speed="high-speed", state="configured")
+        part, = report(trace(*rows))["segments"]
+        self.assertEqual([w["budget_from"] for w in part["input_windows"]],
+                         ["unknown", "USB gadget", "legacy detection", "explicit"])
+        self.assertEqual(part["input_windows"][1]["gadget"]["current_max_ua"], 500000)
+
+    def test_limit_readback_and_charge_hold(self):
+        rows = [port_row(i / 2, 2) for i in range(4)]
+        for row in rows:
+            for key in ("detection_before", "detection_after"):
+                row["input_context"][key].update(input_suspended=False, limit_ua=500000)
+        rows[1]["charger"]["input_current_limit"] = "900000"
+        rows[3]["enable_before"] = rows[3]["pmic"]["1042"] = 0
+        part, = report(trace(*rows))["segments"]
+        self.assertEqual(part["transition_rows"], 1)
+        self.assertEqual([w["charging_enabled"] for w in part["input_windows"]], [True, True, False])
+
+    def test_explicit_source_and_paused_input(self):
+        rows = [port_row(i / 2, 8, 1500000, 3000000, "C [PD]") for i in range(4)]
+        rows[1]["charger"]["online"] = "0"
+        rows[2]["input_context"]["source"]["current_max"] = "0"
+        rows[3]["input_context"]["source"] = None
+        part, = report(trace(*rows))["segments"]
+        self.assertEqual([s["budget_from"] for s in part["input_windows"]],
+                         ["explicit", "explicit", "unknown", "unknown"])
+        self.assertFalse(part["input_windows"][1]["input_online"])
+
+    def test_no_budget_from_ambiguous_or_out_of_range_contract(self):
+        for field, value in (("voltage_max", "9000000"), ("voltage_min", "4500000"),
+                             ("voltage_now", "9000000"), ("online", "0"),
+                             ("usb_type", "[C] [PD]"), ("current_max", "3000001"),
+                             ("current_max", "-1")):
+            with self.subTest(field=field, value=value):
+                row = port_row(0, 8)
+                row["input_context"]["source"][field] = value
+                part, = report(trace(row))["segments"]
+                self.assertEqual(part["input_windows"][0]["budget_from"], "unknown")
+
+    def test_source_role_and_unavailable_contract(self):
+        row = port_row(0, 2)
+        row["input_context"]["detection_before"]["port"]["power_role"] = "[source] sink"
+        second = port_row(0.5, 8)
+        del second["input_context"]["source"]["voltage_min"]
+        part, = report(trace(row, second))["segments"]
+        self.assertEqual([w["budget_from"] for w in part["input_windows"]], ["unknown", "unknown"])
+
+    def test_snapshot_change_in_only_the_gadget_allowance(self):
+        row = port_row(0, 1)
+        for key, current in (("detection_before", 100000), ("detection_after", 500000)):
+            row["input_context"][key]["gadget"] = {"current_max_ua": current}
+        part, = report(trace(row))["segments"]
+        self.assertEqual(part["transition_rows"], 1)
+        self.assertNotIn("input_windows", part)
+
+    def test_detection_changes_break_input_windows(self):
+        rows = [port_row(i / 2, 2) for i in range(5)]
+        rows[1]["input_context"]["detection_after"]["result"] = 8
+        rows[3]["input_context"]["detection_changed"] = True
+        part, = report(trace(*rows))["segments"]
+        self.assertEqual(part["transition_rows"], 2)
+        self.assertEqual([s["samples"] for s in part["input_windows"]], [1, 1, 1])
+
+    def test_detached_and_incomplete_results(self):
+        rows = [port_row(i / 2, 8) for i in range(2)]
+        for key in ("detection_before", "detection_after"):
+            rows[0]["input_context"][key]["plugged"] = False
+            rows[1]["input_context"][key]["status"] = 0
+        part, = report(trace(*rows))["segments"]
+        self.assertEqual([s["apsd"] for s in part["input_windows"]], ["detached", "pending"])
+        self.assertTrue(all(s["budget_from"] == "unknown" for s in part["input_windows"]))
+        self.assertNotIn("input_windows", report(trace(sample(0, 80)))["segments"][0])
+
     def test_crossing_then_hold(self):
         rows = [sample(0, 75), sample(0.5, 79), sample(1, 80),
                 sample(1.5, 80, 0, 0x47, 0), sample(2, 79, -200000, 0x47, 0)]

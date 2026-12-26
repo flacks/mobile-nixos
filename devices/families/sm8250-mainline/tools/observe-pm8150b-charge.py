@@ -19,6 +19,8 @@ import time
 
 
 SUPPLIES = Path("/sys/class/power_supply")
+TYPEC = Path("/sys/class/typec")
+UDC = Path("/sys/class/udc")
 IIO = Path("/sys/bus/iio/devices")
 GAUGE = SUPPLIES / "bq27411-0"
 CHARGER = SUPPLIES / "pm8150b-charger"
@@ -66,10 +68,59 @@ def properties(supply, fields):
 def source_contract():
     try:
         port, = SUPPLIES.glob("tcpm-source-psy-*")
-        return properties(port, ("online", "usb_type", "voltage_now", "current_max"))
+        return properties(port, ("online", "usb_type", "voltage_min", "voltage_max",
+                                 "voltage_now", "current_max"))
     except (OSError, ValueError):
         # Unavailable or ambiguous source. Never substitute the charger's limit.
         return None
+
+
+def port_context():
+    """A Type-C class or charger result cannot identify a brick or cable."""
+    partner = TYPEC / "port0-partner"
+    try:
+        info = properties(TYPEC / "port0", ("orientation", "power_role", "power_operation_mode"))
+        info.update(properties(partner, ("supports_usb_power_delivery",)))
+    except OSError:
+        return None
+    # Record only whether the partner reports vendor and product IDs. No
+    # identity words, serial numbers or other identifying values in traces.
+    try:
+        ident = properties(partner / "identity", ("id_header", "product"))
+        header, product = int(ident["id_header"], 16), int(ident["product"], 16)
+        if not (0 <= header <= 0xffffffff and 0 <= product <= 0xffffffff):
+            raise ValueError("invalid identity field")
+        info["identity_available"] = bool((header & 0xffff) and (product >> 16))
+    except (ValueError, OSError):
+        info["identity_available"] = None
+    return info
+
+
+def gadget_context():
+    """Match the board's optional SDP allowance to its actual USB controller."""
+    provider = SUPPLIES / "a600000.usb-usb-current"
+    controller = UDC / "a600000.usb"
+    try:
+        ref = (CHARGER / "device/of_node/qcom,usb-current-provider").read_bytes()
+        if (len(ref) != 4 or not any(ref) or ref != (provider / "of_node/phandle").read_bytes()
+                or not (controller / "device").samefile(provider / "device")):
+            return None
+        allowance = int((provider / "current_max").read_text())
+        if not 0 <= allowance <= 900000:
+            return None
+        return dict(current_max_ua=allowance, **properties(controller, ("state", "current_speed")))
+    except (OSError, ValueError):
+        return None
+
+
+def detection(fd):
+    # SMB5 USBIN plugin, APSD status and result. The charger exports DCP
+    # for three distinct bits, and Unknown while its own input is paused.
+    return dict(port=port_context(), gadget=gadget_context(),
+                plugged=bool(register(fd, 0x1310) & 0x10),
+                input_suspended=bool(register(fd, 0x1340) & 1),
+                limit_ua=register(fd, 0x1370) * 50000,  # PM8150B ICL step
+                status=register(fd, 0x1307), result=register(fd, 0x1308))
 
 
 def charging_skin():
@@ -84,6 +135,7 @@ def sample(fd, *, input_context=False):
     start = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
     if input_context:
         before = source_contract()
+        initial = detection(fd)
     enable_before = register(fd, 0x1042)
     status_before = register(fd, 0x1006)
     battery = properties(GAUGE, ("capacity", "status", "voltage_now", "current_now", "temp",
@@ -100,9 +152,13 @@ def sample(fd, *, input_context=False):
             for addr in (0x1007, 0x1061, 0x1070, 0x1340, 0x1042, 0x1006)}
     context = {}
     if input_context:
+        final = detection(fd)
         after = source_contract()
         context["input_context"] = {
             "charging_skin_mc": skin,
+            "detection_before": initial,
+            "detection_after": final,
+            "detection_changed": initial != final,
             "source": before if before == after else None,
             "source_changed": None if before is None and after is None else before != after,
         }
@@ -121,7 +177,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=1, help="1 to 3600 samples at 2 Hz")
     parser.add_argument("--input-context", action="store_true",
-                        help="also sample the charging skin sensor and USB source contract")
+                        help="also sample charging skin, USB contract, Type-C role and raw charger detection")
     parser.add_argument("--post-termination", type=int, metavar="N",
                         help="stop after N more samples once SMB5 reports termination, within --samples")
     args = parser.parse_args()

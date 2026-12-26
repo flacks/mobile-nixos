@@ -19,6 +19,50 @@ def policy(row):
     return (int(b["charge_control_start_threshold"]), int(b["charge_control_end_threshold"]))
 
 
+def budget_from(source, port, apsd, gadget):
+    # Mirror the fixed 5 V contract checks in smb_source_get_limit. A PD
+    # contract with no current cannot fall back to a legacy charger result.
+    if (not source or source.get("online") != "1" or apsd == "detached"
+            or "[sink]" not in port.get("power_role", "").split()
+            or any(source.get(v) != "5000000" for v in ("voltage_min", "voltage_max", "voltage_now"))):
+        return "unknown"
+    active = [k for k in source["usb_type"].split() if k.startswith("[")]
+    current = int(source["current_max"])
+    if active == ["[C]"] and current == 0:
+        if apsd == "SDP":
+            return "USB gadget" if gadget is not None else "unknown"
+        if apsd in {"OCP", "CDP", "DCP"}:
+            return "legacy detection"
+    kinds = {"[C]", "[PD]", "[PD_PPS]", "[PD_SPR_AVS]", "[PD_PPS_SPR_AVS]"}
+    if len(active) == 1 and active[0] in kinds and 0 < current <= 3000000:
+        return "explicit"
+    return "unknown"
+
+
+def input_state(row):
+    """Separate charger detection from the supply budget and actual draw."""
+    context = row["input_context"]
+    source = context["source"]
+    detect = context["detection_before"]
+    port = detect.get("port") or {}
+    gadget = detect.get("gadget")
+    raw = detect["result"] & 0x7f  # Bit 7 is the ICL override latch.
+    apsd = {1: "SDP", 2: "OCP", 4: "CDP", 8: "DCP", 16: "Float"}.get(raw, "mixed/unknown")
+    if not detect["plugged"]:
+        apsd = "detached"
+    elif not detect["status"] & 1:
+        apsd = "pending"
+
+    return dict(apsd=apsd, apsd_bits=raw, budget_from=budget_from(source, port, apsd, gadget),
+                source=source, gadget=gadget, power_operation_mode=port.get("power_operation_mode"),
+                supports_usb_power_delivery=port.get("supports_usb_power_delivery"),
+                orientation=port.get("orientation"), identity_available=port.get("identity_available"),
+                input_online=row["charger"]["online"] == "1",
+                input_suspended=detect.get("input_suspended"),
+                charging_enabled=bool(row["pmic"]["1042"] & 1),
+                input_limit_ua=int(row["charger"]["input_current_limit"]))
+
+
 def summarize(rows):
     start, end = rows[0], rows[-1]
     low, high = policy(start)
@@ -31,6 +75,7 @@ def summarize(rows):
     was_enabled = False
     accumulated = 0
     extrema = {}
+    previous_input = None
     for row in rows:
         t = row["boottime_ns"]
         b, p = row["battery"], row["pmic"]
@@ -56,11 +101,32 @@ def summarize(rows):
                 result[direction] = dict(points=change, start_percent=old, end_percent=soc,
                                          start_s=seconds(then), duration_s=seconds(t - then))
 
+        context = row.get("input_context", {})
+        detect = context.get("detection_before")
         if (row["duration_ns"] > 500_000_000 or row["status_before"] != p["1006"]
                 or (row["enable_before"] ^ p["1042"]) & 1
-                or row.get("input_context", {}).get("source_changed")):
+                or context.get("source_changed") or context.get("detection_changed")
+                or detect != context.get("detection_after")
+                or (detect and "limit_ua" in detect
+                    and detect["limit_ua"] != int(row["charger"]["input_current_limit"]))):
+            previous_input = None
             result["transition_rows"] += 1
             continue
+        if detect is not None:
+            state = input_state(row)
+            if state != previous_input:
+                window = dict(state, start_s=seconds(t), samples=0)
+                result.setdefault("input_windows", []).append(window)
+                total_input = total_battery = 0
+            previous_input = state
+            window["end_s"] = seconds(t)
+            window["samples"] += 1
+            total_input += int(row["charger"]["current_now"])
+            total_battery += int(b["current_now"])
+            window["mean_input_ua"] = round(total_input / window["samples"])
+            window["mean_battery_ua"] = round(total_battery / window["samples"])
+        else:
+            previous_input = None
         enabled = p["1042"] & 1
         # The PMIC input can temporarily go offline with the cable still
         # connected. Track the enable bit separately across this interval.
