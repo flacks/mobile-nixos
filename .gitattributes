@@ -3,3 +3,4 @@ devices/families/sm8250-mainline/kernel/patches/*.patch whitespace=-blank-at-eol
 devices/families/sm8250-mainline/kernel/diagnostics/bq27411/*.patch whitespace=-blank-at-eol,-space-before-tab
 devices/families/sm8250-mainline/kernel/diagnostics/retained-controller/*.patch whitespace=-blank-at-eol,-space-before-tab
 devices/families/sm8250-mainline/kernel/recovery/retained-modem/*.patch whitespace=-blank-at-eol,-space-before-tab
+devices/families/sm8250-mainline/kernel/diagnostics/pm8150b-finish/*.patch whitespace=-blank-at-eol,-space-before-tab

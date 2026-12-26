@@ -1,0 +1,171 @@
+diff --git a/qcom-smbx-charge-control-mocks.h b/qcom-smbx-charge-control-mocks.h
+--- a/qcom-smbx-charge-control-mocks.h
++++ b/qcom-smbx-charge-control-mocks.h
+@@ -273,9 +273,9 @@
+   unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
+   bool active_fcc_temperature_ready;
+   unsigned int higher_input_ua, higher_fcc_ua;
+   unsigned int taper_voltage_uv;
+-  bool taper_bulk_ready, taper_latched, taper_terminated;
++  bool taper_bulk_ready, taper_latched, taper_terminated, taper_finish_latched;
+   unsigned int taper_prime_count;
+   u64 taper_prime_last_ms, taper_prime_started_ms;
+   bool higher_temperature_ready, higher_icl_invalid;
+   unsigned long higher_awake_after;
+diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
+--- a/qcom-smbx-taper-cases.c
++++ b/qcom-smbx-taper-cases.c
+@@ -149,8 +149,20 @@
+     io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = running[n].current_ua;
+     io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = running[n].voltage_uv;
+     io.props[POWER_SUPPLY_PROP_TEMP] = running[n].temp_dc;
+     io.regs[BATTERY_CHARGER_STATUS_1] = 0x03;
++    if (running[n].voltage_uv >= 4340000) {
++      check("maximum charge also reduces at the final boundary",
++            !smb_charge_control_apply(&chip) && stopped() && chip.taper_latched &&
++            !chip.taper_terminated && chip.safety_fcc_sel == 10 &&
++            chip.input_programmed_ua == 1500000);
++      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
++      jiffies += SMB_SAFETY_POLL_MS;
++      check("maximum charge can resume at the lower step",
++            !smb_charge_control_apply(&chip) && !stopped() &&
++            chip.safety_fcc_sel == 10 && !chip.taper_terminated);
++      continue;
++    }
+     check("maximum charge passes 80 percent without dropping the taper cap",
+           !smb_charge_control_apply(&chip) && !stopped() && chip.taper_latched &&
+           !chip.taper_terminated && chip.safety_fcc_sel == 20 &&
+           chip.input_programmed_ua == 1500000);
+@@ -211,10 +223,132 @@
+         (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
+         chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
+ }
+ 
++/* Use observed input values. The cell response to a lower FCC is unknown. */
++static void finish_cross_after_skin(void)
++{
++  if (skin_reads == 2)
++    io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4340000;
++}
++
++static void finish_cases(void)
++{
++  taper_lower_running(4339999);
++  io.props[POWER_SUPPLY_PROP_CAPACITY] = 73;
++  check("below the final boundary stays at the first taper step",
++        !smb_charge_control_apply(&chip) && !stopped() &&
++        chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
++
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4340000;
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 970000;
++  check("73 percent sample reduces only FCC behind cutoffs",
++        !smb_charge_control_apply(&chip) && stopped() && !uncut_rate_changes &&
++        chip.safety_fcc_sel == 10 && io.regs[FAST_CHARGE_CURRENT_CFG] == 10 &&
++        io.regs[FLOAT_VOLTAGE_CFG] == 80 && chip.input_requested_ua == 3000000 &&
++        chip.input_programmed_ua == 1500000 && chip.fcc_transition);
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4220000;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("averaged current above 500 mA cannot release input",
++        !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition);
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("relaxation during drain keeps the lower step",
++        !smb_charge_control_apply(&chip) && !stopped() && !chip.fcc_transition &&
++        chip.safety_fcc_sel == 10 && chip.fcc_audit_limit_ua == 500000 &&
++        (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 480000;
++  io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
++  for (int n = 0; n < 3; n++) {
++    jiffies += SMB_SAFETY_POLL_MS;
++    check("inside the band the lower current persists",
++          !smb_charge_control_apply(&chip) && !stopped() && chip.safety_fcc_sel == 10);
++  }
++  io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
++  check("the end threshold still inhibits at 80",
++        !smb_charge_control_apply(&chip) && chip.charge_control_inhibited &&
++        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
++  io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("75 requests a fresh input transition behind cutoffs",
++        !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition &&
++        chip.input_programmed_ua == 1500000 && chip.safety_fcc_sel == 10);
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("same attachment resumes at 75 with 500 mA",
++        !smb_charge_control_apply(&chip) && chip.safety_fcc_sel == 10 &&
++        (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
++  io.regs[BATTERY_CHARGER_STATUS_1] = 0x45;
++  check("termination still wins at 75",
++        !smb_charge_control_apply(&chip) && chip.taper_terminated &&
++        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
++  io.regs[BATTERY_CHARGER_STATUS_1] = 0x47;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("no automatic restart after termination",
++        !smb_charge_control_apply(&chip) && chip.taper_terminated &&
++        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
++  io.regs[INT_RT_STS] = 0;
++  smb_handle_usb_plugin(0, &chip);
++  io.regs[INT_RT_STS] = USBIN_PLUGIN_RT_STS_BIT;
++  smb_handle_usb_plugin(0, &chip);
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("physical removal allows 1 A again under the boundary",
++        !smb_charge_control_apply(&chip) && !chip.taper_terminated &&
++        chip.safety_fcc_sel == 20 && !uncut_rate_changes);
++
++  taper_bulk_running();
++  skin_reads = 0;
++  skin_hook = finish_cross_after_skin;
++  check("late crossing skips directly from bulk to the final step",
++        !smb_charge_control_apply(&chip) && stopped() &&
++        chip.safety_fcc_sel == 10 && chip.input_programmed_ua == 1500000);
++  skin_hook = NULL;
++
++  taper_lower_running(4320000);
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4341000;
++  skin_error = -EIO;
++  check("missing skin conversion cannot defeat the battery cap",
++        !smb_charge_control_apply(&chip) && stopped() &&
++        chip.safety_fcc_sel == 10 && chip.input_programmed_ua == 900000);
++
++  taper_lower_running(4320000);
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4341000;
++  io.ignored_write = FAST_CHARGE_CURRENT_CFG;
++  check("ignored final FCC reduction cannot release input",
++        smb_charge_control_apply(&chip) < 0 && stopped() && !uncut_rate_changes);
++
++  taper_lower_running(4300000);
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4340000;
++  if (smb_charge_control_apply(&chip)) abort();
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4100000;
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
++  chip.sleep_prepared = true;
++  if (smb_charge_control_apply_locked(&chip)) abort();
++  chip.sleep_prepared = false;
++  smb_external_power_changed(&psy);
++  io.read_error = INT_RT_STS;
++  smb_handle_usb_plugin(0, &chip);
++  io.read_error = -1;
++  for (int n = 0; n < 3; n++) {
++    jiffies += SMB_SAFETY_POLL_MS;
++    if (smb_charge_control_apply(&chip)) abort();
++  }
++  check("sleep, supplier notification and unreadable plug preserve final step",
++        !stopped() && chip.safety_fcc_sel == 10 && !uncut_rate_changes);
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = chip.safety_voltage_max;
++  check("final step cannot mask a hard voltage limit",
++        smb_charge_control_apply(&chip) == -EOVERFLOW && stopped());
++
++  higher_running();
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4357000;
++  check("without the taper opt-in the selector is unchanged",
++        !smb_charge_control_apply(&chip) && !stopped() &&
++        chip.safety_fcc_sel == 40 && chip.input_programmed_ua == 1800000);
++}
++
+ static void taper_termination_cases(void)
+ {
++  finish_cases();
+   taper_gauge_jump_cases();
+   taper_maximum_charge_cases();
+ 
+   taper_bulk_running();

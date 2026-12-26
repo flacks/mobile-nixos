@@ -1,0 +1,89 @@
+Subject: [PATCH] power: supply: qcom_smbx: try the legacy FCC late in taper
+
+Repeated early hardware terminations followed a rise above 4.34 V at
+the external gauge while the PMIC approached the float setting. Test
+whether lowering battery current earlier helps. The input budget and
+termination response stay under their existing owners.
+
+Latch the last step on a fresh read at either admission point. Preserve
+the lower cap through thermal and source budget reductions, including
+the paths that skip higher power admission. Only physical removal
+clears the latch. This is an opt-in diagnostic outside the patch series.
+
+diff --git a/drivers/power/supply/qcom_smbx.c b/drivers/power/supply/qcom_smbx.c
+--- a/drivers/power/supply/qcom_smbx.c
++++ b/drivers/power/supply/qcom_smbx.c
+@@ -527,9 +527,9 @@
+ 	unsigned int active_fcc_ua, legacy_fcc_ua, fcc_audit_limit_ua;
+ 	bool active_fcc_temperature_ready;
+ 	unsigned int higher_input_ua, higher_fcc_ua;
+ 	unsigned int taper_voltage_uv;
+-	bool taper_bulk_ready, taper_latched, taper_terminated;
++	bool taper_bulk_ready, taper_latched, taper_terminated, taper_finish_latched;
+ 	unsigned int taper_prime_count;
+ 	u64 taper_prime_last_ms, taper_prime_started_ms;
+ 	bool higher_temperature_ready, higher_icl_invalid;
+ 	unsigned long higher_awake_after;
+@@ -2164,8 +2164,9 @@
+ {
+ 	smb_taper_invalidate_prime(chip);
+ 	chip->taper_latched = false;
+ 	chip->taper_terminated = false;
++	chip->taper_finish_latched = false;
+ }
+ 
+ static int smb_taper_read_voltage(struct smb_chip *chip, int *uv, u64 *started_ms)
+ {
+@@ -2184,8 +2185,13 @@
+ 		return -EOVERFLOW;
+ 	}
+ 	if (ktime_to_ms(ktime_get_boottime()) >= *started_ms + 1000)
+ 		return -EAGAIN;
++	/* Diagnostic only. Both the initial and final admission read here.
++	 * Keep the lower FCC even as voltage relaxes behind the cutoffs.
++	 */
++	if (value.intval >= 4340000)
++		chip->taper_finish_latched = true;
+ 	*uv = value.intval;
+ 	return 0;
+ }
+ 
+@@ -2286,9 +2292,9 @@
+ {
+ 	if (!chip->taper_voltage_uv ||
+ 	    (chip->taper_bulk_ready && !chip->taper_latched && !chip->taper_terminated))
+ 		return;
+-	*fcc = min(*fcc, 1000000U);
++	*fcc = min(*fcc, chip->taper_finish_latched ? chip->legacy_fcc_ua : 1000000U);
+ 	*input = min(*input, 1500000U);
+ }
+ 
+ /* Fresh conversions only; invalid skin data deny this rate, not lower charging. */
+@@ -2310,9 +2316,9 @@
+ 	    time_before(jiffies, chip->higher_awake_after) ||
+ 	    higher_input < 1500000 ||
+ 	    chip->input_requested_ua < 1500000 || !chip->charging_skin_chan) {
+ 		chip->higher_temperature_ready = false;
+-		return;
++		goto taper;
+ 	}
+ 	/* Retained warmth belongs only to this physically admitted input step. */
+ 	if (chip->input_programmed_ua != higher_input)
+ 		chip->higher_temperature_ready = false;
+@@ -2323,14 +2329,15 @@
+ 	    skin >= (chip->higher_temperature_ready ? 38000 : 36000) ||
+ 	    cell_temp < lower || cell_temp >= upper ||
+ 	    !time_before(jiffies, started + msecs_to_jiffies(SMB_SAFETY_POLL_MS))) {
+ 		chip->higher_temperature_ready = false;
+-		return;
++		goto taper;
+ 	}
+ 	/* Hysteresis becomes owned only after physical admission succeeds. */
+ 	if (higher_input >= 1800000)
+ 		*fcc = chip->higher_fcc_ua;
+ 	*input = higher_input;
++taper:
+ 	smb_taper_cap(chip, fcc, input);
+ }
+ 
+ /* One phase snapshot and one transaction own both selectors. Caller holds lock. */
