@@ -212,6 +212,15 @@ current. Each mean is an arithmetic mean in microamps. The observer can
 miss changes between reads. Old captures without detection data omit these
 windows.
 
+Windows also split on changes to the PM8150B charge state, battery
+fast-charge current setting (`battery_fcc_ua`) or float setting
+(`float_uv`). The last two fields require registers 0x1061 and 0x1070
+respectively. To check a smaller current step, compare windows with
+the same USB allowance and float voltage. Look for `charging_enabled`
+with `charge_state` 3 (full-on) or 4 (taper) and sustained positive
+`mean_battery_ua`. A 500 mA setting seen only after state 5 (termination)
+or during state 7 (disabled) gives no evidence of charging at 500 mA.
+
 * An explicit fixed 5 V contract with positive current takes precedence over
   charger detection. A PD capability such as `[PD_PPS]` can appear on a
   fixed contract. A zero PD offer supplies no usable budget.

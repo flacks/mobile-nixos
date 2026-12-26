@@ -40,6 +40,55 @@ def port_row(t, raw, limit=500000, offered=0, source="[C] PD"):
 
 
 class ReportTests(unittest.TestCase):
+    def test_battery_step_with_same_usb_budget(self):
+        rows = [port_row(i / 2, 2, 1500000, 3000000, "C [PD]") for i in range(5)]
+        for row, fcc, net in zip(rows, (20, 20, 10, 10, 10), (970000, 950000, 460000, 480000, 0)):
+            row["pmic"].update({"1061": fcc, "1070": 80})
+            row["battery"]["current_now"] = str(net)
+        rows[-1]["pmic"]["1042"] = rows[-1]["enable_before"] = 0
+        rows[-1]["pmic"]["1006"] = rows[-1]["status_before"] = 0x47
+        part, = report(trace(*rows))["segments"]
+        windows = part["input_windows"]
+        self.assertEqual([w["input_limit_ua"] for w in windows], [1500000] * 3)
+        self.assertEqual([w["battery_fcc_ua"] for w in windows], [1000000, 500000, 500000])
+        self.assertEqual([w["charging_enabled"] for w in windows], [True, True, False])
+        self.assertEqual([w["mean_battery_ua"] for w in windows], [960000, 470000, 0])
+        self.assertEqual([w["float_uv"] for w in windows], [4400000] * 3)
+
+    def test_termination_and_disabled_fallback_are_distinct(self):
+        rows = [port_row(i / 2, 2, 1500000, 3000000, "C [PD]") for i in range(4)]
+        for row, fcc, state in zip(rows, (20, 20, 10, 10), (4, 0x45, 0x47, 0x47)):
+            row["pmic"].update({"1061": fcc, "1006": state, "1070": 80})
+            row["status_before"] = state
+        rows[2]["status_before"] = 0x45
+        rows[2]["pmic"]["1042"] = rows[3]["pmic"]["1042"] = rows[3]["enable_before"] = 0
+        part, = report(trace(*rows))["segments"]
+        windows = part["input_windows"]
+        self.assertEqual([w["charge_state"] for w in windows], [4, 5, 7])
+        self.assertEqual([w["battery_fcc_ua"] for w in windows if w["charging_enabled"]],
+                         [1000000, 1000000])
+        self.assertEqual(part["transition_rows"], 1)
+        self.assertEqual(part["termination_enabled_s"], 0.5)
+
+    def test_missing_selectors_and_float_change(self):
+        rows = [port_row(i / 2, 2) for i in range(3)]
+        rows[1]["pmic"].update({"1061": 10, "1070": 80})
+        rows[2]["pmic"].update({"1061": 10, "1070": 79})
+        part, = report(trace(*rows))["segments"]
+        old, first, second = part["input_windows"]
+        self.assertNotIn("battery_fcc_ua", old)
+        self.assertNotIn("float_uv", old)
+        self.assertEqual((first["float_uv"], second["float_uv"]), (4400000, 4390000))
+
+    def test_reject_malformed_register_bytes(self):
+        for reg in ("1061", "1070"):
+            for value in (-1, 256, "10", True, None):
+                with self.subTest(reg=reg, value=value):
+                    row = port_row(0, 2)
+                    row["pmic"][reg] = value
+                    with self.assertRaises(ValueError):
+                        report(trace(row))
+
     def test_legacy_results_with_the_same_desktop_label(self):
         rows = [port_row(0, 0x82), port_row(0.5, 2), port_row(1, 8, 900000),
                 port_row(1.5, 0x10), port_row(2, 0x28)]

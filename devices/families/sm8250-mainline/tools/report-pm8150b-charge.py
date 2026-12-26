@@ -39,6 +39,13 @@ def budget_from(source, port, apsd, gadget):
     return "unknown"
 
 
+def selector(pmic, register):
+    value = pmic[register]
+    if type(value) is not int or not 0 <= value <= 255:
+        raise ValueError(f"invalid PM8150B register {register}")
+    return value
+
+
 def input_state(row):
     """Separate charger detection from the supply budget and actual draw."""
     context = row["input_context"]
@@ -53,14 +60,21 @@ def input_state(row):
     elif not detect["status"] & 1:
         apsd = "pending"
 
-    return dict(apsd=apsd, apsd_bits=raw, budget_from=budget_from(source, port, apsd, gadget),
-                source=source, gadget=gadget, power_operation_mode=port.get("power_operation_mode"),
-                supports_usb_power_delivery=port.get("supports_usb_power_delivery"),
-                orientation=port.get("orientation"), identity_available=port.get("identity_available"),
-                input_online=row["charger"]["online"] == "1",
-                input_suspended=detect.get("input_suspended"),
-                charging_enabled=bool(row["pmic"]["1042"] & 1),
-                input_limit_ua=int(row["charger"]["input_current_limit"]))
+    pmic = row["pmic"]
+    state = dict(apsd=apsd, apsd_bits=raw, budget_from=budget_from(source, port, apsd, gadget),
+                 source=source, gadget=gadget, power_operation_mode=port.get("power_operation_mode"),
+                 supports_usb_power_delivery=port.get("supports_usb_power_delivery"),
+                 orientation=port.get("orientation"), identity_available=port.get("identity_available"),
+                 input_online=row["charger"]["online"] == "1",
+                 input_suspended=detect.get("input_suspended"),
+                 charging_enabled=bool(pmic["1042"] & 1), charge_state=pmic["1006"] & 7,
+                 input_limit_ua=int(row["charger"]["input_current_limit"]))
+    # PM8150B fast-charge current and float voltage remain programmed during hold.
+    if "1061" in pmic:
+        state["battery_fcc_ua"] = selector(pmic, "1061") * 50_000
+    if "1070" in pmic:
+        state["float_uv"] = 3_600_000 + selector(pmic, "1070") * 10_000
+    return state
 
 
 def supply_context(row):
