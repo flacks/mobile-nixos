@@ -151,6 +151,29 @@ def preceding_termination(rows, start, end, target):
     return dict(time_s=seconds(rows[start]["boottime_ns"]), percent=soc, below_target=soc < target)
 
 
+def compare_capacities(result, row):
+    """Count agreement with the fresh percentage using either capacity numerator."""
+    if "gauge_snapshot" not in row:
+        return
+    if "gauge_samples" not in result:
+        result.update(gauge_samples=0, gauge_unavailable=0,
+                      nominal_matches_soc=0, remaining_matches_soc=0)
+    snap = row["gauge_snapshot"]
+    if snap is None:
+        result["gauge_unavailable"] += 1
+        return
+    keys = ("soc", "nominal_uah", "remaining_uah", "full_uah")
+    if (not isinstance(snap, dict) or any(type(snap.get(k)) is not int for k in keys)
+            or not 0 <= snap["soc"] <= 100 or not snap["full_uah"]
+            or any(not 0 <= snap[k] <= 65535000 for k in keys[1:])):
+        raise ValueError("invalid BQ27411 capacity snapshot")
+    result["gauge_samples"] += 1
+    full = snap["full_uah"]
+    for field in ("nominal", "remaining"):
+        estimate = (100 * snap[field + "_uah"] + full - 1) // full
+        result[field + "_matches_soc"] += int(estimate == snap["soc"])
+
+
 def record_disabled_rise(result, start, end):
     """Compare adjacent disabled samples without treating charge_now as SOC."""
     b0, b1 = start["battery"], end["battery"]
@@ -165,6 +188,13 @@ def record_disabled_rise(result, start, end):
     result["largest_disabled_charge_rise"] = dict(
         start_s=seconds(t0), end_s=seconds(t1), nominal_mAh=rise,
         integrated_mAh=round((t1 - t0) * current_sum / 7.2e15, 6))
+    a, b = start.get("gauge_snapshot"), end.get("gauge_snapshot")
+    if a is not None and b is not None:
+        result["largest_disabled_charge_rise"].update(
+            fresh_soc=[a["soc"], b["soc"]],
+            fresh_nominal_mAh=(b["nominal_uah"] - a["nominal_uah"]) / 1000,
+            remaining_mAh=(b["remaining_uah"] - a["remaining_uah"]) / 1000,
+            full_mAh=(b["full_uah"] - a["full_uah"]) / 1000)
 
 
 def summarize(rows):
@@ -183,6 +213,7 @@ def summarize(rows):
     extrema = {}
     previous_input = None
     for index, row in enumerate(rows):
+        compare_capacities(result, row)
         t = row["boottime_ns"]
         b, p = row["battery"], row["pmic"]
         soc = int(b["capacity"])

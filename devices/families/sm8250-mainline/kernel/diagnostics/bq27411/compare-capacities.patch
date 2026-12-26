@@ -1,0 +1,87 @@
+Subject: [PATCH] power: supply: bq27xxx: compare BQ27411 capacity readings on demand
+
+Expose a root-only diagnostic after gauge initialization. Read fresh SOC,
+nominal, remaining and full charge through the existing driver. Reject
+a sample crossing a change of SOC. Leave the reporting cache, gauge
+settings, alerts and polling alone. Failure to add this optional file
+must not prevent the battery from registering.
+
+diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27xxx_battery.c
+--- a/drivers/power/supply/bq27xxx_battery.c
++++ b/drivers/power/supply/bq27xxx_battery.c
+@@ -2233,6 +2233,52 @@
+ 	mod_delayed_work(system_percpu_wq, &di->work, HZ / 2);
+ }
+ 
++/* Diagnostic only. Bracket the capacity reads with two fresh SOC readings. */
++static ssize_t bq27411_read_capacities(struct bq27xxx_device_info *di, char *buf)
++{
++	union power_supply_propval nac, rc, fcc;
++	int soc, ret;
++
++	if (di->removed)
++		return -ENODEV;
++
++	soc = bq27xxx_battery_read_soc(di);
++	if (soc < 0)
++		return soc;
++	ret = bq27xxx_battery_read_nac(di, &nac);
++	if (ret < 0)
++		return ret;
++	ret = bq27xxx_battery_read_rc(di, &rc);
++	if (ret < 0)
++		return ret;
++	ret = bq27xxx_battery_read_fcc(di, &fcc);
++	if (ret < 0)
++		return ret;
++	ret = bq27xxx_battery_read_soc(di);
++	if (ret < 0)
++		return ret;
++	if (soc != ret)
++		return -EAGAIN;
++
++	return sysfs_emit(buf, "%d %d %d %d\n", soc, nac.intval, rc.intval,
++			  fcc.intval);
++}
++
++static ssize_t bq27411_capacities_show(struct device *dev,
++				       struct device_attribute *attr, char *buf)
++{
++	struct power_supply *psy = dev_get_drvdata(dev);
++	struct bq27xxx_device_info *di = power_supply_get_drvdata(psy);
++	ssize_t ret;
++
++	mutex_lock(&di->lock);
++	ret = bq27411_read_capacities(di, buf);
++	mutex_unlock(&di->lock);
++
++	return ret;
++}
++static DEVICE_ATTR_ADMIN_RO(bq27411_capacities);
++
+ int bq27xxx_battery_setup(struct bq27xxx_device_info *di)
+ {
+ 	struct power_supply_desc *psy_desc;
+@@ -2277,6 +2323,12 @@
+ 	bq27xxx_battery_settings(di);
+ 	bq27xxx_battery_update(di);
+ 
++	if (di->chip == BQ27411) {
++		ret = device_create_file(&di->bat->dev, &dev_attr_bq27411_capacities);
++		if (ret)
++			dev_warn(di->dev, "capacity diagnostic unavailable: %d\n", ret);
++	}
++
+ 	mutex_lock(&bq27xxx_list_lock);
+ 	list_add(&di->list, &bq27xxx_battery_devices);
+ 	mutex_unlock(&bq27xxx_list_lock);
+@@ -2287,6 +2339,9 @@
+ 
+ void bq27xxx_battery_teardown(struct bq27xxx_device_info *di)
+ {
++	if (di->chip == BQ27411)
++		device_remove_file(&di->bat->dev, &dev_attr_bq27411_capacities);
++
+ 	mutex_lock(&bq27xxx_list_lock);
+ 	list_del(&di->list);
+ 	mutex_unlock(&bq27xxx_list_lock);

@@ -11,6 +11,7 @@ enable_changed rows from steady-state averages.
 """
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -131,7 +132,22 @@ def charging_skin():
         return None
 
 
-def sample(fd, *, input_context=False):
+def gauge_snapshot():
+    """Optional BQ27411 diagnostic. Preserve a missed sample at a SOC change."""
+    try:
+        raw = (GAUGE / "bq27411_capacities").read_text()
+    except OSError as exc:
+        if exc.errno == errno.EAGAIN:
+            return None
+        raise
+    soc, nominal, remaining, full = map(int, raw.split())
+    if not (0 <= soc <= 100 and 0 <= nominal <= 65535000
+            and 0 <= remaining <= 65535000 and 0 < full <= 65535000):
+        raise ValueError("invalid BQ27411 capacity snapshot")
+    return dict(soc=soc, nominal_uah=nominal, remaining_uah=remaining, full_uah=full)
+
+
+def sample(fd, *, input_context=False, snapshot=False):
     start = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
     if input_context:
         before = source_contract()
@@ -142,6 +158,9 @@ def sample(fd, *, input_context=False):
                                  "capacity_level", "charge_now", "charge_full",
                                  "charge_control_start_threshold",
                                  "charge_control_end_threshold"))
+    context = {}
+    if snapshot:
+        context["gauge_snapshot"] = gauge_snapshot()
     raw = bytes(register(fd, addr) for addr in range(0x41a0, 0x41a4))
     copy = bytes(register(fd, addr) for addr in range(0x41a6, 0x41aa))
     charger = properties(CHARGER, ("online", "status", "voltage_now", "current_now",
@@ -150,7 +169,6 @@ def sample(fd, *, input_context=False):
         skin = charging_skin()
     pmic = {f"{addr:04x}": register(fd, addr)
             for addr in (0x1007, 0x1061, 0x1070, 0x1340, 0x1042, 0x1006)}
-    context = {}
     if input_context:
         final = detection(fd)
         after = source_contract()
@@ -178,6 +196,8 @@ def main():
     parser.add_argument("--samples", type=int, default=1, help="1 to 3600 samples at 2 Hz")
     parser.add_argument("--input-context", action="store_true",
                         help="also sample charging skin, USB contract, Type-C role and raw charger detection")
+    parser.add_argument("--gauge-snapshot", action="store_true",
+                        help="compare fresh BQ27411 capacity readings on a diagnostic kernel")
     parser.add_argument("--post-termination", type=int, metavar="N",
                         help="stop after N more samples once SMB5 reports termination, within --samples")
     args = parser.parse_args()
@@ -189,12 +209,12 @@ def main():
     with (REGMAP / "registers").open("rb", buffering=0) as stream:
         fd = stream.fileno()
         config = {f"{addr:04x}": register(fd, addr)
-                  for addr in (0x1051, 0x1067, 0x1068, 0x1069, 0x106a, 0x106b, 0x106c, 0x10c0)}
+                  for addr in (0x1051, 0x1063, 0x1067, 0x1068, 0x1069, 0x106a, 0x106b, 0x106c, 0x10c0)}
         print(json.dumps({"event": "start", "configuration": config}), flush=True)
         limit = args.samples
         for i in range(limit):
             start = time.monotonic()
-            row = sample(fd, input_context=args.input_context)
+            row = sample(fd, input_context=args.input_context, snapshot=args.gauge_snapshot)
             print(json.dumps(row), flush=True)
             # Either edge can catch termination. Preserve transition rows for review.
             if args.post_termination is not None and any(

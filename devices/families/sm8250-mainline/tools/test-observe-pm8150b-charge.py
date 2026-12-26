@@ -1,6 +1,7 @@
 """Exercise the read-only observer against fake regmap and power supply files."""
 
 import contextlib
+import errno
 import io
 import json
 from pathlib import Path
@@ -233,22 +234,45 @@ class ObserverTest(unittest.TestCase):
                 self.assertEqual(ctx["detection_changed"], first != second)
                 self.assertFalse(ctx["source_changed"])
 
+    def test_snapshot(self):
+        capture = observe["gauge_snapshot"]
+        with tempfile.TemporaryDirectory() as d, patch.dict(capture.__globals__, GAUGE=Path(d)):
+            path = Path(d) / "bq27411_capacities"
+            with self.assertRaises(FileNotFoundError):
+                capture()
+            path.write_text("52 2178000 1734000 3348000\n")
+            self.assertEqual(capture(), dict(soc=52, nominal_uah=2178000,
+                                             remaining_uah=1734000, full_uah=3348000))
+            for invalid in ("", "52 0 0", "101 1 2 3", "52 1 -5 3", "52 1 2 0", "52 1 2 3 4"):
+                path.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    capture()
+            with patch.object(Path, "read_text", side_effect=OSError(errno.EAGAIN, "changed")) as read:
+                self.assertIsNone(capture())
+                read.assert_called_once()
+            with patch.object(Path, "read_text", side_effect=OSError(errno.EIO, "failed")):
+                with self.assertRaises(OSError):
+                    capture()
+
     def test_read_only(self):
         main = observe["main"]
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
             regs = root / "registers"
-            values = {0x1307: 1, 0x1308: 2, 0x1310: 16, 0x1370: 10}
+            values = {0x1063: 42, 0x1307: 1, 0x1308: 2, 0x1310: 16, 0x1370: 10}
             rows = b"".join(f"{i:04x}: {values.get(i, 0):02x}\n".encode() for i in range(0x41aa))
             regs.write_bytes(rows)
             output = io.StringIO()
-            with patch.dict(main.__globals__, REGMAP=root, verify_device=lambda: None,
+            (root / "bq27411_capacities").write_text("79 2792000 2449000 3101000\n")
+            with patch.dict(main.__globals__, GAUGE=root, REGMAP=root, verify_device=lambda: None,
                             SUPPLIES=root, IIO=root, CHARGER=root, port_context=lambda: None,
-                            properties=lambda *a: {}), patch.object(sys, "argv", ["observe", "--input-context"]), \
+                            properties=lambda *a: {}), patch.object(sys, "argv", ["observe", "--input-context", "--gauge-snapshot"]), \
                  contextlib.redirect_stdout(output):
                 main()
             first, sample, last = map(json.loads, output.getvalue().splitlines())
             self.assertEqual(first["event"], "start")
+            self.assertEqual(first["configuration"]["1063"], 42)
+            self.assertEqual(sample["gauge_snapshot"]["remaining_uah"], 2449000)
             self.assertFalse(sample["state_changed"])
             self.assertEqual(sample["input_context"]["detection_before"],
                              dict(plugged=True, status=1, result=2, port=None, gadget=None,

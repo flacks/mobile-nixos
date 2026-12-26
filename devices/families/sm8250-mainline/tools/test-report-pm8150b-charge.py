@@ -57,6 +57,34 @@ class ReportTests(unittest.TestCase):
         rows[-1]["charger"]["input_current_limit"] = "1500000"
         return rows
 
+    def test_capacities_at_disabled_rise(self):
+        a, b, c = (sample(t, 52, current=-10000, state=7, enabled=0) for t in (0, 0.5, 1))
+        a["battery"]["charge_now"] = "2150000"
+        b["battery"]["charge_now"] = c["battery"]["charge_now"] = "2178000"
+        a["gauge_snapshot"] = dict(soc=52, nominal_uah=2150000, remaining_uah=1734000, full_uah=3348000)
+        b["gauge_snapshot"] = dict(a["gauge_snapshot"], nominal_uah=2178000)
+        c["gauge_snapshot"] = None
+        part, = report(trace(a, b, c))["segments"]
+        self.assertEqual(part["gauge_samples"], 2)
+        self.assertEqual(part["gauge_unavailable"], 1)
+        self.assertEqual(part["remaining_matches_soc"], 2)
+        self.assertEqual(part["nominal_matches_soc"], 0)
+        edge = part["largest_disabled_charge_rise"]
+        self.assertEqual(edge["remaining_mAh"], 0)
+        self.assertEqual(edge["nominal_mAh"], 28)
+        self.assertEqual(edge["fresh_soc"], [52, 52])
+        b["gauge_snapshot"] = None
+        part, = report(trace(a, b))["segments"]
+        self.assertNotIn("remaining_mAh", part["largest_disabled_charge_rise"])
+        self.assertNotIn("gauge_samples", report(trace(sample(0, 52)))["segments"][0])
+
+    def test_invalid_capacity_data(self):
+        a = sample(0, 52)
+        for invalid in (0, -2000, True, "3101000"):
+            a["gauge_snapshot"] = dict(soc=52, nominal_uah=2178000, remaining_uah=1734000, full_uah=invalid)
+            with self.assertRaises(ValueError):
+                report(trace(a))
+
     def test_enable_across_input_suspend(self):
         rows = self.hold_to_enable()
         rows[4]["pmic"].update({"1042": 1, "1006": 3})

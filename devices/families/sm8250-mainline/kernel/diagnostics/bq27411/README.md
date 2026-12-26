@@ -30,3 +30,56 @@ leaves existing startup configuration and charging behavior intact.
 This code is built into the phone kernel. A live diagnosis requires a
 separately verified boot image. Do not reload a bus or force another
 configuration attempt to collect the log.
+
+## Compare nominal and remaining charge
+
+The BQ27411 provides two estimates in mAh. Linux reads nominal available
+capacity (0x08) for `charge_now`. The stock phone's charge counter instead
+tracks remaining capacity (0x0c). The percentage used by the charger is
+a separate gauge reading (0x1c). On one OnePlus 8, the nominal estimate
+rose by 28 mAh within half a second of a disabled interval at 80%, while
+the measured current integral was −0.046 mAh. That observation alone
+cannot identify a jump in the percentage or in the stock counter.
+
+Apply `compare-capacities.patch` to a disposable kernel tree with the
+production patches, optionally alongside `read-error.patch`. Check the
+real C read paths and the observer with simulated data.
+
+```sh
+patch -d "$src" -p1 --fuzz=0 < compare-capacities.patch
+python3 -IB test-capacities.py "$src"
+python3 -IB ../../tests/bq27411-status.py "$src/drivers/power/supply/bq27xxx_battery.c"
+python3 -IB ../../../tools/test-observe-pm8150b-charge.py
+python3 -IB ../../../tools/test-report-pm8150b-charge.py
+```
+
+Only a separately built diagnostic kernel exposes
+`/sys/class/power_supply/bq27411-0/bq27411_capacities`. Each root read
+makes five standard reads through the gauge driver under its mutex. It
+returns fresh SOC in percent, nominal, remaining and full charge in µAh.
+Full charge here is 0x0e. The vendor's separate FCC field can use 0x2c.
+The operation leaves the cache, alerts, thresholds and gauge settings
+alone. None of these estimates measures actual battery health independently.
+
+On a verified diagnostic boot, use the observer as root. The example
+captures up to ten minutes. Copy the output to the host for reporting.
+
+```sh
+python3 -IB observe-pm8150b-charge.py --samples 1200 --input-context --gauge-snapshot > charge.jsonl
+python3 -IB report-pm8150b-charge.py < charge.jsonl
+```
+
+The reads are sequential. Different SOC readings on either side of the
+three capacities invalidate that snapshot. The observer records a null
+and continues on EAGAIN without retrying. Other read errors stop capture.
+The report counts valid snapshots and compares the fresh percentage with
+each estimate divided by full charge, rounded up to whole percent. In 420
+archived readings on one phone, remaining charge agreed 420 times and
+nominal charge agreed 32 times. Treat agreement as a consistency check.
+Do not infer that the gauge is calibrated or apply a fixed offset.
+
+For the largest rise in `charge_now` while disabled, compare the adjacent
+fresh SOC and capacity changes with the current integral. Samples on both
+sides must have valid snapshots. The ordinary observer also records the
+raw 0x1063 selector at start, separate from 0x1067–0x106a. The selector
+alone cannot establish the active termination path.
