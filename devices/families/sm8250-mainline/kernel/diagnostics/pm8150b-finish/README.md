@@ -59,3 +59,34 @@ the requested threshold inhibit with no preceding enabled termination.
 Check USB power during the hold, natural resume, and discharge on removal.
 If hardware terminates early again, save the trace and respect the stop.
 Do not force recharge, relax a cutoff, or adjust the reported percentage.
+
+## First hardware result
+
+One temporary boot on a OnePlus 8 with Linux 7.3.7 reached the requested
+80% stop from 74% in 15 minutes 4 seconds on the same ordinary USB-C PD
+supply used for an earlier 73% stop. The observer sampled twice a second.
+
+| Elapsed from charge enable | Observation |
+| --- | --- |
+| 131 s | At 75% the external gauge reached 4.340 V and the PMIC gauge read 4.385 V. |
+| 133 s | The driver cut input and charging, selected 500 mA battery current and retained the 1.5 A input limit. |
+| 138 s | Charging resumed. After five seconds of settling, net battery current averaged +473 mA for 760 s. |
+| 904 s | The threshold stopped charging at 80%. Neither status read showed hardware termination during the run. |
+| 914 s | The gauge settled at 79%. |
+| 919 s | USB input resumed with charging still disabled. |
+
+The reduced step contributed about 100 mAh by integration of battery
+current. Float remained at 4.400 V. The battery stayed inhibited during
+the observed hold and after a 14-second disconnect and reconnect at 79%.
+On returning to the installed driver both post-boot observation windows
+also showed 79% with USB online and charging disabled.
+
+The reported remaining charge rose 17 mAh in one half-second interval
+after cutoff while signed current integrated to −0.032 mAh. The displayed
+percentage moved by at most one point per sample. Check these quantities
+separately when evaluating gauge accuracy.
+
+The installed driver has also reached 80% on a previous cycle. Repeat
+from at or below the earlier 73% failure point and check natural restart
+at 75% without a cable change before considering a rollout. This run did
+not exercise Maximum Charge.
