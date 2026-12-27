@@ -1,0 +1,115 @@
+Subject: [PATCH] power: supply: bq27xxx: query OnePlus 8 gauge identity once
+
+Optional RAM-boot diagnostic. Skip configuration for the target even
+on failure or deferred registration. Do not add a userspace endpoint.
+Use only the existing word transport, with short reads rejected by
+the preceding phone I2C patch.
+
+diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27xxx_battery.c
+--- a/drivers/power/supply/bq27xxx_battery.c
++++ b/drivers/power/supply/bq27xxx_battery.c
+@@ -2233,8 +2233,84 @@
+ 	mod_delayed_work(system_percpu_wq, &di->work, HZ / 2);
+ }
+ 
++/*
++ * OnePlus 8 RAM-boot diagnostic only. Query before exposing the supply
++ * or starting polling. Selectors 0, 1 and 2 request status, device type
++ * and firmware (TI SLUUAS7B, 4.1). Never try to change gauge settings.
++ */
++static int bq27411_identity_word(struct bq27xxx_device_info *di, u16 selector)
++{
++	int ret;
++
++	if (selector > 2)
++		return -EINVAL;
++
++	ret = bq27xxx_write(di, BQ27XXX_REG_CTRL, selector, false);
++	if (ret)
++		return ret < 0 ? ret : -EIO;
++
++	BQ27XXX_MSLEEP(10);
++	return bq27xxx_read(di, BQ27XXX_REG_CTRL, false);
++}
++
++static bool bq27411_identity_ready(int status)
++{
++	/* SS and INITCOMP set, no reset, shutdown or calibration. */
++	return status >= 0 && (status & 0xfc80) == 0x2080;
++}
++
++static void bq27411_identity(struct bq27xxx_device_info *di)
++{
++	static atomic_t attempted = ATOMIC_INIT(0);
++	int type, firmware, status, flags;
++
++	/* A deferred registration must not repeat the queries. */
++	if (atomic_xchg(&attempted, 1))
++		return;
++
++	status = bq27411_identity_word(di, 0);
++	if (status <= 0 || status >= 0xffff)
++		goto unavailable;
++	type = bq27411_identity_word(di, 1);
++	if (type <= 2 || type >= 0xffff || type == status)
++		goto unavailable;
++
++	/* Status bits and flag addresses depend on the silicon. */
++	if (type != 0x0421) {
++		dev_info(di->dev, "gauge identity: type=0x%04x only\n", type);
++		return;
++	}
++	if (!bq27411_identity_ready(status))
++		goto unavailable;
++	flags = bq27xxx_read(di, BQ27XXX_REG_FLAGS, false);
++	if (flags < 0 || (flags & 0x38) != 0x08)
++		goto unavailable;
++
++	status = bq27411_identity_word(di, 0);
++	if (!bq27411_identity_ready(status))
++		goto unavailable;
++	firmware = bq27411_identity_word(di, 2);
++	if (firmware <= 2 || firmware >= 0xffff || firmware == type ||
++	    firmware == status)
++		goto unavailable;
++	if (!bq27411_identity_ready(bq27411_identity_word(di, 0)))
++		goto unavailable;
++	flags = bq27xxx_read(di, BQ27XXX_REG_FLAGS, false);
++	if (flags < 0 || (flags & 0x38) != 0x08)
++		goto unavailable;
++	dev_info(di->dev, "gauge identity: type=0x%04x firmware=0x%04x\n",
++		 type, firmware);
++	return;
++
++unavailable:
++	dev_warn(di->dev, "gauge identity: unavailable\n");
++}
++
+ int bq27xxx_battery_setup(struct bq27xxx_device_info *di)
+ {
++	bool identity_only = di->chip == BQ27411 &&
++		of_machine_is_compatible("oneplus,instantnoodle") &&
++		of_device_is_compatible(di->dev->of_node, "ti,bq27411");
+ 	struct power_supply_desc *psy_desc;
+ 	struct power_supply_config psy_cfg = {
+ 		.fwnode = dev_fwnode(di->dev),
+@@ -2252,6 +2328,9 @@
+ 	di->dm_regs    = bq27xxx_chip_data[di->chip].dm_regs;
+ 	di->opts       = bq27xxx_chip_data[di->chip].opts;
+ 
++	if (identity_only)
++		bq27411_identity(di);
++
+ 	psy_desc = devm_kzalloc(di->dev, sizeof(*psy_desc), GFP_KERNEL);
+ 	if (!psy_desc)
+ 		return -ENOMEM;
+@@ -2274,7 +2353,8 @@
+ 		return dev_err_probe(di->dev, PTR_ERR(di->bat),
+ 				     "failed to register battery\n");
+ 
+-	bq27xxx_battery_settings(di);
++	if (!identity_only)
++		bq27xxx_battery_settings(di);
+ 	bq27xxx_battery_update(di);
+ 
+ 	mutex_lock(&bq27xxx_list_lock);

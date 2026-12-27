@@ -170,3 +170,36 @@ The mappings follow `oplus_bq27541.c` and its header under
 `vendor/oplus/kernel/charger/gauge_ic` at vendor modules revision
 `01fb3921`. The boot probe and `register_gauge_devinfo` have different
 fallback behavior. Neither establishes capacity, health or calibration.
+
+## One-time Linux identity diagnostic
+
+`identity.patch` is a separate experiment for a temporary kernel.
+It stays outside the production patch list. Apply it alone after the
+phone patches, including 0028 for complete I²C reads. Test the same
+patched tree used for the build.
+
+```sh
+patch -d "$src" -p1 --fuzz=0 < identity.patch
+python3 -IB test-identity.py "$src"
+```
+
+On the OnePlus 8 device tree with a TI BQ27411 node, the diagnostic
+replaces the normal startup settings pass with a single identity check
+before the power supply is registered. It skips that settings pass on
+failure and on repeat probes too. It uses the driver's existing bus
+operations to send word selectors for status, type and firmware.
+There is no user-triggered interface, configuration update or reset.
+No charger setting is changed by this patch.
+
+The [TI BQ27411-G1 manual, sections 4.1–4.4](https://www.ti.com/lit/ug/sluuas7b/sluuas7b.pdf#page=18)
+describes the three queries and status bits. The vendor driver reads
+the device type before applying family-specific status definitions.
+In particular, a different gauge can report its sealed state on
+another bit. Only a 0x0421 reply with acceptable status and battery
+flags proceeds to a firmware query. Any other plausible type is
+reported as a single unverified word. A failed check is inconclusive.
+
+Check the new boot's kernel log for `gauge identity:` on the bound
+fuel gauge. Verify the running kernel and installed rollback image
+separately. This diagnostic temporarily skips the normal settings
+comparison, so do not use this boot to qualify a charging policy.
