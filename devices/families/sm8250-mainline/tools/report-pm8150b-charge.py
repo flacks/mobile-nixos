@@ -10,6 +10,9 @@ import json
 import sys
 
 
+MAX_SAMPLES = 12000  # Match the standalone observer.
+
+
 def seconds(ns):
     return round(ns / 1e9, 6)
 
@@ -330,7 +333,7 @@ def segments(lines):
     history = []
     for line in lines:
         history.append(json.loads(line))
-        if len(history) > 3602:
+        if len(history) > MAX_SAMPLES + 2:  # Start and completion records
             raise ValueError("longer than one observer capture")
     if (len(history) < 3 or history[0].get("event") != "start"
             or history[-1] != {"event": "complete", "samples": len(history) - 2}):

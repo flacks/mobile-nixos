@@ -515,6 +515,14 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(all(p["largest_fall"] is None and p["largest_rise"] is None
                             for p in parts))
 
+    def test_long_taper_capture_bound(self):
+        rows = [sample(i / 2, 84, current=470000, target=100) for i in range(12000)]
+        part, = report(trace(*rows))["segments"]
+        self.assertEqual(part["samples"], 12000)
+        self.assertAlmostEqual(part["integrated_mAh"], 470 * 5999.5 / 3600, places=5)
+        with self.assertRaisesRegex(ValueError, "longer than one observer capture"):
+            report(trace(*rows, sample(6000, 84, current=470000, target=100)))
+
     def test_incomplete_invalid_or_reordered(self):
         lines = trace(sample(0, 40), sample(0.5, 42))
         for bad in (lines[:-1], lines[1:], lines[:1] + lines[2:], lines + lines,

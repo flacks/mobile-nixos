@@ -26,6 +26,7 @@ IIO = Path("/sys/bus/iio/devices")
 GAUGE = SUPPLIES / "bq27411-0"
 CHARGER = SUPPLIES / "pm8150b-charger"
 REGMAP = Path("/sys/kernel/debug/regmap/0-02")
+MAX_SAMPLES = 12000  # About 100 minutes at 2 Hz, including any termination tail.
 
 
 def verify_device():
@@ -193,18 +194,18 @@ def sample(fd, *, input_context=False, snapshot=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--samples", type=int, default=1, help="1 to 3600 samples at 2 Hz")
+    parser.add_argument("--samples", type=int, default=1, help=f"1 to {MAX_SAMPLES} samples at 2 Hz")
     parser.add_argument("--input-context", action="store_true",
                         help="also sample charging skin, USB contract, Type-C role and raw charger detection")
     parser.add_argument("--gauge-snapshot", action="store_true",
                         help="compare fresh BQ27411 capacity readings on a diagnostic kernel")
     parser.add_argument("--post-termination", type=int, metavar="N",
-                        help="stop after N more samples once SMB5 reports termination, within --samples")
+                        help="stop 0 to 3600 samples after SMB5 reports termination, within --samples")
     args = parser.parse_args()
     if args.post_termination is not None and not 0 <= args.post_termination <= 3600:
         parser.error("--post-termination must be between 0 and 3600")
-    if not 1 <= args.samples <= 3600:
-        parser.error("--samples must be between 1 and 3600")
+    if not 1 <= args.samples <= MAX_SAMPLES:
+        parser.error(f"--samples must be between 1 and {MAX_SAMPLES}")
     verify_device()
     with (REGMAP / "registers").open("rb", buffering=0) as stream:
         fd = stream.fileno()

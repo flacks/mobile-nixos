@@ -192,6 +192,13 @@ The observer opens the register file read-only and leaves charging settings
 and suspend behavior alone. Check the completion count, boot clock spacing
 and time spent reading each row. Samples can span a transition or a sleep.
 
+For a slow taper, `--samples 12000 --post-termination 60` allows a single
+recording of about 100 minutes at 2 Hz. Either status read can catch
+termination. The observer then keeps up to 60 more samples (about 30 s)
+within the total limit. The optional tail accepts 0 to 3,600 samples.
+These are sample counts. Slow reads or suspend can extend elapsed time.
+If the capture ends before a stop, the final charge level remains unknown.
+
 Compare the external battery values with the PMIC fuel gauge only when
 `fg` is present. A null value means a shadow mismatch. Treat rows marked
 `state_changed` as transitions. The last three bits of register 1006 give

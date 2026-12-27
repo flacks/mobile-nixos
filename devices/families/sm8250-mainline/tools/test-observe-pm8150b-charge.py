@@ -93,9 +93,14 @@ class ObserverTest(unittest.TestCase):
             self.assertEqual(capture(seq, tail=8), 8)
             self.assertEqual(capture(seq), 8)
         self.assertEqual(capture([(3, 3)] * 8, tail=2), 8)
+        # Keep the long taper in one capture. A late termination can only
+        # shorten this window, even with the largest permitted tail.
+        self.assertEqual(capture([(3, 3)] * 12000, limit=12000), 12000)
+        seq = [(3, 3)] * 3600 + [(0x45, 0x47)] + [(0x47, 0x47)] * 3600
+        self.assertEqual(capture(seq, limit=12000, tail=3600), 7201)
 
     def test_identity_and_bounds(self):
-        for arg, count in (("--samples", "0"), ("--samples", "3601"),
+        for arg, count in (("--samples", "0"), ("--samples", "12001"),
                            ("--post-termination", "-1"), ("--post-termination", "3601")):
             with patch.object(sys, "argv", ["observe", arg, count]), \
                  contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
