@@ -97,3 +97,37 @@ to one charger or state. The interval can span a cable change or cutoff.
 A policy change, a long read or a sampling gap over one second starts a
 new segment. Both the current and the capacity estimates come from the same
 gauge, with sequential reads and different update timing.
+
+## Changes that accumulate over many samples
+
+A counter can gain several hundred mAh through many small changes with
+little change in measured current. To find the largest such discrepancy
+within each timing and policy segment, use a complete capture.
+
+```sh
+python3 -IB test-correction.py
+python3 -IB correction.py < charge.jsonl
+```
+
+The report compares every valid pair of remaining charge estimates with
+the signed integral of current over the same interval. It returns the
+interval with the largest absolute difference in each segment, or
+`null` with fewer than two valid snapshots. A positive `difference_mAh`
+means the estimated change in remaining charge exceeds the integrated
+current. A negative value means it falls short. Missing snapshots never
+serve as endpoints. The intervening current readings still count.
+
+The calculation tracks the minimum and maximum of remaining capacity
+minus cumulative integrated current in one pass. It deliberately selects
+extreme intervals. Inspect the source history and signed current before
+interpreting them. Both channels come from the gauge. This comparison
+does not measure absolute error, identify a cause or justify changing
+the displayed percentage.
+
+For example, in one uninterrupted 580-sample window the gauge moved
+from 84% to 100% in 289.7 seconds. Its nominal and remaining estimates
+both rose by 587 mAh. Integrating its current over that same window
+gave +39.12 mAh. The largest change between adjacent percentages was
+one point. A check for abrupt single-sample jumps would miss this.
+The maximum discrepancy over the recording can have different endpoints
+from this window, which ends at the first fresh 100% reading.
