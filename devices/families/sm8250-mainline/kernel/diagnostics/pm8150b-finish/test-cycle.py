@@ -82,6 +82,65 @@ class CycleTests(unittest.TestCase):
         rows[11]["battery"]["voltage_now"] = "4339000"
         self.assertEqual(analyze(trace(*rows))["stage"], "initial charge")
 
+    def test_threshold_restart_without_a_loaded_crossing(self):
+        for rate in (500, 1000):
+            # No observed lower step on the rise. Both cases use 500 mA while off.
+            rows = cycle()
+            rows[:49] = interval(0, 49, 79, rate=1000)
+            rows[48]["battery"]["voltage_now"] = "4339000"
+            rows[129:139] = interval(129, 10, 75, rate=rate, charging=False, online=False)
+            rows[139:187] = interval(139, 48, 76, rate=rate)
+            with self.subTest(rate=rate):
+                self.assertEqual(analyze(trace(*rows)), {"stage": "initial charge"})
+                result = analyze(trace(*rows), threshold_only=True)
+                self.assertEqual(result["scope"], "threshold only")
+                self.assertNotIn("finish", result)
+                self.assertNotIn("crossing_s", result)
+                self.assertEqual(result["stage"], "second hold")
+                self.assertEqual(result["restart"]["battery_limit_ma"], rate)
+                self.assertEqual(result["restart"]["input_ma"], 1500)
+                self.assertGreater(result["recharge"]["integrated_mAh"], 0)
+
+    def test_threshold_direct_restart_and_cooling(self):
+        rows = cycle(warm=True)
+        result = analyze(trace(*rows), threshold_only=True)
+        self.assertEqual(result["stage"], "second hold")
+        self.assertEqual(result["restart"]["input_ma"], 900)
+        self.assertEqual(result["restart"]["battery_limit_ma"], 500)
+        rows[129]["pmic"]["1061"] = 20
+        with self.assertRaisesRegex(ValueError, "direct restart"):
+            analyze(trace(*rows), threshold_only=True)
+
+    def test_threshold_requires_charge_on_both_rises(self):
+        for start, end, stage in [(0, 49, "initial charge"), (139, 187, "restart")]:
+            rows = cycle()
+            for r in rows[start:end]:
+                r["battery"]["current_now"] = "0"
+            self.assertEqual(analyze(trace(*rows), threshold_only=True)["stage"], stage)
+        rows = cycle()
+        rows[:49] = interval(0, 49, 79, rate=1000)
+        self.assertEqual(analyze(trace(*rows[:129]), threshold_only=True)["stage"], "first hold")
+
+    def test_threshold_still_checks_attachment_and_admission(self):
+        for fault in ("gap", "detached", "early", "pause", "termination", "invalid hold"):
+            rows = cycle()
+            rows[:49] = interval(0, 49, 79, rate=1000)
+            if fault == "gap":
+                rows[119]["boottime_ns"] += 100000000
+            elif fault == "detached":
+                rows[100]["input_context"]["detection_before"]["plugged"] = False
+            elif fault == "early":
+                for row in rows[119:140]:
+                    row["battery"]["capacity"] = "76"
+            elif fault == "pause":
+                rows[129:137] = interval(129, 8, 75, charging=False, limit=900000)
+            elif fault == "termination":
+                rows[48]["pmic"]["1006"] = 0x45
+            elif fault == "invalid hold":
+                rows[110]["pmic"]["1061"] = 20
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                analyze(trace(*rows), threshold_only=True)
+
     def test_no_recharge_evidence(self):
         rows = cycle()
         for row in rows[139:187]:

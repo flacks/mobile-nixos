@@ -280,6 +280,28 @@ integrals, fresh gauge counters where available and device logs before
 drawing a conclusion. Sampling cannot prove the state of an internal
 driver flag or exclude changes between readings.
 
+### Check the thresholds independently of the lower step
+
+When the rise ends before the recorder sees a loaded 4.340 V reading,
+the default report cannot verify a retained 500 mA finish. Review the
+threshold cycle separately on the same complete recording.
+
+```sh
+python3 -IB cycle.py --threshold-only < wall.jsonl
+```
+
+A result marked `scope: threshold only` uses the same attachment, timing,
+fault, guard and threshold checks. It requires a net battery gain on
+each rise, with five seconds of positive current within the selected
+500 mA or 1 A limit on a 1.5 A input budget. During the first USB hold
+it requires a net loss before restart. The `restart` entry distinguishes
+the programmed battery current limit (`battery_limit_ma`) from the USB
+input limit (`input_ma`). Read the measured currents separately.
+
+Only `second hold` documents a complete 80 → 75 → 80 cycle. Even that
+result in this mode cannot verify that a lower finish was retained.
+Never join interrupted recordings to fill in a missing restart.
+
 ### A stop just below the test voltage
 
 On December 27 another 75–80% run reached 80% with a maximum observed

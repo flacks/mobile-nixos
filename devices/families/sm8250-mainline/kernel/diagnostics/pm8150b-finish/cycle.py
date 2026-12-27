@@ -1,5 +1,6 @@
 """Find evidence for a retained 500 mA finish during one 75–80% PD cycle."""
 
+import argparse
 import json
 import runpy
 import sys
@@ -32,6 +33,11 @@ def qualified(rows, predicate):
 
 def settled_finish(row):
     return voltage["setting"](row) == 500 and 0 < int(row["battery"]["current_now"]) <= 500_000
+
+
+def settled_charge(row):
+    limit = voltage["setting"](row)
+    return limit is not None and 0 < int(row["battery"]["current_now"]) <= limit * 1000
 
 
 def supplying(row):
@@ -132,7 +138,7 @@ def inspect_restart(rows, start, end):
     )
 
 
-def analyze(lines):
+def analyze(lines, *, threshold_only=False):
     parts = review["segments"](lines)
     if len(parts) != 1 or review["policy"](parts[0][0]) != (75, 80):
         raise ValueError("expected one 75–80% interval")
@@ -148,17 +154,23 @@ def analyze(lines):
     result = dict(stage="initial charge")
     # Do not skip a first stop without a finish step and promote a later cycle.
     stop = stop_index(rows, 1)
-    at = crossing(rows[:stop])
-    if at is None:
-        return result
-    result["crossing_s"] = seconds(rows[at]["boottime_ns"])
-    finish = qualified(rows[at:stop], settled_finish)
-    if not finish:
-        return result
-    check_active_steps(rows[:stop])
-    result.update(stage="lower step", finish=interval(finish))
-    if any(r["pmic"]["1061"] != 10 for r in rows if r["boottime_ns"] >= finish[0]["boottime_ns"]):
-        raise ValueError("lower setting lost")
+    rise = rows[:stop]
+    if threshold_only:
+        result["scope"] = "threshold only"
+        if not qualified(rise, settled_charge) or interval(rise)["integrated_mAh"] <= 0:
+            return result
+    else:
+        at = crossing(rise)
+        if at is None:
+            return result
+        result["crossing_s"] = seconds(rows[at]["boottime_ns"])
+        finish = qualified(rise[at:], settled_finish)
+        if not finish:
+            return result
+        result.update(stage="lower step", finish=interval(finish))
+        if any(r["pmic"]["1061"] != 10 for r in rows if r["boottime_ns"] >= finish[0]["boottime_ns"]):
+            raise ValueError("lower setting lost")
+    check_active_steps(rise)
     if stop is None:
         return result
 
@@ -173,9 +185,15 @@ def analyze(lines):
             raise ValueError("no settled first USB hold before restart")
         return result
     result.update(stage="first hold", first_hold=interval(online))
+    if threshold_only and any(r["pmic"]["1061"] != 10 for r in hold if supplying(r)):
+        raise ValueError("unexpected selector during first hold")
     if resume is None:
         return result
     admission, restart = inspect_restart(rows, stop, resume)
+    if threshold_only:
+        restart["battery_limit_ma"] = rows[resume]["pmic"]["1061"] * 50
+        if restart["input_ma"] == 900 and restart["battery_limit_ma"] != 500:
+            raise ValueError("unexpected selector on direct restart")
     # Separate battery assistance on USB from the input pause on either side.
     if rows[admission - 1] is not online[-1]:
         raise ValueError("interrupted USB hold before restart")
@@ -187,7 +205,7 @@ def analyze(lines):
     second = stop_index(rows, resume + 1)
     recharge = rows[resume:second]
     check_active_steps(recharge)
-    if not qualified(recharge, settled_finish):
+    if not qualified(recharge, settled_charge if threshold_only else settled_finish):
         return result
     gain = interval(recharge)
     if gain["integrated_mAh"] <= 0:
@@ -200,6 +218,8 @@ def analyze(lines):
     tail = rows[second:]
     if any(enabled(r) or r["enable_before"] & 1 for r in tail[1:]):
         raise ValueError("unexpected restart after second stop")
+    if threshold_only and any(r["pmic"]["1061"] != 10 for r in tail):
+        raise ValueError("unexpected selector during second hold")
     # Inspect the final continuous USB hold, not an earlier good window.
     settled = list(takewhile(supplying, reversed(tail)))[::-1]
     if (settled and settled[-1]["boottime_ns"] - settled[0]["boottime_ns"] >= 5_000_000_000
@@ -209,7 +229,11 @@ def analyze(lines):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--threshold-only", action="store_true",
+                        help="evaluate the 80/75/80 cycle independently of the late finish")
+    args = parser.parse_args()
     try:
-        print(json.dumps(analyze(sys.stdin), indent=2))
+        print(json.dumps(analyze(sys.stdin, threshold_only=args.threshold_only), indent=2))
     except (KeyError, TypeError, ValueError, AttributeError) as err:
         sys.exit(f"Invalid cycle capture: {err}")
