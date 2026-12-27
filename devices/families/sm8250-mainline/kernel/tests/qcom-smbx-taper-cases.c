@@ -172,6 +172,44 @@ static void taper_latch_cases(void)
         chip.input_requested_ua == 3000000);
 }
 
+/* At the first 0x45 reading the external gauge still reported +714 mA.
+ * Replay that sample with the preceding taper status as a control.
+ * 0x44 is synthetic and isolates the effect of status bit 6. */
+static void taper_positive_current_stop_cases(void)
+{
+  static const int status[] = { 0x04, 0x44, 0x45 };
+
+  for (size_t i = 0; i < ARRAY_SIZE(status); i++) {
+    bool terminate = status[i] == 0x45;
+
+    taper_lower_running(4300000);
+    chip.charge_control_start = 0;
+    chip.charge_control_end = 100;
+    io.props[POWER_SUPPLY_PROP_CAPACITY] = 84;
+    io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4359000;
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 714000;
+    io.props[POWER_SUPPLY_PROP_TEMP] = 322;
+    skin_value = 33823;
+    io.regs[BATTERY_CHARGER_STATUS_1] = status[i];
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("only termination inhibits the active 84 percent cycle at +714 mA",
+          !smb_charge_control_apply(&chip) && !chip.safety_fault_latch &&
+          chip.taper_terminated == terminate && chip.charge_control_inhibited == terminate &&
+          (!terminate || !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT)));
+
+    /* Allow any pending rate change to settle before comparing enable. */
+    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
+    io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4242000;
+    io.props[POWER_SUPPLY_PROP_TEMP] = 321;
+    io.regs[BATTERY_CHARGER_STATUS_1] = 0x47;
+    jiffies += SMB_SAFETY_POLL_MS;
+    check("only the terminated cycle stays inhibited when current reaches zero",
+          !smb_charge_control_apply(&chip) && !uncut_rate_changes &&
+          chip.taper_terminated == terminate && chip.charge_control_inhibited == terminate &&
+          !!(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) == !terminate);
+  }
+}
+
 static void taper_maximum_charge_cases(void)
 {
   /* External gauge samples from a 0/100 session on the lower PD pair.
@@ -183,6 +221,7 @@ static void taper_maximum_charge_cases(void)
     { 80, 4301000, 991000, 290 },
     { 84, 4346000, 974000, 289 },
   };
+  taper_positive_current_stop_cases();
   taper_lower_running(running[0].voltage_uv);
   chip.charge_control_start = 0;
   chip.charge_control_end = 100;

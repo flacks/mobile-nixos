@@ -167,6 +167,15 @@ At 80% with 0x03 only the 75/80 policy should stop. A separate row uses
 the actual 73% termination sample at 4.358 V and +580 mA. Gauge updates
 can lag the hardware decision.
 
+The Maximum Charge replay holds the 84% sample at 4.359 V, +714 mA and
+32.2 °C while varying only the status byte. It compares the preceding
+taper state (0x04), a synthetic taper state with bit 6 set (0x44) and
+the observed termination (0x45). Only the last should latch a stop. At
+zero current and 4.242 V the test allows a pending rate change to settle
+before checking charge enable. This distinguishes a temporary pause in
+the optional 500 mA experiment from a hardware stop. The test supplies
+the PMIC status and cannot determine what caused it on the phone.
+
 For physical comparisons, test the 75/80 stop, hold and restart on Linux.
 Compare a stock full charge only with Linux Maximum Charge on the same
 phone and supply. Record starting voltage, load and temperature alongside
