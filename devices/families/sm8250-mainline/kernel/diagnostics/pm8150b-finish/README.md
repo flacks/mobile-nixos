@@ -279,3 +279,29 @@ below 4.340 V, a simulated cool restart at 75% reveals the difference.
 The 4.339 V case resumes at 1 A and the 4.340 V case at 500 mA. These
 are offline driver results. An idle selector alone cannot establish
 which case occurred on the phone.
+
+## Power during threshold holding
+
+For a complete 75–80% capture, select the interval of interest by sample
+number. Count the first measurement as 1 and include both endpoints.
+For example, compare three minutes of app use with a later idle minute.
+
+```sh
+python3 -IB test-hold-power.py
+python3 -IB hold-power.py 1721 2081 < wall.jsonl
+python3 -IB hold-power.py 2231 2351 < wall.jsonl
+```
+
+The selected window must show the same 5 V, 3 A PD source throughout,
+900 mA input enabled, charging off and the 500 mA battery selector.
+Supply changes, transitions, missing time and offline input invalidate
+the window. Compare the result with other windows on the same device.
+A current of at least 880 mA counts toward `near_limit_samples` to show
+how often input approached its ceiling within 20 mA.
+
+The report integrates the product of measured voltage and current at
+each input over time. Positive battery power indicates a net gain in the
+cell. Negative means the battery helped run the phone. Voltage and current
+are sampled sequentially. The estimates do not separate conversion losses from
+system use. They cannot identify which app drew power or predict how
+much a higher ceiling would save.
