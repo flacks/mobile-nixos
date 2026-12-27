@@ -1,0 +1,215 @@
+"""Find evidence for a retained 500 mA finish during one 75–80% PD cycle."""
+
+import json
+import runpy
+import sys
+from itertools import groupby, pairwise, takewhile
+from pathlib import Path
+
+endpoint = runpy.run_path(str(Path(__file__).with_name("endpoint.py")))
+voltage = endpoint["voltage"]
+review = voltage["review"]
+seconds = review["seconds"]
+
+
+def soc(row):
+    return int(row["battery"]["capacity"])
+
+
+def enabled(row):
+    return bool(row["pmic"]["1042"] & 1)
+
+
+def qualified(rows, predicate):
+    """Require five consecutive seconds, excluding transitions."""
+    for ok, group in groupby(rows, predicate):
+        if ok:
+            window = list(group)
+            if window[-1]["boottime_ns"] - window[0]["boottime_ns"] >= 5_000_000_000:
+                return window
+    return None
+
+
+def settled_finish(row):
+    return voltage["setting"](row) == 500 and 0 < int(row["battery"]["current_now"]) <= 500_000
+
+
+def supplying(row):
+    c, p, ctx = row["charger"], row["pmic"], row["input_context"]
+    return (not enabled(row) and not row["enable_before"] & 1
+            and row["status_before"] == p["1006"] and p["1006"] & 7 == 7
+            and not p["1340"] & 1 and c["online"] == "1"
+            and c["input_current_limit"] == "900000" and int(c["current_now"]) > 0
+            and ctx["detection_before"] == ctx["detection_after"]
+            and ctx["detection_before"]["limit_ua"] == 900000
+            and not ctx["detection_before"]["input_suspended"])
+
+
+def interval(rows):
+    data = review["summarize"](rows)
+    return dict(start_s=data["start_s"], end_s=data["end_s"],
+                integrated_mAh=data["integrated_mAh"], gauge=data.get("gauge_interval"))
+
+
+def check_capture(rows):
+    if review["attachment"](rows) != "continuous":
+        raise ValueError("wall supply changed or unverified")
+    for row in rows:
+        p = row["pmic"]
+        if endpoint["terminated"](row):
+            raise ValueError("enabled hardware termination")
+        if p["1007"] & 2 or row["charger"]["health"] != "Good":
+            raise ValueError("charger fault")
+        if p["1070"] != 80 or p["1061"] not in (10, 20) or not 0 <= soc(row) <= 80:
+            raise ValueError("unexpected limits or capacity")
+
+
+def crossing(rows):
+    # Require a loaded reading, not a selector left programmed while off.
+    return next((i for i, r in enumerate(rows) if voltage["setting"](r) == 1000
+                 and int(r["battery"]["current_now"]) > 0
+                 and voltage["external_voltage"](r) >= 4_340_000), None)
+
+
+def stop_index(rows, start):
+    for i in range(start, len(rows)):
+        # The charge command and cached capacity may change in adjacent rows.
+        if (not enabled(rows[i]) and enabled(rows[i - 1])
+                and any(soc(r) == 80 for r in rows[i - 1:i + 2])):
+            return i
+    return None
+
+
+def setting_pair(row):
+    return row["pmic"]["1061"], int(row["charger"]["input_current_limit"])
+
+
+def guarded_start(rows, index):
+    """Find the suspended window in which the *new* selectors were observed."""
+    start = index
+    while start:
+        prior = rows[start - 1]
+        if (enabled(prior) or not prior["pmic"]["1340"] & 1
+                or setting_pair(prior) != setting_pair(rows[index])):
+            break
+        start -= 1
+    # Require a five-second pause, allowing one sample at the leading edge.
+    if rows[index]["boottime_ns"] - rows[start]["boottime_ns"] < 4_450_000_000:
+        raise ValueError("missing guarded selector change")
+    return start
+
+
+def check_active_steps(rows):
+    """Reject unguarded changes and unexplained restarts within a rise."""
+    last = 0
+    for i, row in enumerate(rows[1:], 1):
+        if not enabled(row):
+            continue
+        if setting_pair(row) != setting_pair(rows[last]):
+            guarded_start(rows, i)
+        elif i != last + 1:
+            raise ValueError("unexpected pause within a charge interval")
+        last = i
+
+
+def inspect_restart(rows, start, end):
+    row = rows[end]
+    limit = int(row["charger"]["input_current_limit"])
+    if limit == 1500000:
+        admission = guarded_start(rows, end)
+    elif limit == 900000:
+        admission = end
+    else:
+        raise ValueError("unexpected restart input setting")
+    # Capacity may rebound during the guarded pause. Check the decision edge.
+    nearby = rows[max(start, admission - 1):admission + 2]
+    if min(map(soc, nearby)) > 75:
+        raise ValueError("charging resumed above the lower threshold")
+    return admission, dict(
+        time_s=seconds(row["boottime_ns"]), percent=soc(row),
+        admission_s=seconds(rows[admission]["boottime_ns"]),
+        min_percent_near_admission=min(map(soc, nearby)), input_ma=limit // 1000,
+    )
+
+
+def analyze(lines):
+    parts = review["segments"](lines)
+    if len(parts) != 1 or review["policy"](parts[0][0]) != (75, 80):
+        raise ValueError("expected one 75–80% interval")
+    rows = parts[0]
+    if any(b["boottime_ns"] - a["boottime_ns"] > 550_000_000 for a, b in pairwise(rows)):
+        raise ValueError("unexpected gap in 2 Hz capture")
+    first = next((i for i, r in enumerate(rows) if voltage["setting"](r) == 1000), None)
+    if first is None:
+        return None
+    rows = rows[first:]
+    check_capture(rows)
+
+    result = dict(stage="initial charge")
+    # Do not skip a first stop without a finish step and promote a later cycle.
+    stop = stop_index(rows, 1)
+    at = crossing(rows[:stop])
+    if at is None:
+        return result
+    result["crossing_s"] = seconds(rows[at]["boottime_ns"])
+    finish = qualified(rows[at:stop], settled_finish)
+    if not finish:
+        return result
+    check_active_steps(rows[:stop])
+    result.update(stage="lower step", finish=interval(finish))
+    if any(r["pmic"]["1061"] != 10 for r in rows if r["boottime_ns"] >= finish[0]["boottime_ns"]):
+        raise ValueError("lower setting lost")
+    if stop is None:
+        return result
+
+    result.update(stage="first stop", first_stop_s=seconds(rows[stop]["boottime_ns"]))
+    resume = next((i for i in range(stop, len(rows)) if enabled(rows[i])), None)
+    hold = rows[stop:resume]
+    if any(r["enable_before"] & 1 for r in hold[1:]):
+        raise ValueError("unexpected charging pulse during hold")
+    online = qualified(hold, supplying)
+    if not online:
+        if resume is not None:
+            raise ValueError("no settled first USB hold before restart")
+        return result
+    result.update(stage="first hold", first_hold=interval(online))
+    if resume is None:
+        return result
+    admission, restart = inspect_restart(rows, stop, resume)
+    # Separate battery assistance on USB from the input pause on either side.
+    if rows[admission - 1] is not online[-1]:
+        raise ValueError("interrupted USB hold before restart")
+    if (result["first_hold"]["integrated_mAh"] or 0) >= 0:
+        raise ValueError("no measured discharge before restart")
+    result.update(stage="restart", restart=restart)
+    if admission < resume:
+        result["admission_pause"] = interval(rows[admission:resume + 1])
+    second = stop_index(rows, resume + 1)
+    recharge = rows[resume:second]
+    check_active_steps(recharge)
+    if not qualified(recharge, settled_finish):
+        return result
+    gain = interval(recharge)
+    if gain["integrated_mAh"] <= 0:
+        return result
+    result.update(stage="recharge", recharge=gain)
+    if second is None:
+        return result
+
+    result.update(stage="second stop", second_stop_s=seconds(rows[second]["boottime_ns"]))
+    tail = rows[second:]
+    if any(enabled(r) or r["enable_before"] & 1 for r in tail[1:]):
+        raise ValueError("unexpected restart after second stop")
+    # Inspect the final continuous USB hold, not an earlier good window.
+    settled = list(takewhile(supplying, reversed(tail)))[::-1]
+    if (settled and settled[-1]["boottime_ns"] - settled[0]["boottime_ns"] >= 5_000_000_000
+            and interval(settled)["integrated_mAh"] <= 0):
+        result.update(stage="second hold", second_hold=interval(settled))
+    return result
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(analyze(sys.stdin), indent=2))
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        sys.exit(f"Invalid cycle capture: {err}")

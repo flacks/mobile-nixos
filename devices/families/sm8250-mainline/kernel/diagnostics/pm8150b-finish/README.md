@@ -223,3 +223,42 @@ checks that the termination holds as the battery voltage relaxes.
 Both runs stopped below the requested 100%. Neither the measured voltage
 gap nor the added charge establishes the internal cause of termination.
 Keep all cutoffs in place.
+
+## One attachment through two threshold stops
+
+Use the same ordinary PD adapter throughout a 75–80% recording. Keep
+the cable connected after the first stop. A locked phone may draw almost
+all its power from USB during hold. If ordinary use draws enough to reach
+75%, let the phone idle again while it charges. Otherwise record the
+partial result and leave the limits in place.
+
+```sh
+python3 -IB test-cycle.py
+python3 -IB cycle.py < wall.jsonl
+```
+
+The report gives the last observed stage. It requires a complete capture
+with input context at 2 Hz. It ignores host-port startup before the first
+steady 1 A PD setting. From there it rejects supply changes, enabled
+termination on either status read, a charger fault or a changed float
+setting. A gap over 550 ms invalidates the capture.
+
+A 500 mA selector during hold is also normal on the installed driver.
+Look for the loaded 4.340 V crossing followed by at least five seconds
+of positive current with 500 mA selected and a 1.5 A input budget before
+the first stop. The gauge can reach 80% one sample either side of the
+enable change. Both stops require evidence for that edge. During hold
+look for USB supplying the phone with the main charging command off.
+Check signed net charge separately from any changes to the gauge model.
+
+The warm restart may keep the existing 900 mA input limit. A cool
+restart to 1.5 A should show input suspended for a five-second transition,
+allowing a sample of uncertainty. The simulated driver cases cover both
+paths including the later increase in input allowance as the phone cools.
+The report requires positive net charge after restart and another settled
+500 mA interval with the higher input allowance. The final stage,
+`second hold`, also requires five seconds of continuous USB supply
+with no net cell gain at the end. Review the reported times, current
+integrals, fresh gauge counters where available and device logs before
+drawing a conclusion. Sampling cannot prove the state of an internal
+driver flag or exclude changes between readings.

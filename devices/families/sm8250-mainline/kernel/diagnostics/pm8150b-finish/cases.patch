@@ -36,7 +36,7 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
            !smb_charge_control_apply(&chip) && !stopped() && chip.taper_latched &&
            !chip.taper_terminated && chip.safety_fcc_sel == 20 &&
            chip.input_programmed_ua == 1500000);
-@@ -211,10 +223,185 @@
+@@ -211,10 +223,283 @@
          (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
          chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
  }
@@ -98,6 +98,102 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
 +        !smb_charge_control_apply(&chip) && chip.taper_terminated &&
 +        chip.charge_control_inhibited && !uncut_rate_changes &&
 +        !(io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT));
++}
++
++/* Simulated capacity changes exercise the policy, not real discharge timing.
++ * Keep one PD supply throughout, including a fully monitored USB hold. */
++static void finish_cycle(bool warm)
++{
++  taper_lower_running(4339000);
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4340000;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("the cycle enters the 500 mA step before either threshold stop",
++        !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition &&
++        chip.taper_finish_latched && chip.safety_fcc_sel == 10);
++
++  /* Keep voltage below the finish boundary for the rest of both cycles. */
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4150000;
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("the first active cycle resumes with the finish limit",
++        !smb_charge_control_apply(&chip) && !chip.safety_input_held &&
++        (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
++        chip.safety_fcc_sel == 10 && chip.input_programmed_ua == 1500000);
++
++  for (int cycle = 0; cycle < 2; cycle++) {
++    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 473000;
++    io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4318000;
++    io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
++    io.regs[BATTERY_CHARGER_STATUS_1] = 3;
++    jiffies += SMB_SAFETY_POLL_MS;
++    check("both rises through 79 use the retained finish limit",
++          !smb_charge_control_apply(&chip) && !chip.safety_input_held &&
++          (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
++          io.regs[FAST_CHARGE_CURRENT_CFG] == 10 && chip.fcc_audit_limit_ua == 500000 &&
++          chip.input_programmed_ua == 1500000 && !chip.hold_balance.initialized);
++    io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
++    jiffies += SMB_SAFETY_POLL_MS;
++    check("each 80 percent stop cuts charging without hardware termination",
++          !smb_charge_control_apply(&chip) && stopped() && chip.charge_control_inhibited &&
++          !chip.taper_terminated && chip.fcc_transition && chip.input_programmed_ua == 900000);
++    io.regs[BATTERY_CHARGER_STATUS_1] = 0x47;
++    io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4200000;
++    io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = -300000;
++    jiffies += SMB_SAFETY_POLL_MS;
++    check("USB hold waits for the old current average to drain",
++          !smb_charge_control_apply(&chip) && stopped() && chip.usb_hold_armed);
++    jiffies += SMB_SAFETY_POLL_MS;
++    check("each hold starts a new account with main charging off",
++          !smb_charge_control_apply(&chip) && usb_held() && chip.hold_balance_monitoring &&
++          chip.hold_balance.initialized && !chip.hold_balance.charge_uams &&
++          !chip.hold_balance.fault && !uncut_rate_changes);
++    if (cycle)
++      break;
++
++    for (int soc = 79; soc >= 76; soc--) {
++      io.props[POWER_SUPPLY_PROP_CAPACITY] = soc;
++      jiffies += SMB_HOLD_SAMPLE_MS;
++      check("discharge through the band keeps only USB power on",
++            !smb_charge_control_apply(&chip) && usb_held() && chip.hold_balance_monitoring &&
++            chip.hold_balance.charge_uams < 0 && chip.taper_finish_latched);
++    }
++
++    skin_value = warm ? 36041 : 32000;
++    io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
++    jiffies += SMB_HOLD_SAMPLE_MS;
++    if (!warm) {
++      check("a cool restart raises input behind cutoffs and pauses accounting",
++            !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition &&
++            chip.hold_balance.paused && !chip.hold_balance.fault &&
++            chip.safety_fcc_sel == 10 && chip.input_programmed_ua == 1500000);
++      jiffies += SMB_SAFETY_POLL_MS;
++    }
++    check(warm ? "warm 75 resumes directly at the existing 900 mA input" :
++                 "cool 75 resumes at 1.5 A input after the transition",
++          !smb_charge_control_apply(&chip) && !chip.charge_control_inhibited &&
++          (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
++          !chip.safety_input_held && !chip.fcc_transition && chip.safety_fcc_sel == 10 &&
++          chip.input_programmed_ua == (warm ? 900000 : 1500000) &&
++          !chip.hold_balance_monitoring && !chip.hold_balance.initialized &&
++          !chip.hold_balance.charge_uams && !chip.hold_balance.fault);
++    if (warm) {
++      skin_value = 32000;
++      io.regs[BATTERY_CHARGER_STATUS_1] = 3;
++      io.props[POWER_SUPPLY_PROP_CAPACITY] = 76;
++      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 150000;
++      jiffies += SMB_SAFETY_POLL_MS;
++      check("cooling within the band changes only input behind cutoffs",
++            !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition &&
++            chip.fcc_resume_active && chip.safety_fcc_sel == 10 &&
++            chip.input_programmed_ua == 1500000);
++      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 0;
++      jiffies += SMB_SAFETY_POLL_MS;
++      check("the same logical cycle resumes after cooling above 75",
++            !smb_charge_control_apply(&chip) && !chip.safety_input_held &&
++            (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
++            chip.safety_fcc_sel == 10 && !uncut_rate_changes);
++    }
++  }
 +}
 +
 +static void finish_cases(void)
@@ -218,6 +314,8 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
  {
 +  finish_cases();
 +  finish_maximum_stop();
++  finish_cycle(false);
++  finish_cycle(true);
    taper_gauge_jump_cases();
    taper_maximum_charge_cases();
  
