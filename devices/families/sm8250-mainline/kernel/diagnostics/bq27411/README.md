@@ -15,10 +15,19 @@ python3 -IB test-read-error.py "$src"
 python3 -IB ../../tests/bq27411-status.py "$src/drivers/power/supply/bq27xxx_battery.c"
 ```
 
-The host test compiles the actual read and checksum functions with
-simulated transfers. It checks the sequence, error codes, buffer validity
-and log output when each step fails and on a successful read. No driver
-or handset is required.
+The host test compiles the kernel's read, checksum, update and write
+functions with simulated transfers. It checks the sequence, error codes,
+buffer validity and log output for each failure and a successful read.
+It exercises design capacity, design energy and termination voltage
+independently using the BQ27411 register table. Each field must accept
+a change in a valid test buffer. For a failed read the same change must
+leave the bytes intact, the buffer clean and the write path idle.
+All checks run offline. The test never commits a changed buffer.
+
+The BQ27411 driver uses RAM settings. A successful read can allow
+configuration changes even with `CONFIG_BATTERY_BQ27XXX_DT_UPDATES_NVM`
+disabled. Retrying the initialization is therefore a different experiment
+from observing its result.
 
 Only the existing failure message changes. The optional build identifies
 the failed step without logging block contents. A data read failure can
