@@ -2,6 +2,7 @@
 result
 result-*
 *.img
+owner-firmware/
 
 # Local overrides
 local.nix

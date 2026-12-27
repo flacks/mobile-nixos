@@ -27,6 +27,10 @@ firmware and early boot configuration. The
 link:https://git.4ray.co/jean/nixos-instantnoodle[nixos-instantnoodle companion project]
 uses those pieces to build a configurable phone system.
 
+Report issues specific to this port in the
+link:https://git.4ray.co/jean/mobile-nixos/issues[OnePlus 8 fork's issue tracker].
+Keep stock images, extracted firmware and handset calibration outside your checkout.
+
 From the repository root, print the device hostname using the pinned Nixpkgs.
 
 [source,sh]
