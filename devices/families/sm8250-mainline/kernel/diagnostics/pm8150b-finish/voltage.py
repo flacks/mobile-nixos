@@ -97,6 +97,7 @@ def compare(lines, width_ma=30):
     (rows,) = segments
     since = rows[0]["boottime_ns"]
     groups = defaultdict(list)
+    unavailable = defaultdict(int)
     first = previous = None
     for index, row in enumerate(rows):
         rate = setting(row)
@@ -112,9 +113,14 @@ def compare(lines, width_ma=30):
         if abs(net - (rate - 30) * 1000) > width_ma * 1000:
             continue
         raw, shadow = bytes.fromhex(row["fg_raw"]), bytes.fromhex(row["fg_shadow"])
-        if len(raw) != 4 or raw != shadow or decode(raw, shadow) != row["fg"]:
+        if len(raw) != 4 or len(shadow) != 4 or decode(raw, shadow) != row["fg"]:
             raise ValueError("inconsistent PMIC gauge reading")
         external = external_voltage(row)
+        # The observer records a null result when the hardware copies differ.
+        # Omit only the pair. Keep this row in the timing and supply checks.
+        if raw != shadow:
+            unavailable[rate] += 1
+            continue
         if first is None:
             first = index
         last = index
@@ -141,6 +147,7 @@ def compare(lines, width_ma=30):
         "limits": review["policy"](rows[0]),
         "attachment": attachment,
         "half_width_ma": width_ma,
+        **({"unavailable_in_band": dict(unavailable)} if unavailable else {}),
         "battery_limit_ma": {rate: summarize(points) for rate, points in groups.items()},
         "matched": matched(groups),
     }

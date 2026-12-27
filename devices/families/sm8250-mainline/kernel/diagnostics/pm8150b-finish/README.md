@@ -114,9 +114,9 @@ percentage stayed at 80% across that interval.
 Both trials demonstrate a working lower step and threshold stop. The
 installed driver has also completed a cycle to 80%. A matching initial
 percentage alone does not reproduce the earlier voltage trajectory.
-Neither trial exercised Maximum Charge or a natural restart at 75% after
+The two threshold runs did not exercise a natural restart at 75% after
 an 80% hold on the same connection. Keep the diagnostic separate pending
-those checks.
+that check. The later Maximum Charge comparison is below.
 
 ## Comparing voltages at the two battery settings
 
@@ -136,6 +136,10 @@ taper rows after five seconds at the same setting. It excludes reads
 over 250 ms, status or enable changes and inconsistent input detection.
 A gap over 550 ms or a policy change invalidates the comparison. Each
 accepted PMIC reading must agree with its shadow and stored decoding.
+When two complete hardware reads differ and the observer reports a null
+value, the pair is omitted from voltage statistics and counted by rate
+in `unavailable_in_band`. The row remains in timing and supply checks.
+Invalid lengths and disagreement with the recorded decoding still fail.
 
 At the 1000 and 500 mA settings, take net battery current within 30 mA of
 970 and 470 mA respectively. Compute PMIC voltage minus BQ27411 voltage
@@ -183,3 +187,39 @@ runs from the first consecutive enabled pair in state 4 through the time
 of the stop. A transition row breaks that sequence. All event times
 reflect sampling precision. Neither status pairs nor fuel gauge current
 reveal the charger's internal termination measurement.
+
+## Maximum Charge comparison on December 27
+
+The same phone and regular wall supply ran the 0/100 policy twice.
+The first run used the usual 1000 mA limit in taper. The second changed
+only the late battery current limit in the charging logic. Both had
+read-only BQ27411 diagnostics, fixed 4.400 V float and 1.5 A USB input
+limit during the active steps. The initial charge, temperature and load
+varied. These are two observations on an aging battery.
+
+| Measurement | 1000 mA | 500 mA finish |
+| --- | ---: | ---: |
+| First enabled BQ reading at 4.340 V | 83%, 2468 mAh | 81%, 2421 mAh |
+| Battery temperature then | 32.3 °C | 31.0 °C |
+| Net charge from that reading to first enabled termination | 49.60 mAh | 299.00 mAh |
+| Time over that same interval | 3 min 08 s | 38 min 08 s |
+| First enabled 0x45 | 84%, 2518 mAh | 92%, 2720 mAh |
+| PMIC / BQ voltage then | 4404.3 / 4359 mV | 4403.8 / 4380 mV |
+| Final uninterrupted taper status | 4.01 s | 5.50 s |
+| First observed clear enable bit after termination | 1.50 s | 1.50 s |
+
+After the 4.340 V observation it took two seconds to see the new
+selector. Charging resumed ten seconds later. The median PMIC minus BQ
+gap was 45.07 mV at the higher setting and 23.62 mV at the lower setting
+over 1,343 and 4,496 pairs. One PMIC shadow mismatch was excluded before
+the step. The median reduction at 73 shared BQ levels was 21.73 mV.
+After the first settled crossing of 4.359 V the battery gained another
+60.64 mAh by integration and 61 mAh by remaining capacity over 461 s.
+The external readings dipped below that voltage again during the interval.
+
+The last taper and first termination samples both read +474 mA at 4.380 V.
+The fixture now replays those observations on the lower setting and
+checks that the termination holds as the battery voltage relaxes.
+Both runs stopped below the requested 100%. Neither the measured voltage
+gap nor the added charge establishes the internal cause of termination.
+Keep all cutoffs in place.

@@ -121,6 +121,27 @@ class VoltageComparison(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "downward"):
             compare(trace(*phase(0, 500), *phase(11)))
 
+    def test_skip_reported_shadow_miss_without_removing_sample(self):
+        rows = [*phase(size=13), *phase(13, 500)]
+        rows[11].update(fg_shadow="008b0000", fg=None)
+        result = compare(trace(*rows))
+        self.assertEqual(result["samples"], 24)
+        self.assertEqual(result["unavailable_in_band"], {1000: 1})
+        self.assertEqual(result["battery_limit_ma"][1000]["samples"], 2)
+        self.assertEqual(result["matched"]["levels"], 1)
+        rows[11]["input_context"]["detection_after"]["plugged"] = False
+        with self.assertRaisesRegex(ValueError, "supply change"):
+            compare(trace(*rows))
+
+    def test_missing_shadow_is_not_a_valid_pair(self):
+        rows = list(phase())
+        rows[-1].update(fg_shadow="008b0000", fg=None)
+        with self.assertRaisesRegex(ValueError, "no settled"):
+            compare(trace(*rows))
+        rows[-1]["fg_shadow"] = "00"
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            compare(trace(*rows))
+
     def test_reject_corrupt_gauge(self):
         for key, val in [("fg_raw", "00"), ("fg_shadow", "00000000"), ("fg", None)]:
             with self.subTest(key=key):
