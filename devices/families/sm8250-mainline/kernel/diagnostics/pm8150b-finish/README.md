@@ -249,6 +249,13 @@ all its power from USB during hold. If ordinary use draws enough to reach
 75%, let the phone idle again while it charges. Otherwise record the
 partial result and leave the limits in place.
 
+Run the observer locally on the phone so a lost SSH connection cannot
+truncate the recording. Use a fresh private file, a fixed sample count
+and time and size limits. For example, 12,000 samples take about 100
+minutes at 2 Hz. Allow time for startup and check free space before
+recording. Verify the completion record and sample count after transfer.
+A partial file is useful for diagnosis only.
+
 ```sh
 python3 -IB test-cycle.py
 python3 -IB cycle.py < wall.jsonl
@@ -268,10 +275,13 @@ enable change. Both stops require evidence for that edge. During hold
 look for USB supplying the phone with the main charging command off.
 Check signed net charge separately from any changes to the gauge model.
 
-A warm restart can keep the existing 900 mA input online. A cool
-restart raises that limit to 1.5 A. Each change to the battery or input
-limit requires a five-second pause with charging disabled and USB input
-suspended. At each stop the driver also waits five seconds to discard
+A warm restart keeps the USB limit at 900 mA. Charging can resume
+immediately if the battery limit stays at 500 mA. A change to 1 A
+requires a five-second pause with charging disabled and USB input
+suspended, even though the USB limit stays the same. A cool restart
+raises the USB limit to 1.5 A and requires the same pause.
+
+At each stop the driver also waits five seconds to discard
 the old current average before USB powers the phone again. That makes
 ten seconds when the limits change and five if already at 500/900 mA.
 
@@ -323,10 +333,12 @@ are independent of the driver's, so a crossing between samples is possible.
 The paired cases in `finish_at_cutoff` vary the voltage at the 80% audit
 by one millivolt. Both start at 4.339 V and both inhibit charging with
 the same selectors. On the same attachment, with all subsequent reads
-below 4.340 V, a simulated cool restart at 75% reveals the difference.
-The 4.339 V case resumes at 1 A and the 4.340 V case at 500 mA. These
-are offline driver results. An idle selector alone cannot establish
-which case occurred on the phone.
+below 4.340 V, simulated warm and cool restarts at 75% reveal the
+difference. The 4.339 V case resumes at 1 A and the 4.340 V case at
+500 mA. Whenever either limit changes, the fixture checks that both
+paths are still off at 4,999 ms and enabled at 5,000 ms. These are
+offline driver results. An idle selector alone cannot establish which
+case occurred on the phone.
 
 ## Power during threshold holding
 

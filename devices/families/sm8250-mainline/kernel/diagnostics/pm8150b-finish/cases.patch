@@ -15,7 +15,7 @@ diff --git a/qcom-smbx-charge-control-mocks.h b/qcom-smbx-charge-control-mocks.h
 diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
 --- a/qcom-smbx-taper-cases.c
 +++ b/qcom-smbx-taper-cases.c
-@@ -149,8 +149,20 @@
+@@ -231,8 +231,20 @@
      io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = running[n].current_ua;
      io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = running[n].voltage_uv;
      io.props[POWER_SUPPLY_PROP_TEMP] = running[n].temp_dc;
@@ -36,7 +36,7 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
            !smb_charge_control_apply(&chip) && !stopped() && chip.taper_latched &&
            !chip.taper_terminated && chip.safety_fcc_sel == 20 &&
            chip.input_programmed_ua == 1500000);
-@@ -211,10 +223,390 @@
+@@ -293,10 +305,402 @@
          (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
          chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
  }
@@ -245,9 +245,10 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
 +
 +/* A 500 mA selector with charging off does not tell us whether the
 + * driver's own gauge read crossed the boundary during the 80% audit.
-+ * Change just that read and follow each path through a cool restart. */
-+static void finish_at_cutoff(bool crossing)
++ * Repeat each cutoff with cool and warm input budgets at restart. */
++static void finish_at_cutoff(bool crossing, bool warm)
 +{
++  unsigned int input = warm ? 900000 : 1500000;
 +  unsigned int expected = crossing ? 10 : 20;
 +
 +  taper_lower_running(4339000);
@@ -286,18 +287,27 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
 +  /* Simulated discharge. Keep every subsequent read below 4340 mV. */
 +  io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
 +  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4090000;
-+  skin_value = 32000;
++  skin_value = warm ? 36041 : 32000;
 +  jiffies += SMB_HOLD_SAMPLE_MS;
-+  check("cool restart selects the retained rate behind cutoffs",
-+        !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition &&
-+        chip.safety_fcc_sel == expected && chip.input_programmed_ua == 1500000);
-+  jiffies += SMB_SAFETY_POLL_MS;
++  if (!warm || !crossing) {
++    check(warm ? "raising just FCC at 900 mA input requires both cutoffs" :
++                 "cool restart selects the retained rate behind cutoffs",
++          !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition &&
++          chip.safety_fcc_sel == expected && chip.input_programmed_ua == input);
++    jiffies += SMB_SAFETY_POLL_MS - 1;
++    check("one millisecond before release both paths remain off",
++          !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition &&
++          chip.safety_fcc_sel == expected && chip.input_programmed_ua == input);
++    jiffies++;
++  }
 +  check(crossing ? "4340 mV at cutoff retains 500 mA at 75 percent" :
 +                   "4339 mV at cutoff allows 1 A at 75 percent",
 +        !smb_charge_control_apply(&chip) && !chip.charge_control_inhibited &&
 +        (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
-+        !chip.fcc_transition && io.regs[FAST_CHARGE_CURRENT_CFG] == expected &&
-+        chip.input_programmed_ua == 1500000 && !uncut_rate_changes);
++        !(io.regs[USBIN_CMD_IL] & USBIN_SUSPEND_BIT) &&
++        !chip.safety_input_held && !chip.fcc_transition &&
++        io.regs[FAST_CHARGE_CURRENT_CFG] == expected &&
++        chip.input_programmed_ua == input && !uncut_rate_changes);
 +}
 +
 +static void finish_cases(void)
@@ -419,8 +429,10 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
 +  finish_cases();
 +  finish_maximum_stop();
 +  finish_at_full();
-+  finish_at_cutoff(false);
-+  finish_at_cutoff(true);
++  finish_at_cutoff(false, false);
++  finish_at_cutoff(true, false);
++  finish_at_cutoff(false, true);
++  finish_at_cutoff(true, true);
 +  finish_cycle(false);
 +  finish_cycle(true);
    taper_gauge_jump_cases();

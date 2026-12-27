@@ -236,6 +236,40 @@ class CycleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "direct restart"):
             analyze(trace(*rows), threshold_only=True)
 
+    def test_warm_restart_changes_only_battery_limit(self):
+        rows = cycle(warm=True)
+        rows[:49] = interval(0, 49, 79, rate=1000)
+        rows[48]["battery"]["voltage_now"] = "4339000"
+        rows[129:139] = interval(129, 10, 75, rate=1000, limit=900000,
+                                 charging=False, online=False)
+        rows[139:149] = interval(139, 10, 76, rate=1000, limit=900000)
+        # After cooling, the input budget increases separately.
+        rows[149:159] = interval(149, 10, 76, rate=1000, charging=False, online=False)
+        rows[159:207] = interval(159, 48, 79, rate=1000)
+        self.assertEqual(analyze(trace(*rows)), {"stage": "initial charge"})
+        result = analyze(trace(*rows), threshold_only=True)
+        self.assertEqual(result["stage"], "second hold")
+        restart = result["restart"]
+        self.assertEqual((restart["battery_limit_ma"], restart["input_ma"]), (1000, 900))
+        self.assertEqual(restart["time_s"] - restart["admission_s"], 5)
+
+        for fault in ("short", "pulse", "changed selector", "interrupted direct"):
+            invalid = rows.copy()
+            if fault == "short":
+                invalid[137:139] = interval(137, 2, 75, rate=1000, limit=900000)
+            elif fault == "pulse":
+                invalid[133:134] = interval(133, 1, 75, rate=1000, limit=900000,
+                                             charging=False)
+            elif fault == "changed selector":
+                invalid[133:134] = interval(133, 1, 75, limit=900000,
+                                             charging=False, online=False)
+            else:
+                invalid[129:139] = interval(129, 10, 75, limit=900000,
+                                             charging=False, online=False)
+                invalid[139:149] = interval(139, 10, 76, limit=900000)
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                analyze(trace(*invalid), threshold_only=True)
+
     def test_threshold_requires_charge_on_both_rises(self):
         for start, end, stage in [(0, 49, "initial charge"), (139, 187, "restart")]:
             rows = cycle()

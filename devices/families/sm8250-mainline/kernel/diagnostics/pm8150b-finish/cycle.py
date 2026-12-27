@@ -162,13 +162,15 @@ def check_active_steps(rows):
 
 def inspect_restart(rows, start, end, admission):
     row = rows[end]
-    limit = int(row["charger"]["input_current_limit"])
-    if limit == 1500000:
-        check_pause(rows, admission, end, setting_pair(row))
-    elif limit != 900000 or admission != end:
-        raise ValueError("unexpected restart input setting or interrupted hold")
-    else:
+    pair = setting_pair(row)
+    # A warm restart can change just the battery limit at 900 mA input.
+    # Only the unchanged hold settings allow an immediate restart.
+    if admission == end:
         check_release(row, (10, 900000), direct=True)
+    elif pair == (10, 900000):
+        raise ValueError("interrupted direct restart")
+    else:
+        check_pause(rows, admission, end, pair)
     # Capacity may rebound during the guarded pause. Check the decision edge.
     nearby = rows[max(start, admission - 1):admission + 2]
     if min(map(soc, nearby)) > 75:
@@ -176,7 +178,7 @@ def inspect_restart(rows, start, end, admission):
     return dict(
         time_s=seconds(row["boottime_ns"]), percent=soc(row),
         admission_s=seconds(rows[admission]["boottime_ns"]),
-        min_percent_near_admission=min(map(soc, nearby)), input_ma=limit // 1000,
+        min_percent_near_admission=min(map(soc, nearby)), input_ma=pair[1] // 1000,
     )
 
 
