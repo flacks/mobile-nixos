@@ -36,7 +36,7 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
            !smb_charge_control_apply(&chip) && !stopped() && chip.taper_latched &&
            !chip.taper_terminated && chip.safety_fcc_sel == 20 &&
            chip.input_programmed_ua == 1500000);
-@@ -211,10 +223,283 @@
+@@ -211,10 +223,342 @@
          (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
          chip.safety_fcc_sel == 20 && chip.input_programmed_ua == 1500000);
  }
@@ -196,6 +196,63 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
 +  }
 +}
 +
++/* A 500 mA selector with charging off does not tell us whether the
++ * driver's own gauge read crossed the boundary during the 80% audit.
++ * Change just that read and follow each path through a cool restart. */
++static void finish_at_cutoff(bool crossing)
++{
++  unsigned int expected = crossing ? 10 : 20;
++
++  taper_lower_running(4339000);
++  io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = 970000;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("4339 mV before cutoff still permits the 1 A step",
++        !smb_charge_control_apply(&chip) && !chip.taper_finish_latched &&
++        chip.safety_fcc_sel == 20 && !stopped());
++
++  io.props[POWER_SUPPLY_PROP_CAPACITY] = 80;
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = crossing ? 4340000 : 4339000;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("both cutoff readings disable charging with the same selectors",
++        !smb_charge_control_apply(&chip) && stopped() && chip.charge_control_inhibited &&
++        !chip.taper_terminated && chip.fcc_transition &&
++        chip.safety_fcc_sel == 10 && chip.input_programmed_ua == 900000);
++  check("only the 4340 mV cutoff audit latches the lower step",
++        chip.taper_finish_latched == crossing);
++
++  io.regs[BATTERY_CHARGER_STATUS_1] = 0x47;
++  io.props[POWER_SUPPLY_PROP_CAPACITY] = 79;
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4126000;
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = -404000;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("both cutoff paths wait for the prior current to drain",
++        !smb_charge_control_apply(&chip) && stopped() && chip.usb_hold_armed);
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4161000;
++  io.props[POWER_SUPPLY_PROP_CURRENT_NOW] = -78000;
++  jiffies += SMB_SAFETY_POLL_MS;
++  check("either latch state allows the same monitored 79 percent USB hold",
++        !smb_charge_control_apply(&chip) && usb_held() && chip.hold_balance_monitoring &&
++        chip.safety_fcc_sel == 10 && chip.input_programmed_ua == 900000 &&
++        chip.taper_finish_latched == crossing);
++
++  /* Simulated discharge. Keep every subsequent read below 4340 mV. */
++  io.props[POWER_SUPPLY_PROP_CAPACITY] = 75;
++  io.props[POWER_SUPPLY_PROP_VOLTAGE_NOW] = 4090000;
++  skin_value = 32000;
++  jiffies += SMB_HOLD_SAMPLE_MS;
++  check("cool restart selects the retained rate behind cutoffs",
++        !smb_charge_control_apply(&chip) && stopped() && chip.fcc_transition &&
++        chip.safety_fcc_sel == expected && chip.input_programmed_ua == 1500000);
++  jiffies += SMB_SAFETY_POLL_MS;
++  check(crossing ? "4340 mV at cutoff retains 500 mA at 75 percent" :
++                   "4339 mV at cutoff allows 1 A at 75 percent",
++        !smb_charge_control_apply(&chip) && !chip.charge_control_inhibited &&
++        (io.regs[CHARGING_ENABLE_CMD] & CHARGING_ENABLE_CMD_BIT) &&
++        !chip.fcc_transition && io.regs[FAST_CHARGE_CURRENT_CFG] == expected &&
++        chip.input_programmed_ua == 1500000 && !uncut_rate_changes);
++}
++
 +static void finish_cases(void)
 +{
 +  taper_lower_running(4339999);
@@ -314,6 +371,8 @@ diff --git a/qcom-smbx-taper-cases.c b/qcom-smbx-taper-cases.c
  {
 +  finish_cases();
 +  finish_maximum_stop();
++  finish_at_cutoff(false);
++  finish_at_cutoff(true);
 +  finish_cycle(false);
 +  finish_cycle(true);
    taper_gauge_jump_cases();

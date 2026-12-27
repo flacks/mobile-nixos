@@ -262,3 +262,20 @@ with no net cell gain at the end. Review the reported times, current
 integrals, fresh gauge counters where available and device logs before
 drawing a conclusion. Sampling cannot prove the state of an internal
 driver flag or exclude changes between readings.
+
+### A stop just below the test voltage
+
+On December 27 another 75–80% run reached 80% with a maximum observed
+BQ voltage of 4.339 V while enabled. The cutoff sample spanned the
+change from enabled to disabled. The driver selected 500 mA with charging
+off, then restored USB input at a 900 mA limit. The gauge settled at 79%.
+The recorder saw no active 500 mA finish on wall power. Its voltage reads
+are independent of the driver's, so a crossing between samples is possible.
+
+The paired cases in `finish_at_cutoff` vary the voltage at the 80% audit
+by one millivolt. Both start at 4.339 V and both inhibit charging with
+the same selectors. On the same attachment, with all subsequent reads
+below 4.340 V, a simulated cool restart at 75% reveals the difference.
+The 4.339 V case resumes at 1 A and the 4.340 V case at 500 mA. These
+are offline driver results. An idle selector alone cannot establish
+which case occurred on the phone.
