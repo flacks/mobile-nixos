@@ -68,6 +68,8 @@ def check_capture(rows):
             raise ValueError("charger fault")
         if p["1070"] != 80 or p["1061"] not in (10, 20) or not 0 <= soc(row) <= 80:
             raise ValueError("unexpected limits or capacity")
+        if int(row["charger"]["input_current_limit"]) not in (900000, 1500000):
+            raise ValueError("unexpected input limit")
 
 
 def crossing(rows):
@@ -90,19 +92,59 @@ def setting_pair(row):
     return row["pmic"]["1061"], int(row["charger"]["input_current_limit"])
 
 
-def guarded_start(rows, index):
-    """Find the suspended window in which the *new* selectors were observed."""
-    start = index
-    while start:
-        prior = rows[start - 1]
-        if (enabled(prior) or not prior["pmic"]["1340"] & 1
-                or setting_pair(prior) != setting_pair(rows[index])):
-            break
-        start -= 1
-    # Require a five-second pause, allowing one sample at the leading edge.
-    if rows[index]["boottime_ns"] - rows[start]["boottime_ns"] < 4_450_000_000:
+def check_release(row, pair, *, direct=False):
+    # The gates may open during the read, but both limit reads must agree.
+    ctx = row["input_context"]
+    before, after = ctx["detection_before"], ctx["detection_after"]
+    if (setting_pair(row) != pair or before["limit_ua"] != pair[1]
+            or after["limit_ua"] != pair[1] or after["input_suspended"] is not False):
+        raise ValueError("inconsistent selector or input on direct restart" if direct
+                         else "inconsistent input release")
+    if direct and (before["input_suspended"] or row["pmic"]["1340"] & 1
+                   or row["charger"]["online"] != "1"):
+        raise ValueError("input interrupted during direct restart")
+
+
+def check_pause(rows, start, end, pair, *, hold=False):
+    """Check the entire interval, including any early pulses before a clean suffix."""
+    previous = rows[start - 1]
+    old_pair = setting_pair(previous)
+    # Each selector change costs one poll. USB hold separately discards
+    # the active current average, even if the selectors are unchanged.
+    waits = int(old_pair != pair) + int(hold)
+    if rows[end]["boottime_ns"] - rows[start]["boottime_ns"] < waits * 5_000_000_000 - 550_000_000:
         raise ValueError("missing guarded selector change")
-    return start
+    check_release(rows[end], pair)
+
+    for index in range(start, end):
+        row = rows[index]
+        p, ctx, c = row["pmic"], row["input_context"], row["charger"]
+        before, after = ctx["detection_before"], ctx["detection_after"]
+        if (enabled(row) or not p["1340"] & 1 or after["input_suspended"] is not True
+                or (p["1061"], after["limit_ua"]) != pair):
+            raise ValueError("cutoff or selectors changed during guard")
+        # The leading read may straddle the cutoff and selector writes.
+        # Its final read must already show the new suspended pair.
+        if index == start and (before["input_suspended"] is False
+                               or before["limit_ua"] != pair[1] or row["enable_before"] & 1):
+            if ((row["enable_before"] & 1 and not enabled(previous))
+                    or before["limit_ua"] != old_pair[1]
+                    or int(c["input_current_limit"]) not in (old_pair[1], pair[1])):
+                raise ValueError("unexpected input setting at cutoff")
+            continue
+        if (row["enable_before"] & 1 or row["status_before"] != p["1006"]
+                or p["1006"] & 7 != 7 or before != after or ctx["detection_changed"]
+                or c["online"] != "0" or setting_pair(row) != pair):
+            raise ValueError("inconsistent suspended interval")
+
+
+def check_hold_entry(rows, stop):
+    """Check the required waits once the capture shows USB input release."""
+    for i in range(stop, len(rows)):
+        ctx = rows[i]["input_context"]
+        if not rows[i]["pmic"]["1340"] & 1 or not ctx["detection_after"]["input_suspended"]:
+            check_pause(rows, stop, i, (10, 900000), hold=True)
+            return
 
 
 def check_active_steps(rows):
@@ -112,26 +154,26 @@ def check_active_steps(rows):
         if not enabled(row):
             continue
         if setting_pair(row) != setting_pair(rows[last]):
-            guarded_start(rows, i)
-        elif i != last + 1:
+            check_pause(rows, last + 1, i, setting_pair(row))
+        elif i != last + 1 or not row["enable_before"] & 1:
             raise ValueError("unexpected pause within a charge interval")
         last = i
 
 
-def inspect_restart(rows, start, end):
+def inspect_restart(rows, start, end, admission):
     row = rows[end]
     limit = int(row["charger"]["input_current_limit"])
     if limit == 1500000:
-        admission = guarded_start(rows, end)
-    elif limit == 900000:
-        admission = end
+        check_pause(rows, admission, end, setting_pair(row))
+    elif limit != 900000 or admission != end:
+        raise ValueError("unexpected restart input setting or interrupted hold")
     else:
-        raise ValueError("unexpected restart input setting")
+        check_release(row, (10, 900000), direct=True)
     # Capacity may rebound during the guarded pause. Check the decision edge.
     nearby = rows[max(start, admission - 1):admission + 2]
     if min(map(soc, nearby)) > 75:
         raise ValueError("charging resumed above the lower threshold")
-    return admission, dict(
+    return dict(
         time_s=seconds(row["boottime_ns"]), percent=soc(row),
         admission_s=seconds(rows[admission]["boottime_ns"]),
         min_percent_near_admission=min(map(soc, nearby)), input_ma=limit // 1000,
@@ -179,6 +221,7 @@ def analyze(lines, *, threshold_only=False):
     hold = rows[stop:resume]
     if any(r["enable_before"] & 1 for r in hold[1:]):
         raise ValueError("unexpected charging pulse during hold")
+    check_hold_entry(rows, stop)
     online = qualified(hold, supplying)
     if not online:
         if resume is not None:
@@ -189,14 +232,13 @@ def analyze(lines, *, threshold_only=False):
         raise ValueError("unexpected selector during first hold")
     if resume is None:
         return result
-    admission, restart = inspect_restart(rows, stop, resume)
+    # Admission starts at the first sample after the settled hold, even
+    # if the sysfs limit in that sample still describes the preceding hold.
+    admission = stop + hold.index(online[-1]) + 1
+    restart = inspect_restart(rows, stop, resume, admission)
     if threshold_only:
         restart["battery_limit_ma"] = rows[resume]["pmic"]["1061"] * 50
-        if restart["input_ma"] == 900 and restart["battery_limit_ma"] != 500:
-            raise ValueError("unexpected selector on direct restart")
     # Separate battery assistance on USB from the input pause on either side.
-    if rows[admission - 1] is not online[-1]:
-        raise ValueError("interrupted USB hold before restart")
     if (result["first_hold"]["integrated_mAh"] or 0) >= 0:
         raise ValueError("no measured discharge before restart")
     result.update(stage="restart", restart=restart)
@@ -220,6 +262,7 @@ def analyze(lines, *, threshold_only=False):
         raise ValueError("unexpected restart after second stop")
     if threshold_only and any(r["pmic"]["1061"] != 10 for r in tail):
         raise ValueError("unexpected selector during second hold")
+    check_hold_entry(rows, second)
     # Inspect the final continuous USB hold, not an earlier good window.
     settled = list(takewhile(supplying, reversed(tail)))[::-1]
     if (settled and settled[-1]["boottime_ns"] - settled[0]["boottime_ns"] >= 5_000_000_000

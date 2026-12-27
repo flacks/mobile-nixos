@@ -57,6 +57,9 @@ class CycleTests(unittest.TestCase):
             rows = cycle(warm)
             # The shutdown can fall between the gauge and final enable reads.
             rows[49].update(enable_before=1, status_before=3, enable_changed=True, state_changed=True)
+            rows[49]["input_context"].update(
+                detection_before=rows[48]["input_context"]["detection_after"].copy(),
+                detection_changed=True)
             rows[49]["battery"]["capacity"] = "79"
             with self.subTest(warm=warm):
                 result = analyze(trace(*rows))
@@ -65,6 +68,128 @@ class CycleTests(unittest.TestCase):
                 self.assertEqual(result["restart"]["percent"], 75)
                 self.assertLess(result["first_hold"]["integrated_mAh"], 0)
                 self.assertGreater(result["recharge"]["integrated_mAh"], 0)
+
+    def test_pause_must_be_consistent_inside_each_transition(self):
+        for i in (15, 53, 132, 191):
+            for fault in ("pulse", "input", "limit", "online", "state", "suspend", "sysfs"):
+                rows = cycle()
+                row = rows[i]
+                if fault == "pulse":
+                    row.update(enable_before=1, enable_changed=True, status_before=3, state_changed=True)
+                elif fault in ("input", "limit"):
+                    for key in ("detection_before", "detection_after"):
+                        detect = row["input_context"][key]
+                        if fault == "input":
+                            detect["input_suspended"] = False
+                        else:
+                            detect["limit_ua"] = 500000
+                elif fault == "online":
+                    row["charger"]["online"] = "1"
+                elif fault == "state":
+                    row["status_before"] = row["pmic"]["1006"] = 3
+                elif fault == "suspend":
+                    row["pmic"]["1340"] = 0
+                else:
+                    row["charger"]["input_current_limit"] = "500000"
+                for mode in (False, True):
+                    with self.subTest(i=i, fault=fault, threshold=mode), self.assertRaises(ValueError):
+                        analyze(trace(*rows), threshold_only=mode)
+
+    def test_cutoff_and_release_can_land_inside_a_read(self):
+        rows = cycle()
+        # Last enabled read on the first rise, before the old online state clears.
+        rows[12].update(enable_before=1, enable_changed=True, status_before=3, state_changed=True)
+        rows[12]["charger"]["online"] = "1"
+        # The first restart read can still report the old 900 mA limit in sysfs.
+        rows[129]["charger"].update(online="1", input_current_limit="900000")
+        for i in (12, 49, 129, 187):
+            ctx = rows[i]["input_context"]
+            ctx.update(detection_before=rows[i - 1]["input_context"]["detection_after"].copy(),
+                       detection_changed=True)
+        for i in (22, 139):
+            rows[i].update(enable_before=0, enable_changed=True)
+            rows[i]["status_before"] = rows[i]["pmic"]["1006"] = 0x47
+            ctx = rows[i]["input_context"]
+            ctx.update(detection_before=rows[i - 1]["input_context"]["detection_after"].copy(),
+                       detection_changed=True)
+        for mode in (False, True):
+            result = analyze(trace(*rows), threshold_only=mode)
+            self.assertEqual(result["stage"], "second hold")
+            self.assertEqual(result["restart"]["admission_s"], 64.5)
+
+    def test_limit_write_can_follow_suspension_inside_first_read(self):
+        rows = cycle()
+        ctx = rows[129]["input_context"]
+        ctx["detection_before"]["limit_ua"] = 900000
+        ctx["detection_changed"] = True
+        for mode in (False, True):
+            self.assertEqual(analyze(trace(*rows), threshold_only=mode)["stage"], "second hold")
+
+    def test_new_limit_cannot_precede_charge_cutoff(self):
+        rows = cycle()
+        rows[49].update(enable_before=1, enable_changed=True)
+        for mode in (False, True):
+            with self.subTest(threshold=mode), self.assertRaises(ValueError):
+                analyze(trace(*rows), threshold_only=mode)
+
+    def test_release_requires_stable_limits(self):
+        for i in (22, 69, 139, 207):
+            for key in ("detection_before", "detection_after", "both"):
+                rows = cycle()
+                ctx = rows[i]["input_context"]
+                for side in ("detection_before", "detection_after"):
+                    if key in (side, "both"):
+                        ctx[side]["limit_ua"] = 900000 if i in (22, 139) else 1500000
+                ctx["detection_changed"] = key != "both"
+                for mode in (False, True):
+                    with self.subTest(i=i, key=key, threshold=mode), self.assertRaises(ValueError):
+                        analyze(trace(*rows), threshold_only=mode)
+
+    def test_guard_cannot_authorize_an_unexpected_input_limit(self):
+        rows = cycle(warm=True)
+        rows[149:159] = interval(149, 10, 76, charging=False, online=False, limit=3000000)
+        rows[159:169] = interval(159, 10, 76, limit=3000000)
+        rows[169:179] = interval(169, 10, 76, charging=False, online=False)
+        for mode in (False, True):
+            with self.subTest(threshold=mode), self.assertRaises(ValueError):
+                analyze(trace(*rows), threshold_only=mode)
+
+    def test_warm_restart_keeps_input_online(self):
+        rows = cycle(warm=True)
+        rows[129:130] = interval(129, 1, 75, limit=900000, online=False)
+        for mode in (False, True):
+            with self.subTest(threshold=mode), self.assertRaises(ValueError):
+                analyze(trace(*rows), threshold_only=mode)
+
+    def test_same_pair_at_cutoff_needs_only_the_average_wait(self):
+        rows = cycle()
+        rows[34:44] = interval(34, 10, 78, charging=False, online=False, limit=900000)
+        rows[44:49] = interval(44, 5, 79, limit=900000)
+        rows[59:69] = interval(59, 10, 80, charging=False, limit=900000)
+        for mode in (False, True):
+            self.assertEqual(analyze(trace(*rows), threshold_only=mode)["stage"], "second hold")
+        rows[57:59] = interval(57, 2, 80, charging=False, limit=900000)
+        for mode in (False, True):
+            with self.subTest(threshold=mode), self.assertRaises(ValueError):
+                analyze(trace(*rows), threshold_only=mode)
+
+    def test_two_waits_before_usb_hold_at_each_stop(self):
+        for start in (49, 187):
+            for missing in (4, 10, 20):
+                rows = cycle()
+                first = start + 20 - missing
+                rows[first:start + 20] = interval(first, missing, 80, charging=False, limit=900000)
+                for mode in (False, True):
+                    with self.subTest(start=start, missing=missing, threshold=mode), self.assertRaises(ValueError):
+                        analyze(trace(*rows), threshold_only=mode)
+
+    def test_interior_activation_must_not_be_counted_as_continuous(self):
+        for i in (40, 160):
+            rows = cycle()
+            rows[i].update(enable_before=0, enable_changed=True)
+            for mode in (False, True):
+                with self.subTest(i=i, threshold=mode), self.assertRaises(ValueError):
+                    analyze(trace(*rows), threshold_only=mode)
 
     def test_partial_traces(self):
         for count, stage in [(12, "initial charge"), (49, "lower step"),

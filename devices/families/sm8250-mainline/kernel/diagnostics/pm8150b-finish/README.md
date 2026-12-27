@@ -268,10 +268,19 @@ enable change. Both stops require evidence for that edge. During hold
 look for USB supplying the phone with the main charging command off.
 Check signed net charge separately from any changes to the gauge model.
 
-The warm restart may keep the existing 900 mA input limit. A cool
-restart to 1.5 A should show input suspended for a five-second transition,
-allowing a sample of uncertainty. The simulated driver cases cover both
-paths including the later increase in input allowance as the phone cools.
+A warm restart can keep the existing 900 mA input online. A cool
+restart raises that limit to 1.5 A. Each change to the battery or input
+limit requires a five-second pause with charging disabled and USB input
+suspended. At each stop the driver also waits five seconds to discard
+the old current average before USB powers the phone again. That makes
+ten seconds when the limits change and five if already at 500/900 mA.
+
+Both modes check the entire pause, allowing 550 ms of timing uncertainty
+at 2 Hz. A read can span cutoff or release. In between, the command,
+status, input suspension and limits must agree with the expected state
+on every reading. Both hardware input limit reads must match the new
+setting when input resumes.
+
 The report requires positive net charge after restart and another settled
 500 mA interval with the higher input allowance. The final stage,
 `second hold`, also requires five seconds of continuous USB supply
