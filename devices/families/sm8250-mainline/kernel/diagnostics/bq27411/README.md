@@ -140,3 +140,33 @@ gave +39.12 mAh. The largest change between adjacent percentages was
 one point. A check for abrupt single-sample jumps would miss this.
 The maximum discrepancy over the recording can have different endpoints
 from this window, which ends at the first fresh 100% reading.
+
+## Check for an existing OxygenOS gauge report
+
+A device tree compatible string and Linux manufacturer label describe
+the configured driver. They cannot identify the silicon. On an already
+authorized OnePlus8TMO Android 13 boot, the ordinary shell may expose
+the primary gauge label or the stock driver's startup message.
+
+Run the local tests with `python3 -IB test-stock-gauge.py`. To collect a
+report on a verified stock boot, send the contents of `stock-gauge.sh`
+to `sh -s` over the selected device's authorized shell. Pipe its output
+to `python3 -IB stock-gauge.py` on the host and check both exit statuses.
+The filter runs on the phone. It emits only recognized gauge fields
+and a completion line. The report assumes a single gauge. Avoid using
+it to attribute a probe to one of several devices.
+
+* A numeric probe records the model code and firmware reported by
+  the vendor kernel. The driver does not check both bus results here.
+  Zero replies, mixed probes and disagreements with a label are rejected.
+* A label alone supplies no firmware value. The vendor driver can
+  report `bq27541` for another device type or after a read error.
+* Missing or restricted fields leave identity unknown. On one production
+  Android 13 phone, both proc files denied access and the kernel log
+  gave no matching entry. A stock boot solely for this check is unlikely
+  to help on that build.
+
+The mappings follow `oplus_bq27541.c` and its header under
+`vendor/oplus/kernel/charger/gauge_ic` at vendor modules revision
+`01fb3921`. The boot probe and `register_gauge_devinfo` have different
+fallback behavior. Neither establishes capacity, health or calibration.
