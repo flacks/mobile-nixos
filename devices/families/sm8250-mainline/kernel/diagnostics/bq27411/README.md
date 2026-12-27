@@ -83,3 +83,17 @@ fresh SOC and capacity changes with the current integral. Samples on both
 sides must have valid snapshots. The ordinary observer also records the
 raw 0x1063 selector at start, separate from 0x1067–0x106a. The selector
 alone cannot establish the active termination path.
+
+For each continuous segment with at least two valid snapshots,
+`gauge_interval` compares changes in all three capacities with integrated
+battery current between the first and last valid snapshot. Compare the
+counters with the integral **inside** that interval. The segment integral
+can cover a longer time if either end lacks a snapshot. Current samples
+between the endpoints still contribute even when the corresponding snapshot
+is unavailable. Positive values mean net charge into the battery.
+
+Check the input windows and transition counts before attributing changes
+to one charger or state. The interval can span a cable change or cutoff.
+A policy change, a long read or a sampling gap over one second starts a
+new segment. Both the current and the capacity estimates come from the same
+gauge, with sequential reads and different update timing.

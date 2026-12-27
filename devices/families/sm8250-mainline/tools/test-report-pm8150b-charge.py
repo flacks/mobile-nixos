@@ -43,7 +43,7 @@ class ReportTests(unittest.TestCase):
     @staticmethod
     def hold_to_enable():
         rows = [port_row(i / 2, 2, 900000, 3000000, "C [PD]") for i in range(6)]
-        for row, soc in zip(rows, (80, 80, 79, 75, 75, 75)):
+        for row, soc in zip(rows, (80, 80, 79, 75, 75, 75), strict=True):
             row["battery"]["capacity"] = str(soc)
         for row in rows[1:5]:
             row["pmic"].update({"1042": 0, "1006": 0x47})
@@ -77,6 +77,56 @@ class ReportTests(unittest.TestCase):
         part, = report(trace(a, b))["segments"]
         self.assertNotIn("remaining_mAh", part["largest_disabled_charge_rise"])
         self.assertNotIn("gauge_samples", report(trace(sample(0, 52)))["segments"][0])
+
+    @staticmethod
+    def gauge_row(t, soc, current, remaining, nominal, full=3000000):
+        row = sample(t, soc, current, target=100)
+        row["gauge_snapshot"] = {"soc": soc, "nominal_uah": nominal,
+                                 "remaining_uah": remaining, "full_uah": full}
+        return row
+
+    def test_gauge_interval_uses_same_counter_and_current_endpoints(self):
+        # The first and last observations lack stable SOC. The middle one
+        # lacks a snapshot too, but still contributes to the current integral.
+        rows = [self.gauge_row(0, 76, -300000, 2279000, 2600000),
+                self.gauge_row(.4, 76, -200000, 2280000, 2601000),
+                self.gauge_row(1, 76, 1000000, 2280000, 2601000),
+                self.gauge_row(1.5, 77, 800000, 2281000, 2630000, 2999000),
+                self.gauge_row(2, 77, 700000, 2281000, 2630000)]
+        for i in (0, 2, 4):
+            rows[i]["gauge_snapshot"] = None
+        part, = report(trace(*rows))["segments"]
+        span = part["gauge_interval"]
+        self.assertEqual((span["start_s"], span["end_s"]), (.4, 1.5))
+        self.assertEqual(span["fresh_soc"], [76, 77])
+        self.assertEqual(span["fresh_nominal_mAh"], 29)
+        self.assertEqual(span["remaining_mAh"], 1)
+        self.assertEqual(span["full_mAh"], -1)
+        self.assertEqual(span["integrated_mAh"], .191667)
+        self.assertNotEqual(part["integrated_mAh"], span["integrated_mAh"])
+        self.assertEqual(part["nominal_delta_mAh"], 0)
+
+    def test_gauge_interval_includes_signed_discharge(self):
+        rows = [self.gauge_row(0, 75, -750000, 2250000, 2600000),
+                self.gauge_row(.6, 75, -450000, 2249000, 2598000)]
+        part, = report(trace(*rows))["segments"]
+        span = part["gauge_interval"]
+        self.assertEqual(span["integrated_mAh"], -.1)
+        self.assertEqual(span["integrated_mAh"], part["integrated_mAh"])
+        self.assertEqual(span["remaining_mAh"], -1)
+        self.assertEqual(span["fresh_nominal_mAh"], -2)
+
+    def test_no_gauge_interval_across_gap_or_policy_change(self):
+        a, b, c, d = [self.gauge_row(t, 75, 1000000, 2250000, 2600000)
+                      for t in (0, .5, 3, 3.5)]
+        b["gauge_snapshot"] = None
+        d["battery"].update(charge_control_start_threshold="75",
+                            charge_control_end_threshold="80")
+        parts = report(trace(a, b, c, d))["segments"]
+        self.assertEqual(len(parts), 3)
+        for part in parts:
+            self.assertNotIn("gauge_interval", part)
+        self.assertNotIn("gauge_interval", report(trace(sample(0, 74), sample(.5, 74)))["segments"][0])
 
     def test_invalid_capacity_data(self):
         a = sample(0, 52)
@@ -177,7 +227,7 @@ class ReportTests(unittest.TestCase):
 
     def test_battery_step_with_same_usb_budget(self):
         rows = [port_row(i / 2, 2, 1500000, 3000000, "C [PD]") for i in range(5)]
-        for row, fcc, net in zip(rows, (20, 20, 10, 10, 10), (970000, 950000, 460000, 480000, 0)):
+        for row, fcc, net in zip(rows, (20, 20, 10, 10, 10), (970000, 950000, 460000, 480000, 0), strict=True):
             row["pmic"].update({"1061": fcc, "1070": 80})
             row["battery"]["current_now"] = str(net)
         rows[-1]["pmic"]["1042"] = rows[-1]["enable_before"] = 0
@@ -192,7 +242,7 @@ class ReportTests(unittest.TestCase):
 
     def test_termination_and_disabled_fallback_are_distinct(self):
         rows = [port_row(i / 2, 2, 1500000, 3000000, "C [PD]") for i in range(4)]
-        for row, fcc, state in zip(rows, (20, 20, 10, 10), (4, 0x45, 0x47, 0x47)):
+        for row, fcc, state in zip(rows, (20, 20, 10, 10), (4, 0x45, 0x47, 0x47), strict=True):
             row["pmic"].update({"1061": fcc, "1006": state, "1070": 80})
             row["status_before"] = state
         rows[2]["status_before"] = 0x45

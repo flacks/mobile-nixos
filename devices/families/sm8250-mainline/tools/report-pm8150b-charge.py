@@ -174,6 +174,15 @@ def compare_capacities(result, row):
         result[field + "_matches_soc"] += int(estimate == snap["soc"])
 
 
+def gauge_deltas(a, b):
+    return {
+        "fresh_soc": [a["soc"], b["soc"]],
+        "fresh_nominal_mAh": (b["nominal_uah"] - a["nominal_uah"]) / 1000,
+        "remaining_mAh": (b["remaining_uah"] - a["remaining_uah"]) / 1000,
+        "full_mAh": (b["full_uah"] - a["full_uah"]) / 1000,
+    }
+
+
 def record_disabled_rise(result, start, end):
     """Compare adjacent disabled samples without treating charge_now as SOC."""
     b0, b1 = start["battery"], end["battery"]
@@ -190,11 +199,7 @@ def record_disabled_rise(result, start, end):
         integrated_mAh=round((t1 - t0) * current_sum / 7.2e15, 6))
     a, b = start.get("gauge_snapshot"), end.get("gauge_snapshot")
     if a is not None and b is not None:
-        result["largest_disabled_charge_rise"].update(
-            fresh_soc=[a["soc"], b["soc"]],
-            fresh_nominal_mAh=(b["nominal_uah"] - a["nominal_uah"]) / 1000,
-            remaining_mAh=(b["remaining_uah"] - a["remaining_uah"]) / 1000,
-            full_mAh=(b["full_uah"] - a["full_uah"]) / 1000)
+        result["largest_disabled_charge_rise"].update(gauge_deltas(a, b))
 
 
 def summarize(rows):
@@ -207,9 +212,10 @@ def summarize(rows):
                   max_single_step_points=0, largest_rise=None, largest_fall=None)
     previous = None
     last_enabled = None
-    disabled_since = None
+    disabled_since = minimum_disabled = None
     previous_disabled = None
     accumulated = 0
+    first_snapshot = last_snapshot = None
     extrema = {}
     previous_input = None
     for index, row in enumerate(rows):
@@ -226,6 +232,12 @@ def summarize(rows):
             step = abs(soc - int(last["capacity"]))
             result["max_single_step_points"] = max(step, result["max_single_step_points"])
         previous = row
+        if row.get("gauge_snapshot") is not None:
+            # SOC can change during a snapshot. Retain the current samples
+            # between valid endpoints and exclude any leading or trailing gap.
+            last_snapshot = (t, row["gauge_snapshot"], accumulated)
+            if first_snapshot is None:
+                first_snapshot = last_snapshot
 
         # Compare each sample with the earlier minimum and maximum. This
         # also catches rapid corrections composed entirely of one-point steps.
@@ -300,6 +312,14 @@ def summarize(rows):
     # Trapezoidal sum at the observed timestamps. charge_now is a separate
     # model output, so never treat the difference as a calibration offset.
     result["integrated_mAh"] = round(accumulated / 7.2e15, 6) if len(rows) > 1 else None
+    if result.get("gauge_samples", 0) >= 2:
+        t0, a, before = first_snapshot
+        t1, b, after = last_snapshot
+        result["gauge_interval"] = {
+            "start_s": seconds(t0), "end_s": seconds(t1),
+            "integrated_mAh": round((after - before) / 7.2e15, 6),
+            **gauge_deltas(a, b),
+        }
     result["nominal_delta_mAh"] = (int(end["battery"]["charge_now"])
                                    - int(start["battery"]["charge_now"])) / 1000
     return result
