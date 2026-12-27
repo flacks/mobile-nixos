@@ -40,6 +40,17 @@ def port_row(t, raw, limit=500000, offered=0, source="[C] PD"):
 
 
 class ReportTests(unittest.TestCase):
+    def test_reject_nonintegral_values(self):
+        for bad in (True, 1.0, 1.5):
+            r = sample(0, 1)
+            broken = trace(r)
+            broken[-1] = json.dumps(dict(event="complete", samples=bad))
+            with self.assertRaises(ValueError):
+                report(broken)
+            r["battery"]["capacity"] = bad
+            with self.assertRaises(ValueError):
+                report(trace(r))
+
     @staticmethod
     def hold_to_enable():
         rows = [port_row(i / 2, 2, 900000, 3000000, "C [PD]") for i in range(6)]

@@ -107,6 +107,40 @@ A policy change, a long read or a sampling gap over one second starts a
 new segment. Both the current and the capacity estimates come from the same
 gauge, with sequential reads and different update timing.
 
+## Test whether a fixed rounding rule fits the percentage
+
+Run this check on the host, using a complete observer recording with
+fresh gauge snapshots. It uses the same framing and segment checks as
+the charge report. It rejects a missing completion record.
+
+```sh
+python3 -IBS test-ratio.py
+python3 -IBS ratio.py < wall.jsonl
+```
+
+For each segment, compare the fresh gauge percentage with
+`min(100, floor(100 × remaining / full + offset))`. The offset is
+constant within a segment, from zero inclusive to one exclusive.
+Each reading constrains that range. The result gives the intersection
+as exact fractions and the boot times of the tightest constraints.
+Matching bounds already contradict one another because the upper bound
+is exclusive. A successful fit can have many explanations.
+
+The mismatch counts separately test floor, nearest with halves rounded
+up, and ceiling. The exact checks use the reported integers. The 1 mAh
+checks allow each counter to vary independently by up to 1 mAh in either
+direction on every read. This tests sensitivity to small errors. It
+does not bound gauge accuracy.
+
+The report counts absent or null snapshots as unavailable. All valid
+snapshots enter the full comparison, including fresh percentages that
+disagree with the Linux cache. A second comparison uses only the middle
+sample of each run of five identical snapshots with matching cached
+percentages. Overlapping windows count separately. The five reads must
+not overlap and must start 400–600 ms apart. A null result means no
+eligible sample. The observer reads the fields in sequence, so even
+these checks cannot establish a simultaneous hardware snapshot.
+
 ## Changes that accumulate over many samples
 
 A counter can gain several hundred mAh through many small changes with

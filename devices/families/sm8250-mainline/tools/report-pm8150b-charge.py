@@ -225,6 +225,8 @@ def summarize(rows):
         compare_capacities(result, row)
         t = row["boottime_ns"]
         b, p = row["battery"], row["pmic"]
+        if type(b["capacity"]) not in (str, int):
+            raise ValueError("invalid state of charge")
         soc = int(b["capacity"])
         if not 0 <= soc <= 100:
             raise ValueError("invalid state of charge")
@@ -336,6 +338,7 @@ def segments(lines):
         if len(history) > MAX_SAMPLES + 2:  # Start and completion records
             raise ValueError("longer than one observer capture")
     if (len(history) < 3 or history[0].get("event") != "start"
+            or type(history[-1].get("samples")) is not int
             or history[-1] != {"event": "complete", "samples": len(history) - 2}):
         raise ValueError("expected one complete capture with matching count")
     groups = []
