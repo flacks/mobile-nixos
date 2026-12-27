@@ -111,10 +111,13 @@ module BootGUI
       super()
 
       balance_section_spacing()
+      show_ssh = Configuration["ssh"] && File.exist?("/run/boot/ssh-host-key")
       introduction = LVGL::LVContainer.new(@container)
       introduction.set_style(LVGL::CONT_STYLE::MAIN, LVGL::LVStyle::STYLE_TRANSP.dup.tap do |style|
         style.body_padding_top = 0
-        style.body_padding_bottom = LVGUI.row_padding
+        # The page already leaves one row before the first button. Only the
+        # last label inside the blue banner needs an extra row for its edge.
+        style.body_padding_bottom = show_ssh ? 0 : LVGUI.row_padding
         style.body_padding_left = 0
         style.body_padding_right = 0
         # Give the SSH section its own top padding in addition to the gap.
@@ -138,7 +141,7 @@ module BootGUI
         label.set_width(introduction.get_width_fit)
       end
 
-      if Configuration["ssh"] && File.exist?("/run/boot/ssh-host-key")
+      if show_ssh
         ssh = Configuration["ssh"]
         fingerprint = File.read("/run/boot/ssh-host-key").split("\n").find do |line|
           line.start_with?("Fingerprint:")
