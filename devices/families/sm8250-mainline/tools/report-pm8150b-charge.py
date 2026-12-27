@@ -305,7 +305,8 @@ def summarize(rows):
     return result
 
 
-def report(lines):
+def segments(lines):
+    """Check observer framing and separate adjacent samples by timing and policy."""
     history = []
     for line in lines:
         history.append(json.loads(line))
@@ -332,7 +333,12 @@ def report(lines):
             groups.append([])
         groups[-1].append(row)
         previous = row
-    return {"samples": len(history) - 2, "segments": [summarize(rows) for rows in groups]}
+    return groups
+
+
+def report(lines):
+    groups = segments(lines)
+    return {"samples": sum(map(len, groups)), "segments": [summarize(rows) for rows in groups]}
 
 
 if __name__ == "__main__":

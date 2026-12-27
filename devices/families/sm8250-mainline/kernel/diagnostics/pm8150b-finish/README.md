@@ -117,3 +117,43 @@ percentage alone does not reproduce the earlier voltage trajectory.
 Neither trial exercised Maximum Charge or a natural restart at 75% after
 an 80% hold on the same connection. Keep the diagnostic separate pending
 those checks.
+
+## Comparing voltages at the two battery settings
+
+Use one complete 2 Hz recording from `observe-pm8150b-charge.py --input-context`.
+The offline tool reads the saved file and uses the same framing, supply
+checks and PMIC voltage decoder as the observer and its general report.
+Run these commands in this directory.
+
+```sh
+python3 -IB test-voltage.py
+python3 -IB voltage.py < wall.jsonl
+```
+
+The comparison targets the observed 5 V PD supply advertising 3 A,
+1.5 A input limit and 4.400 V float setting. It uses enabled fast or
+taper rows after five seconds at the same setting. It excludes reads
+over 250 ms, status or enable changes and inconsistent input detection.
+A gap over 550 ms or a policy change invalidates the comparison. Each
+accepted PMIC reading must agree with its shadow and stored decoding.
+
+At the 1000 and 500 mA settings, take net battery current within 30 mA of
+970 and 470 mA respectively. Compute PMIC voltage minus BQ27411 voltage
+on each row. For each external millivolt value seen at both settings,
+subtract the median gap at 500 mA from the median gap at 1000 mA. Give
+each shared value one vote in the final median. Matching requires continuous
+supply evidence across the step. Older single-rate recordings may report
+unknown attachment. A missing match gives `null`.
+
+| Run | 1000 mA samples and median gap | 500 mA samples and median gap | Matched BQ levels | Median reduction |
+| --- | ---: | ---: | ---: | ---: |
+| Maximum Charge, termination at 81% | 243, 45.49 mV | — | — | — |
+| 75/80, termination at 73% | 191, 45.50 mV | — | — | — |
+| First trial, stop at 80% | 227, 45.39 mV | 1506, 23.18 mV | 18 in 4289–4318 mV | 22.52 mV |
+| Repeat, stop at 80% | 694, 45.16 mV | 1054, 23.08 mV | 32 in 4266–4299 mV | 22.16 mV |
+
+All four recordings came from one phone. The recorder reads both sensors
+in sequence. Equal voltages can occur at different charge levels and
+temperatures. Neither lower-current period reached the 4357–4358 mV
+external readings at the earlier terminations. Do not apply a fixed
+voltage correction to a gauge or use the observed gap to raise float.
