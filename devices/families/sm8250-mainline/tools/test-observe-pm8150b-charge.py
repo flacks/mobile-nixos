@@ -259,6 +259,32 @@ class ObserverTest(unittest.TestCase):
                 with self.assertRaises(OSError):
                     capture()
 
+    def test_one_charger_adc_timeout(self):
+        read = observe["properties"]
+        timeout = TimeoutError(errno.ETIMEDOUT, "ADC timeout")
+        for field in ("voltage_now", "current_now"):
+            with self.subTest(field=field), patch.object(
+                    Path, "read_text", side_effect=["1", timeout, "1234\n", "Good"]) as reads:
+                result = read(observe["CHARGER"], ("online", field, "health"))
+                self.assertEqual(reads.call_count, 4)
+                self.assertEqual(result, {"online": "1", field: "1234", "health": "Good",
+                                          "adc_retries": [field]})
+        with patch.object(Path, "read_text", side_effect=[timeout, timeout]) as reads:
+            with self.assertRaises(TimeoutError):
+                read(observe["CHARGER"], ("voltage_now",))
+            self.assertEqual(reads.call_count, 2)
+
+    def test_no_retry_for_other_failures(self):
+        read = observe["properties"]
+        for supply, field, code in [("GAUGE", "voltage_now", errno.ETIMEDOUT),
+                                    ("CHARGER", "health", errno.ETIMEDOUT),
+                                    ("CHARGER", "current_now", errno.EIO)]:
+            with self.subTest(supply=supply, field=field), patch.object(
+                    Path, "read_text", side_effect=OSError(code, "unavailable")) as reads:
+                with self.assertRaises(OSError):
+                    read(observe[supply], (field,))
+                reads.assert_called_once()
+
     def test_read_only(self):
         main = observe["main"]
         with tempfile.TemporaryDirectory() as name:

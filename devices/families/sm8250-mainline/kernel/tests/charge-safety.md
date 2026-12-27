@@ -192,6 +192,12 @@ The observer opens the register file read-only and leaves charging settings
 and suspend behavior alone. Check the completion count, boot clock spacing
 and time spent reading each row. Samples can span a transition or a sleep.
 
+If the charger ADC times out on USB voltage or current, the observer
+tries that field once more. A successful retry lists the property in
+`charger.adc_retries`. Its time is included in the sample duration.
+A second timeout ends the capture. A missing completion record means
+the trace is incomplete. Keep subsequent captures separate.
+
 For a slow taper, `--samples 12000 --post-termination 60` allows a single
 recording of about 100 minutes at 2 Hz. Either status read can catch
 termination. The observer then keeps up to 60 more samples (about 30 s)

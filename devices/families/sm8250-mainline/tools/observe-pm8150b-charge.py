@@ -64,7 +64,19 @@ def fuel_gauge(raw, copy):
 
 
 def properties(supply, fields):
-    return {key: (supply / key).read_text().strip() for key in fields}
+    values = {}
+    for key in fields:
+        path = supply / key
+        try:
+            values[key] = path.read_text().strip()
+        except TimeoutError:
+            # A single ADC5 conversion can miss its end-of-conversion flag.
+            # Keep both attempts inside the same timed sample and report it.
+            if supply != CHARGER or key not in ("voltage_now", "current_now"):
+                raise
+            values[key] = path.read_text().strip()
+            values.setdefault("adc_retries", []).append(key)
+    return values
 
 
 def source_contract():
