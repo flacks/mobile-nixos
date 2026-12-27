@@ -76,7 +76,7 @@ static int bq27xxx_read(struct bq27xxx_device_info *di, int reg, bool single)
     return transfer(reg == 0 ? -1 : -6);
 }
 #define BQ27XXX_MSLEEP(n) do { assert((n) == 10 && delay == 1); delay = 2; } while (0)
-#define dev_info(dev, ...) do { logs++; snprintf(result, sizeof(result), __VA_ARGS__); } while (0)
+#define dev_info(dev, ...) do { (void)(dev); logs++; snprintf(result, sizeof(result), __VA_ARGS__); } while (0)
 #define dev_warn dev_info
 """ + functions + r"""
 int main(void)
@@ -102,25 +102,33 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-x", "c", "-",
                     "-o", binary], input=program, text=True, check=True)
 
-    def check(count, result="unavailable", *, failed=12, index=-1, value=0):
+    def check(count, result, *, failed=12, index=-1, value=0):
         data = f"{failed} {index} {value} {count} gauge identity: {result}\n"
         subprocess.run([binary], input=data, text=True, check=True, timeout=3)
 
+    def reject(count, stage, reason, **kwargs):
+        check(count, f"unavailable at {stage} ({reason})", **kwargs)
+
     check(12, "type=0x0421 firmware=0x0110")
-    for i in range(12):
-        check(i + 1, failed=i)
+    stages = (
+        "initial status", "initial status", "type", "type", "initial flags",
+        "pre-firmware status", "pre-firmware status", "firmware", "firmware",
+        "final status", "final status", "final flags",
+    )
+    for i, stage in enumerate(stages):
+        reject(i + 1, stage, "I/O", failed=i)
     for model in (0x0602, 0xa5ff, 0xffa5, 0x1234):
         check(4, f"type=0x{model:04x} only", index=3, value=model)
     for i in (3, 8):
         for invalid in (0, 1, 2, 0x238e, 0xffff):
-            check(i + 1, index=i, value=invalid)
-    check(9, index=8, value=0x0421)
+            reject(i + 1, stages[i], "invalid reply", index=i, value=invalid)
+    reject(9, "firmware", "invalid reply", index=8, value=0x0421)
     for invalid in (0, 0xffff):
-        check(2, index=1, value=invalid)
+        reject(2, "initial status", "invalid reply", index=1, value=invalid)
     for i in (1, 6, 10):
         for bit in (15, 14, 13, 12, 11, 10, 7):
-            check(max(4, i + 1), index=i, value=0x238e ^ (1 << bit))
+            reject(max(4, i + 1), stages[i], "state", index=i, value=0x238e ^ (1 << bit))
     for i in (4, 11):
         for bit in (3, 4, 5):
-            check(i + 1, index=i, value=0x108 ^ (1 << bit))
+            reject(i + 1, stages[i], "state", index=i, value=0x108 ^ (1 << bit))
 print("BQ27411 identity, transfer failures, invalid states and duplicate setup passed")

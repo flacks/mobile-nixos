@@ -8,7 +8,7 @@ the preceding phone I2C patch.
 diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27xxx_battery.c
 --- a/drivers/power/supply/bq27xxx_battery.c
 +++ b/drivers/power/supply/bq27xxx_battery.c
-@@ -2233,8 +2233,84 @@
+@@ -2233,8 +2233,89 @@
  	mod_delayed_work(system_percpu_wq, &di->work, HZ / 2);
  }
  
@@ -38,6 +38,14 @@ diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27x
 +	return status >= 0 && (status & 0xfc80) == 0x2080;
 +}
 +
++static void bq27411_identity_failed(struct bq27xxx_device_info *di,
++				    const char *stage, int reply,
++				    const char *reason)
++{
++	dev_warn(di->dev, "gauge identity: unavailable at %s (%s)\n",
++		 stage, reply < 0 ? "I/O" : reason);
++}
++
 +static void bq27411_identity(struct bq27xxx_device_info *di)
 +{
 +	static atomic_t attempted = ATOMIC_INIT(0);
@@ -49,10 +57,10 @@ diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27x
 +
 +	status = bq27411_identity_word(di, 0);
 +	if (status <= 0 || status >= 0xffff)
-+		goto unavailable;
++		return bq27411_identity_failed(di, "initial status", status, "invalid reply");
 +	type = bq27411_identity_word(di, 1);
 +	if (type <= 2 || type >= 0xffff || type == status)
-+		goto unavailable;
++		return bq27411_identity_failed(di, "type", type, "invalid reply");
 +
 +	/* Status bits and flag addresses depend on the silicon. */
 +	if (type != 0x0421) {
@@ -60,29 +68,26 @@ diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27x
 +		return;
 +	}
 +	if (!bq27411_identity_ready(status))
-+		goto unavailable;
++		return bq27411_identity_failed(di, "initial status", status, "state");
 +	flags = bq27xxx_read(di, BQ27XXX_REG_FLAGS, false);
 +	if (flags < 0 || (flags & 0x38) != 0x08)
-+		goto unavailable;
++		return bq27411_identity_failed(di, "initial flags", flags, "state");
 +
 +	status = bq27411_identity_word(di, 0);
 +	if (!bq27411_identity_ready(status))
-+		goto unavailable;
++		return bq27411_identity_failed(di, "pre-firmware status", status, "state");
 +	firmware = bq27411_identity_word(di, 2);
 +	if (firmware <= 2 || firmware >= 0xffff || firmware == type ||
 +	    firmware == status)
-+		goto unavailable;
-+	if (!bq27411_identity_ready(bq27411_identity_word(di, 0)))
-+		goto unavailable;
++		return bq27411_identity_failed(di, "firmware", firmware, "invalid reply");
++	status = bq27411_identity_word(di, 0);
++	if (!bq27411_identity_ready(status))
++		return bq27411_identity_failed(di, "final status", status, "state");
 +	flags = bq27xxx_read(di, BQ27XXX_REG_FLAGS, false);
 +	if (flags < 0 || (flags & 0x38) != 0x08)
-+		goto unavailable;
++		return bq27411_identity_failed(di, "final flags", flags, "state");
 +	dev_info(di->dev, "gauge identity: type=0x%04x firmware=0x%04x\n",
 +		 type, firmware);
-+	return;
-+
-+unavailable:
-+	dev_warn(di->dev, "gauge identity: unavailable\n");
 +}
 +
  int bq27xxx_battery_setup(struct bq27xxx_device_info *di)
@@ -93,7 +98,7 @@ diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27x
  	struct power_supply_desc *psy_desc;
  	struct power_supply_config psy_cfg = {
  		.fwnode = dev_fwnode(di->dev),
-@@ -2252,6 +2328,9 @@
+@@ -2252,6 +2333,9 @@
  	di->dm_regs    = bq27xxx_chip_data[di->chip].dm_regs;
  	di->opts       = bq27xxx_chip_data[di->chip].opts;
  
@@ -103,7 +108,7 @@ diff --git a/drivers/power/supply/bq27xxx_battery.c b/drivers/power/supply/bq27x
  	psy_desc = devm_kzalloc(di->dev, sizeof(*psy_desc), GFP_KERNEL);
  	if (!psy_desc)
  		return -ENOMEM;
-@@ -2274,7 +2353,8 @@
+@@ -2274,7 +2358,8 @@
  		return dev_err_probe(di->dev, PTR_ERR(di->bat),
  				     "failed to register battery\n");
  

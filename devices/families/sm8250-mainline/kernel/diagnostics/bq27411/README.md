@@ -203,3 +203,16 @@ Check the new boot's kernel log for `gauge identity:` on the bound
 fuel gauge. Verify the running kernel and installed rollback image
 separately. This diagnostic temporarily skips the normal settings
 comparison, so do not use this boot to qualify a charging policy.
+
+An inconclusive result now names the check and reports one of three
+reasons. `I/O` means a transfer returned an error. `invalid reply`
+means a value failed the identity checks, such as a type reply that
+repeated the status word. `state` means the status or flags did not
+pass the readiness checks. Neither status words nor flags appear in
+the failure message. Stop after this result. Keep the same checks on
+subsequent tests.
+
+The earlier diagnostic in `914c7b1d` returned only `unavailable` on
+one phone. That result cannot identify a specific failure or establish
+the model or firmware. The more detailed message uses the same transfers,
+timing and acceptance rules. It has been tested with simulated failures.
