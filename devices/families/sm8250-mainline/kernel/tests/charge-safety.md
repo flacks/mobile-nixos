@@ -134,11 +134,17 @@ own physical qualification; its declaration does not establish actual draw.
 
 ## BQ27411 status and capacity level
 
-On an instrumented 5 V charge, the BQ27411 full flag appeared at 79%
-with +991 mA of battery current. The counter continued to rise beyond 80%
-with the hardware charger still active and thresholds at 0/100. Check the
-reported percentage together with the flag when displaying Full. Preserve
-signed current, the measured percentage and the low/critical indicators.
+The BQ27411 full flag can be set below 80%. On another battery with
+0/100 thresholds, the gauge reported 100% and Full at +492 mA. The PMIC
+continued charging for 1057 seconds. The reported percentage stayed at
+100% while signed battery current integrated to another +143.55 mAh.
+
+For BQ27411, positive current means Charging and negative current means
+Discharging. At zero current require both the full flag and 100% to
+report Full. Otherwise report Not charging. The capacity level still
+describes the gauge estimate. It may read Full while status reads
+Charging or Discharging. Preserve the low and critical indicators.
+The driver reads current in both the cached and direct status paths.
 
 Run `python3 tests/bq27411-status.py /path/to/patched/drivers/power/supply/bq27xxx_battery.c`
 from this kernel directory. The package also runs this test after patching.
