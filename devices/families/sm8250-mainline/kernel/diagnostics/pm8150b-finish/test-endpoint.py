@@ -38,6 +38,21 @@ class EndpointTests(unittest.TestCase):
         self.assertEqual(gain["remaining_mAh"], .6)
         self.assertAlmostEqual(gain["integrated_mAh"], 470 * 2.75 / 3600, places=6)
 
+    def test_reported_full_before_termination_with_enable_still_set(self):
+        rows = cycle()
+        for i, row in enumerate(rows):
+            row["battery"].update(status="Full", capacity="100", voltage_now="4375000",
+                                  current_now="492000" if i < 18 else "0")
+            row["gauge_snapshot"].update(soc=100)
+            if i >= 16:
+                row.update(status_before=0x45, enable_before=1)
+                row["pmic"].update({"1006": 0x45, "1042": 1})
+        self.assertIsNone(analyze(trace(*rows[:16])))
+        result = analyze(trace(*rows))
+        self.assertEqual(result["termination_s"], 8)
+        self.assertIsNone(result["disable_delay_s"])
+        self.assertEqual(result["last_taper_s"], 1)
+
     def test_threshold_stop_or_recording_end(self):
         rows = cycle()[:16]
         self.assertIsNone(analyze(trace(*rows)))

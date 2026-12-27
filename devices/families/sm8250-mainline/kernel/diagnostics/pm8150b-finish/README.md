@@ -224,6 +224,23 @@ Both runs stopped below the requested 100%. Neither the measured voltage
 gap nor the added charge establishes the internal cause of termination.
 Keep all cutoffs in place.
 
+## A second battery at 100%
+
+On another handset the reported percentage reached 100% while the
+PM8150B still reported state 3 with +492 mA at the battery. The first
+observed enabled 0x45 followed the kernel Full status by 1057 seconds.
+Measured battery current reached zero another two seconds later. The
+enable bit stayed set for the entire 30-second follow-up. Here a null
+`disable_delay_s` means no observed software disable. The hardware stop
+is visible in the status and current even with the enable bit set.
+
+The fixture replays the observed 82% transition, continued charging at
+100%, taper, termination and zero current. It checks that the lower
+battery ceiling and the 1.5 A input allowance persist. The driver only
+latches early termination when the gauge is below the target. The 92%
+example above covers that case. The replay injects the hardware status
+separately and cannot predict when it will change.
+
 ## One attachment through two threshold stops
 
 Use the same ordinary PD adapter throughout a 75–80% recording. Keep
