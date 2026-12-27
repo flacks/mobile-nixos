@@ -55,6 +55,13 @@ def setting(row):
     return p["1061"] * 50
 
 
+def external_voltage(row):
+    value = int(row["battery"]["voltage_now"])
+    if not 0 < value <= 5_000_000 or value % 1000:
+        raise ValueError("invalid BQ27411 voltage")
+    return value
+
+
 def summarize(points):
     return {
         "samples": len(points),
@@ -107,9 +114,7 @@ def compare(lines, width_ma=30):
         raw, shadow = bytes.fromhex(row["fg_raw"]), bytes.fromhex(row["fg_shadow"])
         if len(raw) != 4 or raw != shadow or decode(raw, shadow) != row["fg"]:
             raise ValueError("inconsistent PMIC gauge reading")
-        external = int(row["battery"]["voltage_now"])
-        if not 0 < external <= 5_000_000 or external % 1000:
-            raise ValueError("invalid BQ27411 voltage")
+        external = external_voltage(row)
         if first is None:
             first = index
         last = index

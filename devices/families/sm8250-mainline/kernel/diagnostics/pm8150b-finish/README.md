@@ -157,3 +157,29 @@ in sequence. Equal voltages can occur at different charge levels and
 temperatures. Neither lower-current period reached the 4357–4358 mV
 external readings at the earlier terminations. Do not apply a fixed
 voltage correction to a gauge or use the observed gap to raise float.
+
+## Maximum Charge endpoint
+
+Use `python3 -IB endpoint.py < wall.jsonl` for a 0/100 trial with input
+context. Run its offline tests with `python3 -IB test-endpoint.py`. The
+earlier Maximum Charge comparison ended at a BQ27411 reading of 4.359 V.
+Measure how much net charge entered the battery from the first reading
+at or above that voltage until the first enabled termination. This is
+a comparison point on one phone. It is not a control threshold.
+
+The start requires positive battery current and five seconds at a
+consistent programmed setting as in the voltage comparison. Integrate
+all subsequent signed currents through the stop, including pauses and
+voltage dips. Compare remaining capacity only if both endpoint snapshots
+exist. A missing crossing gives a null interval. A complete recording
+without an enabled termination returns null for the whole result.
+
+The report requires a single timing and policy segment. From the first
+qualifying PD setting through the tail it checks continuous attachment
+and a fixed float setting. It accepts either enabled status read for
+termination. The last minute lists consecutive status pairs and counts
+with times relative to the first observed stop. The final taper duration
+runs from the first consecutive enabled pair in state 4 through the time
+of the stop. A transition row breaks that sequence. All event times
+reflect sampling precision. Neither status pairs nor fuel gauge current
+reveal the charger's internal termination measurement.
